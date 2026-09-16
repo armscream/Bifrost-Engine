@@ -6,9 +6,13 @@
 	path = Engine/src/dependencies/meshoptimizer
 	url = https://github.com/zeux/meshoptimizer.git
 	branch = master
-[submode "Engine/src/dependencies/odin-vma"]
+[submodule "Engine/src/dependencies/odin-vma"]
 	path = Engine/src/dependencies/odin-vma
 	url = https://github.com/Capati/odin-vma.git
+	branch = main
+[submodule "Engine/src/dependencies/toml_parser"]
+	path = Engine/src/dependencies/toml_parser
+	url = https://github.com/Up05/toml_parser.git
 	branch = main
 [submodule "Engine/src/Modules/BF_Box3D_Physics"]
 	path = Engine/src/Modules/BF_Box3D_Physics

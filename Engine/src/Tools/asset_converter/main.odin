@@ -11,8 +11,7 @@
 //
 // Build:
 //
-//     odin build Engine\\src\\Tools\\asset_converter\\
-//         -out:Project\\bin\\Tools\\asset_converter.exe
+//     odin build Engine\\src\\Tools\\asset_converter\\ -out:Project\\bin\\Tools\\asset_converter.exe
 //
 // The asset_converter shares Engine/src/Core for project settings
 // (no engine runtime, no DAG, no render modules).

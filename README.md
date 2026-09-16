@@ -17,6 +17,7 @@ this builds the rune.exe which you will need to build the engine and all modules
 - ./rune build <EDITOR|DEBUG|RELEASE> will build but not run
 - ./rune manifest produces .toml manifest files for all components (modules/extensions/plugins)
 - ./rune manifest --check exits 1 on a stale manifest
+- ./rune build ASSET_CONVERTER to build the asset converter tool
 - This will build all dependencies listed in project.toml for the configuration you are running, as well as the executable into the bin directory. It also copies the assets, config, and scripts folders into the bin directory. It is recommended to only have .odin files directly under /Project.
 
 ## Asset conversion (offline tool)
