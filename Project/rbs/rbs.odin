@@ -441,6 +441,14 @@ build_component :: proc(
 	}
 	component_flags := fmt.tprintf("%s -define:BUILDING_%s_DLL=true", mode_flag, strings.to_upper(name))
 
+	// Propagate BF_GPU_ENABLE_VALIDATION to component DLLs in DEBUG/EDITOR so
+	// BF_GPU_DIAG_ENABLE_VALIDATION (#config(BF_GPU_ENABLE_VALIDATION, false))
+	// resolves to true when BF_GPU is compiled. RELEASE builds never enable
+	// validation.
+	if profile.output == DEBUG_OUTPUT_PATH || profile.output == EDITOR_OUTPUT_PATH {
+		component_flags = fmt.tprintf("%s -define:BF_GPU_ENABLE_VALIDATION=true", component_flags)
+	}
+
 	// ------------------------------------------------------------------------
 	// Convert paths for Odin command
 	// ------------------------------------------------------------------------
@@ -770,9 +778,29 @@ detect_parallelism :: proc() -> int {
 // We compare the maximum mtime of any tracked dependency against the
 // exe's mtime. Tracked dependencies:
 //   1. Project/*.odin (the project source tree; excludes rbs/, bin/, etc.)
-//   2. <output>/*.lib (every DLL import library produced by step 1)
+//   2. <output>/*.dll + <output>/*.lib (every DLL produced by step 1)
+//      - .dll is what survives the post_build_cleanup_bin pass; it's
+//        tracked alongside .lib so the cache stays valid whether or
+//        not the cleanup has run yet (e.g. fresh checkout, disabled
+//        post-build hook, etc.). .dll and .lib share the same mtime
+//        (produced by the same linker invocation) so tracking both is
+//        redundant but harmless.
+//   3. Engine/src/{Modules,Extensions}/* (every module/extension
+//      source dir listed in project.toml). The DLL staleness check
+//      inside needs_rebuild() catches source-vs-DLL mtimes, but that
+//      check only runs AFTER the DLL has been rebuilt. On the first
+//      invocation after editing a source file the DLL is still stale,
+//      so the exe check would otherwise see an old DLL mtime and skip
+//      the entire build chain. Walking engine source dirs here lets the
+//      exe check detect "source edited since last build" directly.
 
-EXE_TRACKED_EXTS :: []string{".odin", ".lib"}
+EXE_TRACKED_EXTS   :: []string{".odin", ".lib", ".dll"}
+
+// DLL_DEPS_EXTS is the subset of EXE_TRACKED_EXTS matched by the
+// DLL-specific walker inside exe_max_dep_mtime (it only walks the
+// profile output dir, not the project source tree, so .odin is
+// irrelevant here).
+DLL_DEPS_EXTS      :: []string{".lib", ".dll"}
 
 exe_max_dep_mtime :: proc(project_root, profile_output: string) -> time.Time {
 	max_mt: time.Time
@@ -821,7 +849,11 @@ exe_max_dep_mtime :: proc(project_root, profile_output: string) -> time.Time {
 		delete(entries)
 	}
 
-	// Also check the DLL .lib files — the exe links each one.
+	// Also check the DLL .lib + .dll files — the exe links the .lib
+	// produced by each DLL build, and the .dll is what survives the
+	// post_build_cleanup_bin pass (see EXE_TRACKED_EXTS). Both share
+	// the same mtime, but tracking both keeps the cache correct on a
+	// fresh checkout where cleanup hasn't run yet.
 	out_abs, _ := filepath.abs(profile_output, context.allocator)
 	defer delete(out_abs)
 	libs, lerr := os.read_all_directory_by_path(out_abs, context.allocator)
@@ -829,13 +861,37 @@ exe_max_dep_mtime :: proc(project_root, profile_output: string) -> time.Time {
 		for e in libs {
 			if e.type != .Regular do continue
 			ext := filepath.ext(e.name)
-			match := ext == ".lib"
+			match := false
+			for t in DLL_DEPS_EXTS do if ext == t { match = true; break }
 			if !match do continue
 			if time.diff(max_mt, e.modification_time) > 0 {
 				max_mt = e.modification_time
 			}
 		}
 		delete(libs)
+	}
+
+	// Engine module / extension source dirs. See comment block above;
+	// this catches "user edited a source file but the DLL hasn't been
+	// rebuilt yet on this run" — the previous logic skipped the whole
+	// build chain in that case.
+	for m in project_config.modules {
+		if !m.enabled do continue
+		src := resolve_module_source(m.name)
+		if src == "" do continue
+		t := walk_max_source_mtime(src)
+		if time.diff(max_mt, t) > 0 {
+			max_mt = t
+		}
+	}
+	for e in project_config.extensions {
+		if !e.enabled do continue
+		src := resolve_extension_source(e.name)
+		if src == "" do continue
+		t := walk_max_source_mtime(src)
+		if time.diff(max_mt, t) > 0 {
+			max_mt = t
+		}
 	}
 
 	return max_mt
@@ -880,6 +936,11 @@ exe_ext_for :: proc(profile: rbs.Profile) -> string {
 // Wrapped exec_odin_cmd that skips the odin invocation when the exe is
 // already up-to-date. Falls through to the rbs default for everything
 // else (Run command, errors, missing exe, etc).
+//
+// On a cache hit we still run cleanup_bin ourselves because the
+// rbs post_build_steps live inside exec_odin_cmd and so do not fire
+// when we return early. This guarantees the bin/<config>/ dir is
+// scrubbed of .exp/.pdb/.lib every invocation, even a no-op one.
 exec_odin_cmd_cached :: proc(ctx: rbs.Context, cmd: rbs.Odin_Command, profile: rbs.Profile) -> rbs.Error {
 	// Only the Build command is cacheable this way — Run always
 	// needs a fresh exe (it loads the result into memory).
@@ -887,6 +948,7 @@ exec_odin_cmd_cached :: proc(ctx: rbs.Context, cmd: rbs.Odin_Command, profile: r
 		exe_name := fmt.tprintf("%s%s", profile.name, exe_ext_for(profile))
 		exe_path := join_project_path(profile.output, exe_name)
 		fmt.printfln("  [cached] %s (no project or DLL changes)", exe_path)
+		cleanup_bin(profile)
 		return nil
 	}
 	return rbs.exec_odin_cmd(ctx, cmd, profile)
@@ -1220,6 +1282,120 @@ seed_default_project_config :: proc() {
 
 
 // ============================================================================
+// CLEANUP BUILD ARTIFACTS (post-build)
+// ============================================================================
+//
+// Windows MSVC linker emits four files per DLL build:
+//
+//     <name>.dll   - the dynamic library (KEEP: loaded at runtime)
+//     <name>.exp   - exports file        (REMOVE: build-time only)
+//     <name>.lib   - import library      (REMOVE: build-time only;
+//                                          the exe already linked it)
+//     <name>.pdb   - debug symbols       (REMOVE: not shipped in
+//                                          shipped builds; keeping it
+//                                          bloats the output dir)
+//
+// The exe itself also produces a .pdb; we strip that too. .dll files
+// are the only runtime-relevant artifact and are preserved.
+//
+// On Linux/macOS these extensions never appear, so the cleanup is a
+// no-op there.
+//
+// Best-effort: a locked file (e.g. a debugger holding a .pdb open)
+// logs a warning and is skipped. The build succeeds either way.
+//
+// Registered as a post_build_step for every profile via main().
+//
+
+CLEANUP_TARGET_EXTS :: []string{".exp", ".pdb", ".lib"}
+
+cleanup_bin :: proc(profile: rbs.Profile) {
+	fmt.println("")
+	fmt.println("--------------------------------------------------")
+	fmt.println("Cleaning up build artifacts")
+	fmt.println("--------------------------------------------------")
+
+	if !os.exists(profile.output) {
+		fmt.printfln("  [skip] %s does not exist", profile.output)
+		return
+	}
+
+	removed, failed: int
+	cleanup_walk(profile.output, &removed, &failed)
+
+	if removed > 0 {
+		fmt.printfln("  Removed %d file(s).", removed)
+	} else {
+		fmt.println("  Nothing to remove.")
+	}
+	if failed > 0 {
+		fmt.eprintfln(
+			"  [warn] %d file(s) could not be removed (likely in use).",
+			failed,
+		)
+	}
+}
+
+// cleanup_walk recursively deletes every regular file under `dir`
+// whose extension matches CLEANUP_TARGET_EXTS. Subdirectories are
+// descended into so e.g. a future bin/<config>/intermediate/*.pdb
+// would still be cleaned. Removed files are logged one per line;
+// failures (locked file, permission denied) are logged as warnings.
+@(private)
+cleanup_walk :: proc(dir: string, removed, failed: ^int) {
+	// Windows UTF-16 quirk: resolve to absolute before read_dir so
+	// the returned names are not garbled (see walk_max_source_mtime).
+	abs_dir, abs_err := filepath.abs(dir, context.allocator)
+	if abs_err != nil do return
+	defer delete(abs_dir)
+
+	entries, err := os.read_all_directory_by_path(abs_dir, context.allocator)
+	if err != nil do return
+	defer {
+		for e in entries {
+			os.file_info_delete(e, context.allocator)
+		}
+		delete(entries)
+	}
+
+	for e in entries {
+		full, jerr := filepath.join({abs_dir, e.name}, context.allocator)
+		if jerr != nil do continue
+
+		#partial switch e.type {
+		case .Directory:
+			cleanup_walk(full, removed, failed)
+		case .Regular:
+			ext := filepath.ext(e.name)
+			match := false
+			for t in CLEANUP_TARGET_EXTS do if ext == t { match = true; break }
+			if !match do break
+
+			if rm_err := os.remove(full); rm_err != nil {
+				fmt.eprintfln("  [warn] could not remove %s: %v", full, rm_err)
+				failed^ += 1
+			} else {
+				fmt.printfln("  - %s", full)
+				removed^ += 1
+			}
+		case .Symlink, .Named_Pipe, .Socket, .Block_Device, .Character_Device, .Undetermined:
+			// not relevant for cleanup
+		}
+		delete(full)
+	}
+}
+
+// post_build_cleanup_bin adapts cleanup_bin to the
+// `proc(ctx, profile)` signature that rbs.add_post_build_step
+// requires. Registered once in main(); fires after every odin
+// build/run for every profile.
+post_build_cleanup_bin :: proc(ctx: rbs.Context, profile: rbs.Profile) {
+	_ = ctx
+	cleanup_bin(profile)
+}
+
+
+// ============================================================================
 // DEBUG PRE-BUILD
 // ============================================================================
 
@@ -1405,9 +1581,9 @@ main :: proc() {
 		"DEBUG",
 		{
 			entry = "..",
-			flags = "-vet -debug",
+			flags = "-vet -debug -define:BF_GPU_ENABLE_VALIDATION=true",
 			mode = .Executable,
-			name = fmt.aprintf("%s - Debug", project_config.project_name),   
+			name = fmt.aprintf("%s - Debug", project_config.project_name),
 			output = DEBUG_OUTPUT_PATH,
 			arch = ODIN_ARCH,
 			os = ODIN_OS,
@@ -1423,7 +1599,7 @@ main :: proc() {
 		"EDITOR",
 		{
 			entry = "..",
-			flags = "-vet -debug -define:RUN_EDITOR=true",
+			flags = "-vet -debug -define:RUN_EDITOR=true -define:BF_GPU_ENABLE_VALIDATION=true",
 			mode = .Executable,
 			name = fmt.aprintf("%s - Editor", project_config.project_name),
 			output = EDITOR_OUTPUT_PATH,
@@ -1512,6 +1688,16 @@ main :: proc() {
 	// PRE-BUILD
 	// ========================================================================
 	rbs.add_pre_build_step(&ctx, pre_build)
+
+	// ========================================================================
+	// POST-BUILD
+	// ========================================================================
+	//
+	// Strip Windows MSVC linker artifacts (.exp, .pdb, .lib) from the
+	// profile output dir after every odin build/run. Runs once per
+	// profile invocation, after pre_build and after odin.
+	//
+	rbs.add_post_build_step(&ctx, post_build_cleanup_bin)
 
 	// ========================================================================
 	// DEFAULT RUN COMMAND
