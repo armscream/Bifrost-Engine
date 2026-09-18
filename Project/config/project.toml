@@ -9,12 +9,22 @@ enabled = true
 required = true
 version = { major = 0, minor = 0, patch = 1 }
 [[modules]]
+name = "BF_GPU"
+enabled = true
+required = true
+version = { major = 0, minor = 0, patch = 1 }
+[[modules]]
 name = "BF_DAG"
 enabled = true
 required = true
 version = { major = 0, minor = 0, patch = 1 }
 [[modules]]
 name = "BF_ECS"
+enabled = true
+required = true
+version = { major = 0, minor = 0, patch = 1 }
+[[modules]]
+name = "BF_MapDB"
 enabled = true
 required = true
 version = { major = 0, minor = 0, patch = 1 }
@@ -42,6 +52,11 @@ version = { major = 0, minor = 0, patch = 1 }
 [[modules]]
 name = "BF_Scripting"
 enabled = false
+version = { major = 0, minor = 0, patch = 1 }
+[[modules]]
+name = "BF_UI"
+enabled = true
+required = false
 version = { major = 0, minor = 0, patch = 1 }
 [[modules]]
 name = "BF_Editor"

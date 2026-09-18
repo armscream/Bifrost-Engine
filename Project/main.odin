@@ -1,6 +1,7 @@
 package Project
 
 import "core:fmt"
+import "core:os"
 import Engine "../Engine/src/Core"
 
 RUN_EDITOR :: #config(RUN_EDITOR, false)
@@ -116,16 +117,38 @@ on_init :: proc() {
 	// code uses the SDK helper, never imports BF_ECS directly.
 	ECS_WORLD = Engine.engine_get_ecs_world()
 	fmt.println("[App] ecs world =", ECS_WORLD)
+
+	// Optional: load a default .bmap if one exists next to the
+	// binary. The bake tool (Project/bin/Tools/bmap_baker.exe)
+	// produces atlanta.bmap from Project/import/free__atlanta_corperate_office_building/scene.gltf.
+	// Use:
+	//     rune bake BMAP_BAKER <gltf_path> <bmap_path> --name=atlanta
+	// to (re)generate it. The on-load path goes through
+	// Core.engine_load_bmap which is a thin vtable call into
+	// BF_MapDB.Service — see Engine/src/Modules/BF_MapDB/Service.odin.
+	load_default_map_if_present()
+}
+
+load_default_map_if_present :: proc() {
+	default_bmap := "../import/maps/atlanta.bmap"
+	if !os.exists(default_bmap) {
+		fmt.println("[App] no default bmap at ", default_bmap, "; skipping auto-load")
+		fmt.println("[App]   run: rune bake BMAP_BAKER import/free__atlanta_corperate_office_building/scene.gltf import/maps/atlanta.bmap --name=atlanta")
+		return
+	}
+	handle := Engine.engine_load_bmap(default_bmap, "atlanta")
+	if handle == Engine.MAP_DB_HANDLE_INVALID {
+		fmt.println("[App] engine_load_bmap failed (see logs above)")
+		return
+	}
+	fmt.println("[App] loaded atlanta.bmap handle=", handle,
+		" chunk_size=", Engine.engine_get_project_chunk_size(),
+		" has_map=", Engine.engine_mapdb_has_map())
 }
 
 on_pre_tick :: proc(dt: f32, frame_index: u64) {
 	LAST_DT = dt
 	LAST_FRAME_INDEX = frame_index
-
-	// First invocation only: print a one-shot so the loop is visibly running.
-	if frame_index == 1 {
-		fmt.println("[App] pre_tick fired for the first time")
-	}
 }
 
 on_present :: proc(dt: f32, frame_index: u64) {

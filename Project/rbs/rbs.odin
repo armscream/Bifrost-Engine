@@ -1498,7 +1498,18 @@ pre_build :: proc(ctx: rbs.Context, profile: rbs.Profile) {
 		pre_build_release(ctx, profile)
 
 	case ASSET_CONVERTER_OUTPUT_PATH:
-		pre_build_asset_converter(ctx, profile)
+		// Both ASSET_CONVERTER and BMAP_BAKER live in
+		// ASSET_CONVERTER_OUTPUT_PATH. Dispatch on profile.name.
+		switch profile.name {
+		case "asset_converter":
+			pre_build_asset_converter(ctx, profile)
+		case "bmap_baker":
+			pre_build_bmap_baker(ctx, profile)
+		case "texture_baker":
+			pre_build_texture_baker(ctx, profile)
+		case:
+			pre_build_asset_converter(ctx, profile)
+		}
 
 	case:
 		fatal(fmt.aprintf("ERROR: Unknown build profile: %s", profile.output))
@@ -1517,6 +1528,34 @@ pre_build :: proc(ctx: rbs.Context, profile: rbs.Profile) {
 pre_build_asset_converter :: proc(ctx: rbs.Context, profile: rbs.Profile) {
 	_ = ctx
 	build_asset_converter(profile)
+}
+
+
+// ============================================================================
+// BMAP BAKER PRE-BUILD
+// ============================================================================
+//
+// Builds Engine/src/Tools/bmap_baker (offline GLTF -> .bmap
+// converter). Statically links Core + BF_MapDB. See
+// Project/rbs/bmap_baker_build.odin for the build pipeline.
+//
+pre_build_bmap_baker :: proc(ctx: rbs.Context, profile: rbs.Profile) {
+	_ = ctx
+	build_bmap_baker(profile)
+}
+
+
+// ============================================================================
+// TEXTURE BAKER PRE-BUILD
+// ============================================================================
+//
+// Builds Engine/src/Tools/texture_baker (offline PNG -> .btex / .bmat
+// converter). Statically links Core for project settings; see
+// Project/rbs/texture_baker_build.odin for the build pipeline.
+//
+pre_build_texture_baker :: proc(ctx: rbs.Context, profile: rbs.Profile) {
+	_ = ctx
+	build_texture_baker(profile)
 }
 
 
@@ -1649,6 +1688,56 @@ main :: proc() {
 		},
 	)
 
+	// ========================================================================
+	// BMAP_BAKER profile (Engine/src/Tools/bmap_baker)
+	// ========================================================================
+	//
+	// Offline GLTF -> .bmap conversion. Output lands in the same dir
+	// as the asset_converter (../bin/Tools). Run with
+	//     rune bake <gltf_path> <bmap_path> [--name=<map_name>]
+	// after a one-time `rune build BMAP_BAKER`.
+	//
+	rbs.add_profile(
+		&ctx,
+		"BMAP_BAKER",
+		{
+			entry = BMAP_BAKER_PACKAGE,
+			flags = "-vet -debug",
+			mode = .Executable,
+			name = "bmap_baker",
+			output = ASSET_CONVERTER_OUTPUT_PATH,
+			arch = ODIN_ARCH,
+			os = ODIN_OS,
+		},
+	)
+
+	// ========================================================================
+	// TEXTURE_BAKER profile (Engine/src/Tools/texture_baker)
+	// ========================================================================
+	//
+	// Offline PNG -> .btex / .bmat conversion. Reads every PNG in
+	// `<gltf_dir>/textures/` and writes one .btex per PNG plus one
+	// master `materials.bmat` that groups them by the slot-suffix
+	// naming convention. Output lands alongside the asset_converter
+	// and bmap_baker in `../bin/Tools`. Run with
+	//     rune build TEXTURE_BAKER
+	//     texture_baker.exe <gltf_dir> <output_dir>
+	// (or wire a dedicated `rune bake-textures` command in the future).
+	//
+	rbs.add_profile(
+		&ctx,
+		"TEXTURE_BAKER",
+		{
+			entry = TEXTURE_BAKER_PACKAGE,
+			flags = "-vet -debug",
+			mode = .Executable,
+			name = "texture_baker",
+			output = ASSET_CONVERTER_OUTPUT_PATH,
+			arch = ODIN_ARCH,
+			os = ODIN_OS,
+		},
+	)
+
 	switch CONFIG_STATE {
 	case .None:
 		log.warn("Starting engine without project.toml..")
@@ -1759,6 +1848,95 @@ main :: proc() {
 			log.warnf("Could not create %s: %s", profile.output, mk_err)
 		}
 		run_shaders_only(profile)
+	})
+
+	// ========================================================================
+	// BAKE COMMAND (BMAP_BAKER)
+	// ========================================================================
+	//
+	// `rune bake` builds (if needed) + runs the offline bmap_baker
+	// tool against a GLTF source. Forwards everything after the
+	// profile name straight to the binary so callers can use the
+	// tool's native CLI.
+	//
+	// Usage:
+	//     rune bake BMAP_BAKER <gltf_path> <bmap_path> [--name=<map_name>]
+	//
+	rbs.add_command(&ctx, "bake", proc(ctx: rbs.Context, profile: rbs.Profile) {
+		_ = ctx
+		exe_path, _ := filepath.join({profile.output, "bmap_baker.exe"}, context.allocator)
+		defer delete(exe_path)
+
+		// Auto-build if the binary is missing. This mirrors
+		// exec_odin_cmd_cached's "needs_rebuild" heuristic, just
+		// for the bake tool's output binary.
+		if !os.exists(exe_path) {
+			fmt.printfln("[bake] %s missing; building", exe_path)
+			build_bmap_baker(profile)
+		}
+
+		// Forward any extra CLI args after the profile name.
+		// os.args: [rune.exe, "bake", "BMAP_BAKER", <gltf>, <bmap>, --name=...]
+		forward_args: [dynamic]string
+		defer delete(forward_args)
+		append(&forward_args, exe_path)
+		for arg, i in os.args {
+			if i < 3 do continue // skip exe, cmd, profile
+			append(&forward_args, arg)
+		}
+
+		if len(forward_args) < 3 {
+			fmt.eprintln("usage: rune bake BMAP_BAKER <gltf_path> <bmap_path> [--name=<map_name>]")
+			os.exit(2)
+		}
+
+		cmd_str := strings.join(forward_args[:], " ")
+		fmt.printfln("[bake] %s", cmd_str)
+		if !run_cmd(cmd_str) {
+			os.exit(1)
+		}
+	})
+
+	// ========================================================================
+	// BAKE-TEXTURES COMMAND (TEXTURE_BAKER)
+	// ========================================================================
+	//
+	// `rune bake-textures` builds (if needed) + runs the offline
+	// texture_baker tool against a GLTF source. Forwards everything
+	// after the profile name straight to the binary so callers can
+	// use the tool's native CLI.
+	//
+	// Usage:
+	//     rune bake-textures TEXTURE_BAKER <gltf_dir> <output_dir>
+	//
+	rbs.add_command(&ctx, "bake-textures", proc(ctx: rbs.Context, profile: rbs.Profile) {
+		_ = ctx
+		exe_path, _ := filepath.join({profile.output, "texture_baker.exe"}, context.allocator)
+		defer delete(exe_path)
+
+		if !os.exists(exe_path) {
+			fmt.printfln("[bake-textures] %s missing; building", exe_path)
+			build_texture_baker(profile)
+		}
+
+		forward_args: [dynamic]string
+		defer delete(forward_args)
+		append(&forward_args, exe_path)
+		for arg, i in os.args {
+			if i < 3 do continue
+			append(&forward_args, arg)
+		}
+
+		if len(forward_args) < 3 {
+			fmt.eprintln("usage: rune bake-textures TEXTURE_BAKER <gltf_dir> <output_dir>")
+			os.exit(2)
+		}
+
+		cmd_str := strings.join(forward_args[:], " ")
+		fmt.printfln("[bake-textures] %s", cmd_str)
+		if !run_cmd(cmd_str) {
+			os.exit(1)
+		}
 	})
 
 	// ========================================================================

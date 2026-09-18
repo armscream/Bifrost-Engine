@@ -108,6 +108,157 @@ asset_unload :: proc(asset: rawptr) {
 	log.warn("[SDK] asset_unload: asset subsystem not implemented yet.")
 }
 
+//* MAPS (BF_MapDB.Service)
+//
+// SDK facade for the persistent-map pipeline. The real work lives in
+// the BF_MapDB module; Core dereferences a service vtable registered
+// under "BF_MapDB.Service" when the module is loaded. If BF_MapDB is
+// not loaded, every engine_*_bmap proc logs a warning and returns
+// the appropriate error code.
+//
+// The vtable layout mirrors Engine/src/Modules/BF_MapDB/Service.odin:
+// any change there must be mirrored here. The mirror is necessary
+// because Core must not import BF_MapDB (would create a cycle).
+
+MAPDB_SERVICE_NAME :: "BF_MapDB.Service"
+
+Map_DB_Handle :: distinct u32
+
+MAP_DB_HANDLE_INVALID :: Map_DB_Handle(0)
+
+Map_DB_Service_Error :: enum i32 {
+	None              = 0,
+	Invalid_Path      = 1,
+	Bad_Format        = 2,
+	World_Mismatch    = 3,
+	Already_Loaded    = 4,
+	Not_Loaded        = 5,
+	IO_Error          = 6,
+	Service_Missing   = 7, // BF_MapDB not loaded / service not registered
+}
+
+Map_DB_Service_Result :: struct {
+	error:   Map_DB_Service_Error,
+	message: string,
+}
+
+// Map_DB_Service_ABI is the engine-side mirror of
+// Engine/src/Modules/BF_MapDB/Service.odin's Map_DB_Service. Field
+// order, types, and sizes must stay in lockstep.
+Map_DB_Service_ABI :: struct {
+	instance:           rawptr,
+	destroy:            proc(instance: rawptr),
+
+	bake_gltf_to_file:  proc(gltf_path: string, bmap_path: string, map_name: string) -> Map_DB_Service_Result,
+	load_bmap:          proc(bmap_path: string, map_name: string) -> Map_DB_Handle,
+	release:            proc() -> Map_DB_Service_Result,
+	stream_all:         proc() -> Map_DB_Service_Result,
+	project_chunk_size: proc() -> f32,
+	has_map:            proc() -> bool,
+}
+
+// map_db_service resolves the BF_MapDB.Service handle from the
+// engine's Service_Registry and returns a typed pointer into the
+// vtable, or nil if the service isn't registered.
+@(private)
+map_db_service :: proc() -> ^Map_DB_Service_ABI {
+	handle, ok := service_find(mapdb_service_registry(), MAPDB_SERVICE_NAME)
+	if !ok do return nil
+	raw := service_get(mapdb_service_registry(), handle)
+	if raw == nil do return nil
+	return cast(^Map_DB_Service_ABI)raw
+}
+
+// mapdb_service_registry returns the engine-owned Service_Registry
+// pointer. We use engine_get_ecs_world's pattern (the registry
+// lives in the host executable's globals, accessed through the
+// private-but-shared Core global `GLOBAL_SERVICE_REGISTRY`).
+@(private)
+mapdb_service_registry :: proc() -> ^Service_Registry {
+	return &GLOBAL_SERVICE_REGISTRY
+}
+
+// engine_bake_bmap_from_gltf parses a GLTF / GLB on disk and writes a
+// versioned .bmap next to it. `map_name` is stamped onto the
+// document's metadata. The chunk_size used for Chunk_Membership is
+// pulled from Project_Settings (the project's value is
+// authoritative; document metadata is ignored). Returns .None on
+// success; the caller should check `result.error` rather than
+// relying on the message being empty.
+engine_bake_bmap_from_gltf :: proc(gltf_path, bmap_path, map_name: string) -> Map_DB_Service_Result {
+	svc := map_db_service()
+	if svc == nil {
+		return Map_DB_Service_Result{
+			error = .Service_Missing,
+			message = "BF_MapDB.Service not registered (module not loaded?)",
+		}
+	}
+	return svc.bake_gltf_to_file(gltf_path, bmap_path, map_name)
+}
+
+// engine_load_bmap parses the .bmap at `bmap_path` into the
+// service's singleton document and initialises the runtime streamer
+// against the active ECS world. Returns an opaque handle the
+// caller can pass back to engine_release_map / engine_mapdb_stream_all.
+//
+// On success the handle is non-zero; on failure it's MAP_DB_HANDLE_INVALID.
+// The current implementation eagerly streams every chunk (see the
+// SDK contract in the comment block above MAPDB_SERVICE_NAME).
+engine_load_bmap :: proc(bmap_path: string, map_name := "") -> Map_DB_Handle {
+	svc := map_db_service()
+	if svc == nil {
+		log.warn("[SDK] engine_load_bmap: BF_MapDB.Service not registered")
+		return MAP_DB_HANDLE_INVALID
+	}
+	handle := svc.load_bmap(bmap_path, map_name)
+	if handle == MAP_DB_HANDLE_INVALID do return handle
+
+	// Eagerly stream every chunk by default. Game code that wants
+	// manual streaming can call engine_release_map and re-load with
+	// a future variant (TODO). v1 keeps the surface small.
+	if res := svc.stream_all(); res.error != .None {
+		log.warnf("[SDK] engine_load_bmap: stream_all failed: %v (%s)",
+			res.error, res.message)
+	}
+	return handle
+}
+
+// engine_release_map frees the service's singleton document +
+// streamer. Idempotent.
+engine_release_map :: proc() -> Map_DB_Service_Result {
+	svc := map_db_service()
+	if svc == nil do return Map_DB_Service_Result{error = .Service_Missing}
+	return svc.release()
+}
+
+// engine_mapdb_stream_all eagerly streams every chunk in the
+// currently-loaded document. Use after engine_load_bmap if the
+// eager default was disabled (future-proofing) or to re-stream
+// after an unstream-all.
+engine_mapdb_stream_all :: proc() -> Map_DB_Service_Result {
+	svc := map_db_service()
+	if svc == nil do return Map_DB_Service_Result{error = .Service_Missing}
+	return svc.stream_all()
+}
+
+// engine_get_project_chunk_size returns the chunk_size the
+// engine authoritatively applies to every loaded or newly-baked
+// map. Useful for diagnostics and for game code that wants to know
+// what grid to align gameplay objects with.
+engine_get_project_chunk_size :: proc() -> f32 {
+	svc := map_db_service()
+	if svc == nil do return 0
+	return svc.project_chunk_size()
+}
+
+// engine_mapdb_has_map reports whether the service currently holds
+// a loaded map.
+engine_mapdb_has_map :: proc() -> bool {
+	svc := map_db_service()
+	if svc == nil do return false
+	return svc.has_map()
+}
+
 //* GAME-SIDE SYSTEM REGISTRATION
 //
 // Game code (i.e. the application embedding the engine) registers systems

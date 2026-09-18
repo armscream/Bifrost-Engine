@@ -229,6 +229,7 @@ inject_default_project_settings :: proc() {
 		{name = "BF_GPU", version = BASEVERSION, enabled = true, required = true},
 		{name = "BF_DAG", version = BASEVERSION, enabled = true, required = true},
 		{name = "BF_ECS", version = BASEVERSION, enabled = true, required = true},
+		{name = "BF_MapDB", version = BASEVERSION, enabled = true, required = true},
 		{name = "BF_REP", version = BASEVERSION, enabled = false},
 		{name = "BF_Input", version = BASEVERSION, enabled = true, required = true},
 		{name = "BF_Miniaudio", version = BASEVERSION, enabled = false},
