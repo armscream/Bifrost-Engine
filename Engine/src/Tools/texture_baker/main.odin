@@ -28,7 +28,7 @@
 // that share the same `<name>` collapse into one .bmat entry.
 //
 // Texture compression defaults come from
-// Project/config/project.toml -> [renderer_settings]:
+// Project/config/project.toml -> [asset_pipeline]:
 //
 //   texture_compression = None   -> .btex stores raw RGBA8
 //   texture_compression = BC     -> baseColor/emissive/orm = BC7,
@@ -36,12 +36,15 @@
 //   texture_compression = ASTC   -> fall back to BC (no encoder yet)
 //   texture_compression = ETC2   -> fall back to BC (no encoder yet)
 //
-// Mip generation follows [renderer_settings].generate_mips:
+// Mip generation follows [asset_pipeline].generate_mips:
 //   true  -> full chain down to 1x1
 //   false -> single level
 //
-// Max dimension is clamped to [renderer_settings].max_texture_size
+// Max dimension is clamped to [asset_pipeline].max_texture_size
 // (largest side resampled down with the box filter in mipgen.odin).
+//
+// The project settings path is passed explicitly with `--project <path>`;
+// the tool never scans the working directory for a TOML file.
 
 package main
 
@@ -52,6 +55,7 @@ import "core:path/filepath"
 import "core:strings"
 
 import Core       "../../Core"
+import formats    "../../Shared/Asset_Formats"
 
 Texture_Slot :: enum {
 	Base_Color,
@@ -76,16 +80,47 @@ SLOT_FILE_SUFFIX := [Texture_Slot]string {
 Baker_CLI :: struct {
 	gltf_dir:   string,
 	output_dir: string,
+	// project_toml is the explicit path to the project configuration.
+	// Empty means "use the compile-time defaults" (the tool warns).
+	project_toml: string,
+	// merge keeps the materials already in <output_dir>/materials/materials.bmat
+	// and appends/replaces only the names cooked by this run. Without it the
+	// container is rewritten from this scene alone (the historical behaviour).
+	merge: bool,
 }
 
 parse_cli :: proc(args: []string) -> (Baker_CLI, bool) {
 	cli: Baker_CLI
-	if len(args) < 2 {
-		fmt.eprintln("usage: texture_baker <gltf_dir> <output_dir>")
+	positional: [dynamic]string
+	defer delete(positional)
+
+	i := 0
+	for i < len(args) {
+		arg := args[i]
+		if arg == "--project" {
+			if i + 1 >= len(args) {
+				fmt.eprintln("texture_baker: --project needs a path")
+				return cli, false
+			}
+			cli.project_toml = args[i + 1]
+			i += 2
+			continue
+		}
+		if arg == "--merge" {
+			cli.merge = true
+			i += 1
+			continue
+		}
+		append(&positional, arg)
+		i += 1
+	}
+
+	if len(positional) < 2 {
+		fmt.eprintln("usage: texture_baker <gltf_dir> <output_dir> [--project <project.toml>] [--merge]")
 		return cli, false
 	}
-	cli.gltf_dir   = args[0]
-	cli.output_dir = args[1]
+	cli.gltf_dir   = positional[0]
+	cli.output_dir = positional[1]
 	return cli, true
 }
 
@@ -93,45 +128,69 @@ parse_cli :: proc(args: []string) -> (Baker_CLI, bool) {
 // Project settings
 // ============================================================================
 
-find_project_toml :: proc() -> (string, bool) {
-	exe_dir, err := os.get_executable_directory(context.allocator)
-	if err != nil do return "", false
-	defer delete(exe_dir)
-
-	rel_paths := [][]string {
-		{"config", "project.toml"},
-		{"..", "config", "project.toml"},
-		{"..", "..", "config", "project.toml"},
-		{"..", "..", "..", "config", "project.toml"},
+// load_asset_pipeline_settings loads the project configuration and
+// returns the merged asset pipeline view. The project path must be
+// supplied explicitly; the tool never scans the working directory.
+load_asset_pipeline_settings :: proc(project_toml: string) -> ^Core.Asset_Pipeline_Settings {
+	if len(project_toml) == 0 {
+		fmt.eprintln("texture_baker: no --project path given; using the built-in defaults")
+		Core.inject_default_project_settings()
+		return Core.asset_pipeline_settings_get()
 	}
-
-	for parts in rel_paths {
-		joined, jerr := filepath.join(parts, context.allocator)
-		if jerr != nil do continue
-		if os.exists(joined) do return joined, true
-		delete(joined)
+	if !Core.load_project_settings(project_toml) {
+		fmt.eprintfln("texture_baker: could not load %s; using the built-in defaults", project_toml)
+		Core.inject_default_project_settings()
+		return Core.asset_pipeline_settings_get()
 	}
-	return "", false
+	return Core.asset_pipeline_settings_get()
 }
 
 // ============================================================================
 // Grouping
 // ============================================================================
 
-// Material_Group is a bucket of textures that share the same
-// `<name>` prefix. Each PNG becomes one .btex; the assembled
-// group becomes one BMAT_Material_Input entry.
+// Material_Group is one material destined for materials.bmat.
+//
+// When a scene .gltf/.glb is present the baker builds one group per glTF
+// material, carrying its PBR scalars and flags. Without one it falls back
+// to grouping the PNGs by their `<name>_slot` suffix, in which case the
+// scalars keep their defaults.
 Material_Group :: struct {
 	name:               string,
-	texture_paths:      [len(SLOT_FILE_SUFFIX)]string, // "" = no texture in this slot
+	// texture_paths holds the cooked, relative .btex name per slot
+	// ("textures/<stem>.btex"); "" = no texture in this slot.
+	texture_paths:      [len(SLOT_FILE_SUFFIX)]string,
+	base_color_factor:  [4]f32,
+	emissive_factor:    [3]f32,
+	emissive_strength:  f32,
+	metallic_factor:    f32,
+	roughness_factor:   f32,
+	occlusion_strength: f32,
+	double_sided:       bool,
+	alpha_mode:         int, // 0 OPAQUE, 1 MASK, 2 BLEND (glTF values)
+}
+
+material_group_default :: proc(name: string) -> Material_Group {
+	return Material_Group {
+		name               = name,
+		base_color_factor  = {1, 1, 1, 1},
+		emissive_factor    = {0, 0, 0},
+		emissive_strength  = 1,
+		metallic_factor    = 1,
+		roughness_factor   = 1,
+		occlusion_strength = 1,
+		alpha_mode         = 0,
+	}
 }
 
 // group_textures walks `<dir>` (a .gltf's textures/ subdirectory)
 // and assembles Material_Group records based on the slot-suffix
-// naming convention. PNGs that don't match any known suffix are
-// treated as free-floating and emitted as their own material under
-// the Base_Color slot (the bake is more useful than failing on
-// non-conforming source data).
+// naming convention. This is the fallback used when the scene has no
+// readable .gltf/.glb; the glTF material reader is authoritative.
+//
+// A PNG that does not match any known suffix is baked as a base-colour
+// texture but does not become a material (the glTF path would supply
+// the real material list).
 group_textures :: proc(dir: string, allocator := context.allocator) -> ([]Material_Group, []string) {
 	groups := make(map[string]^Material_Group, allocator)
 	defer delete(groups)
@@ -166,11 +225,19 @@ group_textures :: proc(dir: string, allocator := context.allocator) -> ([]Materi
 		g, present := groups[prefix]
 		if !present {
 			new_g := new(Material_Group, allocator)
-			new_g.name = prefix
+			// `prefix` borrows the directory entry name, which
+			// os.file_info_delete frees at the end of this proc. Clone it:
+			// the material name is written to the .bmat much later, and the
+			// runtime resolves per-mesh materials by this exact string.
+			new_g^ = material_group_default(strings.clone(prefix, allocator))
 			g = new_g
 			groups[prefix] = g
 		}
-		g.texture_paths[slot] = full
+		btex_name, _ := filepath.join(
+			{"textures", fmt.tprintf("%s.btex", strings.trim_suffix(e.name, ".png"))},
+			allocator,
+		)
+		g.texture_paths[slot] = btex_name
 	}
 
 	out := make([dynamic]Material_Group, allocator)
@@ -213,28 +280,108 @@ Bake_Texture_Result :: enum {
 	Failed,
 }
 
+// Texture_Encode_Plan is the encoding decision for one texture.
+Texture_Encode_Plan :: struct {
+	// format is the BTEX_FORMAT_* value written into the header.
+	format: u32,
+	// block_format is true when the payload is block compressed (the
+	// mip chain holds BC blocks instead of RGBA8 texels).
+	block_format: bool,
+}
+
+// texture_encode_plan maps the project settings plus the texture slot onto
+// the encoding the baker uses.
+//
+//   texture_compression = None   -> raw RGBA8
+//   texture_compression = BC     -> BC7 for colour / ORM / emissive,
+//                                   BC5 for normal maps
+//   texture_compression = ASTC   -> no in-tree encoder; falls back to BC
+//   texture_compression = ETC2   -> no in-tree encoder; falls back to BC
+//
+// texture_encoder = None forces the raw RGBA8 debug path.
+//
+// The second return value is a note the caller may report; it is empty
+// when the plan matches the settings exactly.
+texture_encode_plan :: proc(
+	slot: int,
+	ap: ^Core.Asset_Pipeline_Settings,
+) -> (plan: Texture_Encode_Plan, note: string) {
+	plan.format = u32(BTEX_FORMAT_RGBA8)
+	plan.block_format = false
+
+	if ap == nil do return plan, ""
+
+	if ap.texture_compression == .None {
+		return plan, ""
+	}
+	if ap.texture_encoder == .None {
+		return plan, "texture_encoder = None: writing raw RGBA8"
+	}
+
+	switch ap.texture_compression {
+	case .BC:
+		// fall through to the BC encoder below
+	case .ASTC:
+		note = "no in-tree ASTC encoder: falling back to BC"
+	case .ETC2:
+		note = "no in-tree ETC2 encoder: falling back to BC"
+	case .None:
+		return plan, ""
+	}
+
+	if slot == int(Texture_Slot.Normal) {
+		plan.format = u32(BTEX_FORMAT_BC5)
+	} else {
+		plan.format = u32(BTEX_FORMAT_BC7)
+	}
+	plan.block_format = true
+	return plan, note
+}
+
+// btex_format_name returns a human readable name for a BTEX format id.
+btex_format_name :: proc(format: u32) -> string {
+	switch format {
+	case u32(BTEX_FORMAT_RGBA8): return "RGBA8"
+	case u32(BTEX_FORMAT_BC7):   return "BC7"
+	case u32(BTEX_FORMAT_BC5):   return "BC5"
+	}
+	return "unknown"
+}
+
+// flip_normal_green mirrors the green channel of every texel. The glTF
+// convention stores the tangent-space Y axis in green; assets authored
+// against the DirectX convention store -Y there.
+flip_normal_green :: proc(rgba: []u8) {
+	pixels := len(rgba) / 4
+	for i in 0..<pixels {
+		rgba[i * 4 + 1] = u8(255 - int(rgba[i * 4 + 1]))
+	}
+}
+
 // bake_png_to_btex reads `png_path`, decodes to RGBA8, clamps to
-// max_texture_size, generates the mip chain, optionally BC-encodes,
-// and writes `<out_dir>/textures/<name>.btex`. `slot` chooses the
-// encoding (BC5 for normals, BC7 for everything else).
+// max_texture_size, generates the mip chain, and writes
+// `<out_dir>/textures/<name>.btex`. `slot` selects the intended
+// encoding (BC5 for normals, BC7 for everything else); the runtime
+// format is derived from the file header.
 bake_png_to_btex :: proc(
 	png_path, name: string,
 	slot: int,
-	rs: ^Core.Renderer_Settings,
+	ap: ^Core.Asset_Pipeline_Settings,
 	out_dir: string,
 ) -> Bake_Texture_Result {
 	pixels, width, height, res := png_decode_rgba8(png_path, context.allocator)
 	defer delete(pixels)
-	if width == 0 || height == 0 {
-		return .Failed
-	}
 	if res.error != .None {
 		fmt.eprintf("texture_baker: %s: %v\n", png_path, res.message)
 		return .Failed
 	}
+	if width == 0 || height == 0 {
+		fmt.eprintf("texture_baker: %s: decoder returned no pixels\n", png_path)
+		return .Failed
+	}
 
 	// Clamp dimensions.
-	max_size := max(rs.max_texture_size, 1)
+	max_size := max(ap.max_texture_size, 1)
 	if width > max_size || height > max_size {
 		fmt.printf("texture_baker: %s exceeds max_texture_size=%d; clamping\n", name, max_size)
 		clamped_w, clamped_h := u32(max_size), u32(max_size)
@@ -249,9 +396,16 @@ bake_png_to_btex :: proc(
 		defer delete(pixels)
 	}
 
+	// Normal map convention. glTF stores the tangent space with +Y up in
+	// the green channel; some authoring tools ship the opposite. The
+	// project setting decides which convention the baked texture uses.
+	if slot == int(Texture_Slot.Normal) && ap.normal_map_green_flip {
+		flip_normal_green(pixels[:])
+	}
+
 	// Build the mip chain (RGBA8 levels).
 	mip_count := mip_count_for(width, height)
-	if !rs.generate_mips {
+	if !ap.generate_mips {
 		mip_count = 1
 	}
 
@@ -259,24 +413,17 @@ bake_png_to_btex :: proc(
 	defer delete(mip_chain)
 	mip_chain_rgba8(pixels[:], width, height, mip_count, &mip_chain, context.allocator)
 
-	// Determine encoding. BC7 mode 6 covers baseColor / emissive /
-	// metallicRoughness / occlusion. BC5 is used for normal maps.
-	use_bc := rs.texture_compression == .BC || rs.texture_compression == .ASTC || rs.texture_compression == .ETC2
-
-	format := u32(BTEX_FORMAT_RGBA8)
-	if use_bc {
-		if slot == int(Texture_Slot.Normal) {
-			format = u32(BTEX_FORMAT_BC5)
-		} else {
-			format = u32(BTEX_FORMAT_BC7)
-		}
-	}
+	// Determine the encoding from the project settings. BC7 covers
+	// baseColor / emissive / metallicRoughness / occlusion, BC5 is used
+	// for normal maps (R = X, G = Y).
+	plan, plan_note := texture_encode_plan(slot, ap)
+	format := plan.format
 
 	// Per-mip encoding: BC7 / BC5 replace the RGBA8 payload in
 	// `mip_chain` with their respective block bytes. The dimensions
 	// of each level stay the same; the byte layout per level
 	// changes.
-	if format == u32(BTEX_FORMAT_BC7) || format == u32(BTEX_FORMAT_BC5) {
+	if plan.block_format {
 		encoded: [dynamic]u8
 		defer delete(encoded)
 		prev_offset := 0
@@ -284,9 +431,11 @@ bake_png_to_btex :: proc(
 			w, h := mip_dimensions(width, height, u32(level))
 			level_bytes := int(w) * int(h) * 4
 			level_data := mip_chain[prev_offset:prev_offset + level_bytes]
+			expected_level := int(btex_mip_storage_size(w, h, format))
+			before := len(encoded)
 
 			if format == u32(BTEX_FORMAT_BC7) {
-				bc7_encode_blocks_mode6(level_data, int(w), int(h), &encoded, context.allocator)
+				bc7_encode_blocks(level_data, int(w), int(h), &encoded, context.allocator)
 			} else {
 				r, g := split_rgba_into_channels(level_data, w, h, context.allocator)
 				defer delete(r)
@@ -294,12 +443,21 @@ bake_png_to_btex :: proc(
 				bc5_encode_blocks(r[:], g[:], int(w), int(h), &encoded, context.allocator)
 			}
 
+			produced := len(encoded) - before
+			if produced != expected_level {
+				fmt.eprintf(
+					"texture_baker: %s: mip %d produced %d bytes, expected %d (%dx%d %s)\n",
+					name, level, produced, expected_level, w, h, btex_format_name(format),
+				)
+				return .Failed
+			}
+
 			prev_offset += level_bytes
 		}
-		// Replace mip_chain with encoded blocks.
 		clear(&mip_chain)
 		append_elems(&mip_chain, ..encoded[:])
 	}
+	_ = plan_note
 
 	// Assemble the BTEX_Mip_Entry table.
 	// Note: make([dynamic]T, n) creates len=n AND cap=n. Subsequent
@@ -335,6 +493,9 @@ bake_png_to_btex :: proc(
 	}
 
 	sampler := BTEX_SAMPLER_DEFAULT
+	// Allow the hardware to sample the baked chain; the default 0 would
+	// pin every lookup to mip 0 and alias badly at distance.
+	sampler.max_lod = f32(max(mip_count, 1) - 1)
 
 	out_path, _ := filepath.join({out_dir, "textures", fmt.tprintf("%s.btex", name)}, context.allocator)
 	defer delete(out_path)
@@ -346,7 +507,8 @@ bake_png_to_btex :: proc(
 		}
 	}
 
-	wres := btex_write_to_file(out_path, hdr_info, sampler, name, mip_chain[:], mip_entries[:])
+	srgb := slot == int(Texture_Slot.Base_Color) || slot == int(Texture_Slot.Emissive)
+	wres := btex_write_to_file(out_path, hdr_info, sampler, name, mip_chain[:], mip_entries[:], srgb)
 	if wres.error != .None {
 		fmt.eprintf("texture_baker: write %s failed: %v\n", out_path, wres.message)
 		return .Failed
@@ -385,25 +547,64 @@ clamp_rgba8 :: proc(
 // ============================================================================
 
 // emit_bmat writes the master materials.bmat with one entry per
-// Material_Group (plus a default entry per free-floating PNG).
+// Material_Group. When `merge` is set, the existing container is kept and
+// only the names cooked by this run are appended or replaced.
 emit_bmat :: proc(
 	groups: []Material_Group,
 	out_dir: string,
-	rs: ^Core.Renderer_Settings,
+	ap: ^Core.Asset_Pipeline_Settings,
+	merge := false,
 ) -> bool {
-	materials := make([dynamic]BMAT_Material_Input, context.allocator)
+	materials := make([dynamic]BMAT_Material_Input, 0, 64, context.allocator)
 	defer delete(materials)
+
+	out_path, _ := filepath.join({out_dir, "materials", "materials.bmat"}, context.allocator)
+	defer delete(out_path)
+
+	// Existing container (merge mode only). The view's strings are referenced
+	// by BMAT_Material_Input.name / texture_sources, so both stay alive until
+	// after bmat_write_to_file below.
+	existing_data: []u8
+	existing_view: formats.Bmat_View
+	have_existing := false
+	if merge {
+		if data, err := os.read_entire_file(out_path, context.allocator); err == nil {
+			if view, parsed := formats.bmat_view_parse(data, context.allocator); parsed {
+				existing_data = data
+				existing_view = view
+				have_existing = true
+			} else {
+				delete(data, context.allocator)
+			}
+		}
+	}
+	defer if have_existing {
+		formats.bmat_view_destroy(&existing_view)
+		delete(existing_data, context.allocator)
+	}
+
+	if have_existing {
+		for &m in existing_view.materials {
+			append(&materials, bmat_input_from_record(&existing_view, &m))
+		}
+	}
 
 	for g in groups {
 		mi := BMAT_Material_Input_DEFAULT
 		mi.name = g.name
 		for slot in 0..<len(SLOT_FILE_SUFFIX) {
-			src := g.texture_paths[slot]
-			if len(src) == 0 do continue
-			base := filepath.base(src)
-			stem := strings.trim_suffix(base, ".png")
-			mi.texture_sources[slot] = fmt.tprintf("textures/%s.btex", stem)
+			mi.texture_sources[slot] = g.texture_paths[slot]
 		}
+		mi.base_color_factor  = g.base_color_factor
+		mi.emissive_factor    = g.emissive_factor
+		mi.emissive_strength  = g.emissive_strength
+		mi.metallic_factor    = g.metallic_factor
+		mi.roughness_factor   = g.roughness_factor
+		mi.occlusion_strength = g.occlusion_strength
+		mi.double_sided       = g.double_sided
+		// glTF alphaMode: 1 = MASK, 2 = BLEND.
+		mi.transparent        = g.alpha_mode == 2
+		mi.alpha_tested       = g.alpha_mode == 1
 		// Async-load hint: baseColor is the always-critical slot;
 		// the rest are queued.
 		async_any_slot := false
@@ -414,12 +615,19 @@ emit_bmat :: proc(
 			}
 		}
 		mi.async_load = async_any_slot
-		_ = rs
-		append(&materials, mi)
+		_ = ap
+
+		replaced := false
+		for &existing in materials {
+			if existing.name == mi.name {
+				existing = mi
+				replaced = true
+				break
+			}
+		}
+		if !replaced do append(&materials, mi)
 	}
 
-	out_path, _ := filepath.join({out_dir, "materials", "materials.bmat"}, context.allocator)
-	defer delete(out_path)
 	out_dir_path := filepath.dir(out_path)
 	if len(out_dir_path) > 0 {
 		if mk_err := os.make_directory_all(out_dir_path); mk_err != nil {
@@ -436,6 +644,27 @@ emit_bmat :: proc(
 	return true
 }
 
+// bmat_input_from_record converts an on-disk material back into a writer
+// input so a merge re-emits it unchanged.
+bmat_input_from_record :: proc(view: ^formats.Bmat_View, m: ^formats.BMAT_Material) -> BMAT_Material_Input {
+	mi := BMAT_Material_Input_DEFAULT
+	mi.name = formats.bmat_material_name(view, m)
+	for slot in 0..<BMAT_SLOT_COUNT {
+		mi.texture_sources[slot] = formats.bmat_texture_source(view, m, slot)
+	}
+	mi.base_color_factor  = m.base_color_factor
+	mi.emissive_factor    = m.emissive_factor
+	mi.emissive_strength  = m.emissive_strength
+	mi.metallic_factor    = m.metallic_factor
+	mi.roughness_factor   = m.roughness_factor
+	mi.occlusion_strength = m.occlusion_strength
+	mi.double_sided       = m.double_sided != 0
+	mi.transparent        = m.transparent != 0
+	mi.alpha_tested       = m.alpha_tested != 0
+	mi.async_load         = m.async_load != 0
+	return mi
+}
+
 // ============================================================================
 // Main
 // ============================================================================
@@ -446,15 +675,9 @@ main :: proc() {
 	cli, ok := parse_cli(os.args[1:])
 	if !ok do os.exit(2)
 
-	toml_path, toml_ok := find_project_toml()
-	if !toml_ok {
-		fmt.eprintln("warn: no project.toml found; using default renderer settings")
-	}
-
-	Core.inject_default_project_settings()
-	rs := Core.renderer_settings_get()
-	if toml_ok {
-		fmt.printf("texture_baker: project.toml=%s\n", toml_path)
+	ap := load_asset_pipeline_settings(cli.project_toml)
+	if len(cli.project_toml) > 0 {
+		fmt.printf("texture_baker: project.toml=%s\n", cli.project_toml)
 	}
 
 	textures_dir, join_err := filepath.join({cli.gltf_dir, "textures"}, context.allocator)
@@ -463,19 +686,37 @@ main :: proc() {
 		fmt.eprintf("texture_baker: bad textures dir %q: %v\n", textures_dir, join_err)
 		os.exit(3)
 	}
-	if !os.exists(textures_dir) {
-		fmt.eprintf("texture_baker: textures dir not found: %s\n", textures_dir)
-		os.exit(3)
+	// A material-only scene (generated PBR sphere grids, asset audits) has no
+	// textures/ directory. That is valid: the .bmat still carries the factors
+	// and flags, and the loader binds every slot as absent.
+	textures_present := os.exists(textures_dir)
+	if !textures_present {
+		fmt.println("texture_baker: no textures directory; cooking materials without textures")
 	}
 
-	groups, free_pngs := group_textures(textures_dir, context.allocator)
-	defer {
-		delete(groups)
-		delete(free_pngs)
+	groups: []Material_Group
+	// gltf_slots maps a PNG stem to its glTF-declared slot; nil means the
+	// scene had no readable glTF block and suffix grouping is all we have.
+	gltf_slots: map[string]int
+	if scene_path, found := find_scene_file(cli.gltf_dir); found {
+		if from_gltf, from_slots, gltf_ok := groups_from_gltf(scene_path); gltf_ok {
+			groups = from_gltf
+			gltf_slots = from_slots
+		}
 	}
+	defer if gltf_slots != nil {
+		for stem in gltf_slots do delete(stem, context.allocator)
+		delete(gltf_slots)
+	}
+	if len(groups) == 0 && textures_present {
+		fmt.println("texture_baker: no readable glTF material block; falling back to PNG suffix grouping")
+		fallback, _ := group_textures(textures_dir, context.allocator)
+		groups = fallback
+	}
+	defer delete(groups)
 
-	if len(groups) == 0 && len(free_pngs) == 0 {
-		fmt.eprintf("texture_baker: no PNG files in %s\n", textures_dir)
+	if len(groups) == 0 {
+		fmt.eprintf("texture_baker: no materials in %s\n", cli.gltf_dir)
 		os.exit(4)
 	}
 
@@ -489,37 +730,68 @@ main :: proc() {
 	fmt.println("=================================================")
 	fmt.printfln("  gltf_dir   : %s", cli.gltf_dir)
 	fmt.printfln("  output_dir : %s", cli.output_dir)
-	fmt.printfln("  texture_compression: %v", rs.texture_compression)
-	fmt.printfln("  generate_mips: %v", rs.generate_mips)
-	fmt.printfln("  max_texture_size: %d", rs.max_texture_size)
-	fmt.printfln("  materials: %d group(s), %d ungrouped PNG(s)", len(groups), len(free_pngs))
-	fmt.println("=================================================")
-
-	baked_ok: int
-	baked_failed: int
-	for g in groups {
-		for slot in 0..<len(SLOT_FILE_SUFFIX) {
-			png := g.texture_paths[slot]
-			if len(png) == 0 do continue
-			base := filepath.base(png)
-			stem := strings.trim_suffix(base, ".png")
-			res := bake_png_to_btex(png, stem, slot, rs, cli.output_dir)
-			if res == .OK do baked_ok += 1
-			else do baked_failed += 1
+	fmt.printfln("  texture_compression: %v", ap.texture_compression)
+	fmt.printfln("  texture_encoder: %v", ap.texture_encoder)
+	fmt.printfln("  generate_mips: %v", ap.generate_mips)
+	fmt.printfln("  max_texture_size: %d", ap.max_texture_size)
+	fmt.printfln("  materials: %d", len(groups))
+	{
+		plan, note := texture_encode_plan(int(Texture_Slot.Base_Color), ap)
+		fmt.printfln("  encoding: %s%s", btex_format_name(plan.format), note != "" ? fmt.tprintf(" (%s)", note) : "")
+		if plan.block_format {
+			normal_plan, _ := texture_encode_plan(int(Texture_Slot.Normal), ap)
+			fmt.printfln("  encoding (normal maps): %s", btex_format_name(normal_plan.format))
 		}
 	}
-	for png in free_pngs {
-		base := filepath.base(png)
-		stem := strings.trim_suffix(base, ".png")
-		res := bake_png_to_btex(png, stem, int(Texture_Slot.Base_Color), rs, cli.output_dir)
-		if res == .OK do baked_ok += 1
-		else do baked_failed += 1
+	fmt.println("=================================================")
+
+	baked_ok, baked_failed: int
+	if textures_present {
+		baked_ok, baked_failed = bake_textures_dir(textures_dir, cli.output_dir, ap, gltf_slots)
 	}
 
-	if !emit_bmat(groups, cli.output_dir, rs) {
+	if !emit_bmat(groups, cli.output_dir, ap, cli.merge) {
 		os.exit(1)
 	}
 
 	fmt.printfln("[ok] baked %d texture(s), %d failed", baked_ok, baked_failed)
 	if baked_failed > 0 do os.exit(1)
+}
+
+// bake_textures_dir bakes every PNG in `dir`. Each PNG takes its slot from
+// the glTF material block when available, otherwise from the filename suffix;
+// unmatched PNGs bake as base colour so nothing is skipped.
+bake_textures_dir :: proc(
+	dir, out_dir: string,
+	ap: ^Core.Asset_Pipeline_Settings,
+	gltf_slots: map[string]int,
+) -> (ok_count, failed: int) {
+	entries, err := os.read_directory_by_path(dir, -1, context.allocator)
+	if err != nil {
+		fmt.eprintf("texture_baker: cannot read %s: %v\n", dir, err)
+		return 0, 1
+	}
+	defer {
+		for e in entries do os.file_info_delete(e, context.allocator)
+		delete(entries, context.allocator)
+	}
+
+	for e in entries {
+		if e.type != .Regular do continue
+		if strings.to_lower(filepath.ext(e.name)) != ".png" do continue
+
+		full, join_err := filepath.join({dir, e.name}, context.allocator)
+		if join_err != nil do continue
+		defer delete(full)
+
+		stem := strings.trim_suffix(e.name, ".png")
+		slot, _, matched := match_slot_suffix(stem)
+		if !matched do slot = int(Texture_Slot.Base_Color)
+		if from_gltf, has := gltf_slots[stem]; has do slot = from_gltf
+
+		res := bake_png_to_btex(full, stem, slot, ap, out_dir)
+		if res == .OK do ok_count += 1
+		else do failed += 1
+	}
+	return ok_count, failed
 }

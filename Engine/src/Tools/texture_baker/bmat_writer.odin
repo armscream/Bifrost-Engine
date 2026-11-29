@@ -178,6 +178,7 @@ bmat_write_to_file :: proc(
 		}
 	}
 
+	os.seek(out, 0, .End)
 	log.infof(
 		"[texture_baker] wrote %q (%d bytes, %d material(s), async_load=%v)",
 		path, bmat_file_offset(out), len(materials), file_async_load,
@@ -219,7 +220,7 @@ bmat_write_struct :: proc(h: ^os.File, s: ^$T) -> os.Error {
 	// guarantees the buffer is contiguous + page-aligned.
 	buf := make([dynamic]u8, size_of(T), context.allocator)
 	defer delete(buf)
-	copy(buf[:], mem.ptr_to_bytes(s, size_of(T)))
+	copy(buf[:], mem.ptr_to_bytes(s))
 	_, err := os.write(h, buf[:])
 	return err
 }

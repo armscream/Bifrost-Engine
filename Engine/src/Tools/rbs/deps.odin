@@ -72,10 +72,22 @@ process_copy :: proc(original_from: string, from: string, to: string) -> Error {
 
         for file in files {
             defer os.file_info_delete(file, context.allocator)
-            name, _ := strings.replace(file.fullpath, "\\", "/", -1)
-            defer delete(name)
+            // Build the child path from the directory we opened rather than
+            // file.fullpath: some platforms report an absolute fullpath, which
+            // breaks the trim_prefix-based original_from mapping below.
+            child_path, join_err := filepath.join({from, file.name}, context.allocator)
+            if join_err != nil {
+                fmt.eprintfln("Failed to join %s / %s: %s", from, file.name, join_err)
+                return join_err
+            }
+            defer delete(child_path)
 
-            copy_err := process_copy(original_from, name, to)
+            // Normalize separators so trim_prefix against original_from
+            // (which uses forward slashes) sees a matching prefix.
+            child_norm, _ := strings.replace(child_path, "\\", "/", -1)
+            defer delete(child_norm)
+
+            copy_err := process_copy(original_from, child_norm, to)
             if copy_err != nil { return copy_err }
         }
 
@@ -85,11 +97,37 @@ process_copy :: proc(original_from: string, from: string, to: string) -> Error {
     extra := strings.trim_prefix(from, original_from)
     real_to := strings.concatenate({to, extra})
     defer delete(real_to)
-    
+
+    // Never copy baked runtime caches. The environment bake cache is generated
+    // at runtime next to the source HDR and keyed on that HDR's mtime; copying
+    // a stale source-tree cache over it forces a full re-bake every launch.
+    if strings.has_suffix(from, ".envcache") do return nil
+
+    // Skip files that are already identical. Copying ../import and ../assets
+    // on every build otherwise rewrites the HDRs and every cooked asset,
+    // which costs real I/O on a 70 MB EXR.
+    from_info, from_err := os.stat(from, context.allocator)
+    if from_err == nil {
+        defer os.file_info_delete(from_info, context.allocator)
+        if to_info, to_err := os.stat(real_to, context.allocator); to_err == nil {
+            same := to_info.size == from_info.size &&
+                to_info.modification_time == from_info.modification_time
+            os.file_info_delete(to_info, context.allocator)
+            if same do return nil
+        }
+    }
+
     copy_err := os.copy_file(real_to, from)
     if copy_err != nil {
-        fmt.eprintfln("Failed to copy: %s", copy_err)
+        fmt.eprintfln("Failed to copy: %s (from=%s to=%s)", copy_err, from, real_to)
         return copy_err
+    }
+
+    // Preserve the source mtime. Downstream caches key on file times (BF_GPU
+    // invalidates its environment bake when the HDR's mtime changes), so a
+    // plain copy would force a full re-bake on the next launch.
+    if from_err == nil {
+        _ = os.chtimes(real_to, from_info.modification_time, from_info.modification_time)
     }
 
     return nil

@@ -44,6 +44,7 @@ btex_write_to_file :: proc(
 	name: string,
 	mip_chain: []u8,
 	mip_entries: []BTEX_Mip_Entry,
+	srgb: bool = false,
 ) -> BTEX_Result {
 	result: BTEX_Result
 
@@ -64,6 +65,7 @@ btex_write_to_file :: proc(
 
 	flags := BTEX_FLAG_LITTLE_ENDIAN
 	if hdr_info.mip_count > 1 do flags |= BTEX_FLAG_HAS_MIPS
+	if srgb do flags |= BTEX_FLAG_SRGB
 
 	// -- file header (placeholder; we patch section_count) --
 	file_hdr := BTEX_File_Header {
@@ -225,7 +227,7 @@ btex_write_struct :: proc(h: ^os.File, s: ^$T) -> os.Error {
 	// guarantees the buffer is contiguous + page-aligned.
 	buf := make([dynamic]u8, size_of(T), context.allocator)
 	defer delete(buf)
-	copy(buf[:], mem.ptr_to_bytes(s, size_of(T)))
+	copy(buf[:], mem.ptr_to_bytes(s))
 	_, err := os.write(h, buf[:])
 	return err
 }

@@ -59,7 +59,7 @@ mip_chain_rgba8 :: proc(rgba: []u8, width, height: u32, mip_count: u32, dst: ^[d
 	prev_w, prev_h := int(width), int(height)
 	prev_offset := 0
 
-	for level in 1..<mip_count {
+	for _ in 1..<mip_count {
 		cur_w := max(prev_w / 2, 1)
 		cur_h := max(prev_h / 2, 1)
 

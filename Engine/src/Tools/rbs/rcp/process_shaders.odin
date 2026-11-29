@@ -225,6 +225,12 @@ process_spirv :: proc(p: rbs.Profile, shader: Shader_Info, output_abs: string) {
     script := strings.join(argv, " ", context.allocator)
     defer delete(script)
 
+    // Remove the previous SPIR-V up front. glslang leaves the old file in
+    // place when compilation fails, and `check_cache` has already committed
+    // the new content hash, so a stale `.spv` would be reported as a cache
+    // hit forever. Deleting first makes a failure observable.
+    os.remove(output_abs)
+
     if err := rbs.run_argv(argv, script); err != nil {
         fmt.eprintfln("Shader compile failed: %s", shader.path)
     }

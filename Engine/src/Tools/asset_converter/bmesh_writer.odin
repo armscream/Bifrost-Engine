@@ -26,8 +26,10 @@ import "core:fmt"
 import "core:log"
 import "core:os"
 import "core:path/filepath"
+import "core:strings"
 
 import Core "../../Core"
+import formats "../../Shared/Asset_Formats"
 import gltf "../../dependencies/gltf"
 
 Conversion_Settings :: struct {
@@ -37,15 +39,15 @@ Conversion_Settings :: struct {
 	// Output path (full file path including .bmesh extension).
 	output_path: string,
 
-	// Override the project settings' renderer settings. When nil,
-	// uses Core.project_settings_get().renderer_settings.
-	renderer_settings_override: ^Core.Renderer_Settings,
-
-	// LOD levels beyond LOD 0. LOD 0 is always the full mesh.
-	lods: []LOD_Level,
+	// Override the project's asset pipeline settings. When nil, the
+	// settings come from Core.asset_pipeline_settings_get().
+	asset_pipeline_override: ^Core.Asset_Pipeline_Settings,
 
 	// Mesh optimization options.
 	opt: Mesh_Opt_Options,
+
+	// LOD chain configuration.
+	lods: LOD_Config,
 
 	// Whether to emit a skinning section (Joints + Weights).
 	// When true and the source primitive has JOINTS_0/WEIGHTS_0
@@ -59,6 +61,16 @@ Conversion_Result :: struct {
 	message:    string,
 	stats:      Mesh_Stats,
 	output_path: string,
+	// Local-space bounds of the converted primitive (union'd into the
+	// model manifest).
+	bounds_min: [3]f32,
+	bounds_max: [3]f32,
+	material_name: string,
+	// material_index is the primitive's material index inside the
+	// source glTF. It is recorded in the .bmodel so the loader can
+	// resolve the material without relying on the name alone.
+	material_index: u32,
+	lod_count:  u32,
 }
 
 // ============================================================================
@@ -126,6 +138,72 @@ Writer :: struct {
 }
 
 // ============================================================================
+// Shared .bmat lookup
+// ============================================================================
+
+// Bmat_Lookup owns the parsed materials.bmat (when present) for the whole
+// conversion. The .bmodel's material_index is a slot in THIS container,
+// which is the index the runtime resolves first.
+@(private)
+Bmat_Lookup :: struct {
+	data:  []u8,
+	view:  formats.Bmat_View,
+	ok:    bool,
+}
+
+@(private)
+bmat_lookup_load :: proc(lookup: ^Bmat_Lookup, root_dir: string) {
+	lookup^ = {}
+	path, join_err := filepath.join(
+		{root_dir, "materials", "materials.bmat"},
+		context.allocator,
+	)
+	if join_err != nil do return
+	defer delete(path)
+
+	data, read_err := os.read_entire_file(path, context.allocator)
+	if read_err != nil {
+		log.infof(
+			"[asset_converter] %s not baked yet; .bmodel files will resolve materials by name",
+			path,
+		)
+		return
+	}
+	view, ok := formats.bmat_view_parse(data, context.allocator)
+	if !ok {
+		log.warnf("[asset_converter] %s is not a valid .bmat; ignoring it", path)
+		delete(data, context.allocator)
+		return
+	}
+	lookup.data = data
+	lookup.view = view
+	lookup.ok = true
+	log.infof("[asset_converter] loaded %d material(s) from %s", len(view.materials), path)
+}
+
+@(private)
+bmat_lookup_destroy :: proc(lookup: ^Bmat_Lookup) {
+	if lookup == nil do return
+	if lookup.ok do formats.bmat_view_destroy(&lookup.view)
+	if lookup.data != nil do delete(lookup.data, context.allocator)
+	lookup^ = {}
+}
+
+// bmat_lookup_find returns the container index of `name`, or
+// MATERIAL_INDEX_INVALID when the container is absent or has no such
+// material.
+@(private)
+bmat_lookup_find :: proc(lookup: ^Bmat_Lookup, name: string) -> u32 {
+	if lookup == nil || !lookup.ok || len(name) == 0 do return MATERIAL_INDEX_INVALID
+	for &material, index in lookup.view.materials {
+		if formats.bmat_material_name(&lookup.view, &material) == name {
+			return u32(index)
+		}
+	}
+	return MATERIAL_INDEX_INVALID
+}
+
+// ============================================================================
 // Entry point
 // ============================================================================
 
@@ -142,9 +220,9 @@ convert_asset :: proc(settings: Conversion_Settings) -> Conversion_Result {
 		return result
 	}
 
-	// -- resolve renderer settings --
-	rs: ^Core.Renderer_Settings = settings.renderer_settings_override
-	if rs == nil do rs = Core.renderer_settings_get()
+	// -- resolve the asset pipeline settings --
+	ap: ^Core.Asset_Pipeline_Settings = settings.asset_pipeline_override
+	if ap == nil do ap = Core.asset_pipeline_settings_get()
 
 	// -- parse glTF --
 	doc: gltf.GLTF_Document
@@ -180,12 +258,50 @@ convert_asset :: proc(settings: Conversion_Settings) -> Conversion_Result {
 	ext := filepath.ext(base)
 	stem := base[:len(base)-len(ext)] if len(ext) > 0 else base
 
-	// -- ensure output directory exists --
+	// -- resolve the asset-root layout --
+	// The cooked output is:
+	//   <root>/meshes/<model>_m<primitive>.bmesh
+	//   <root>/models/<model>.bmodel
+	// If the caller already points into a directory named "meshes", its
+	// parent is the asset root. Otherwise the output file's directory is
+	// treated as the mesh directory.
+	//
+	// `filepath.dir` / `filepath.base` return VIEWS into their input; they
+	// are not allocations. Deleting one corrupts the heap (it frees a
+	// pointer into the caller's path string), so only the strings created
+	// with `filepath.join` below are ever deleted.
 	out_dir := filepath.dir(settings.output_path)
-	defer delete(out_dir)
-	if len(out_dir) > 0 && !os.exists(out_dir) {
-		if mk_err := os.make_directory_all(out_dir); mk_err != nil {
-			result.message = fmt.tprintf("could not create output dir %q: %v", out_dir, mk_err)
+	root_dir := filepath.dir(out_dir)
+	if filepath.base(out_dir) != "meshes" {
+		root_dir = out_dir
+	}
+	meshes_dir := out_dir
+	models_dir, join_err := filepath.join({root_dir, "models"}, context.allocator)
+	if join_err != nil {
+		result.message = fmt.tprintf("could not join models dir: %v", join_err)
+		return result
+	}
+	defer delete(models_dir)
+
+	// The texture baker emits one shared materials.bmat for the whole map.
+	// Reading it here is what lets the converter record the material's
+	// CONTAINER INDEX instead of relying on the name alone. If the container
+	// has not been baked yet, every mesh records MATERIAL_INDEX_INVALID and
+	// the runtime resolves by name (which is why the cook must bake textures
+	// before models).
+	bmat: Bmat_Lookup
+	bmat_lookup_load(&bmat, root_dir)
+	defer bmat_lookup_destroy(&bmat)
+
+	if len(meshes_dir) > 0 && !os.exists(meshes_dir) {
+		if mk_err := os.make_directory_all(meshes_dir); mk_err != nil {
+			result.message = fmt.tprintf("could not create %q: %v", meshes_dir, mk_err)
+			return result
+		}
+	}
+	if len(models_dir) > 0 && !os.exists(models_dir) {
+		if mk_err := os.make_directory_all(models_dir); mk_err != nil {
+			result.message = fmt.tprintf("could not create %q: %v", models_dir, mk_err)
 			return result
 		}
 	}
@@ -194,6 +310,7 @@ convert_asset :: proc(settings: Conversion_Settings) -> Conversion_Result {
 	converted_any := false
 	any_fail := false
 	failure_msg := ""
+	last_model_path: string
 
 	for mesh_i in 0..<len(doc.meshes) {
 		mesh := &doc.meshes[mesh_i]
@@ -202,23 +319,32 @@ convert_asset :: proc(settings: Conversion_Settings) -> Conversion_Result {
 			continue
 		}
 
+		model_name := ""
+		if len(mesh.name) > 0 {
+			model_name = sanitize_asset_name(mesh.name)
+		} else {
+			model_name = fmt.tprintf("%s_m%d", sanitize_asset_name(filepath.base(stem)), mesh_i)
+		}
+
+		mesh_inputs := make([dynamic]Model_Mesh_Input, 0, len(mesh.primitives), context.allocator)
+		defer delete(mesh_inputs)
+		model_min := [3]f32{1e30, 1e30, 1e30}
+		model_max := [3]f32{-1e30, -1e30, -1e30}
+		model_has_bounds := false
+
 		for prim_i in 0..<len(mesh.primitives) {
 			prim := &mesh.primitives[prim_i]
-			out_path := base
-			suffix := ""
-			if len(doc.meshes) > 1 {
-				suffix = fmt.tprintf("_m%d", mesh_i)
-			}
-			if len(mesh.primitives) > 1 {
-				suffix = fmt.tprintf("%s_p%d", suffix, prim_i)
-			}
-			if len(suffix) > 0 {
-				out_path = fmt.tprintf("%s%s%s", stem, suffix, ext)
+			bmesh_name := fmt.tprintf("%s_m%d.bmesh", model_name, prim_i)
+			out_path, pjoin_err := filepath.join({meshes_dir, bmesh_name}, context.allocator)
+			if pjoin_err != nil {
+				any_fail = true
+				failure_msg = fmt.tprintf("join mesh path: %v", pjoin_err)
+				continue
 			}
 
 			per_res := convert_primitive(
 				&doc, prim, out_path,
-				prim_i, rs^,
+				prim_i, ap^,
 				settings.lods, settings.opt,
 				settings.emit_skin,
 			)
@@ -227,6 +353,7 @@ convert_asset :: proc(settings: Conversion_Settings) -> Conversion_Result {
 					mesh_i, prim_i, per_res.message)
 				any_fail = true
 				failure_msg = per_res.message
+				delete(out_path)
 				continue
 			}
 
@@ -234,6 +361,66 @@ convert_asset :: proc(settings: Conversion_Settings) -> Conversion_Result {
 			if per_res.stats.vertex_count > 0 {
 				best_stats = per_res.stats
 			}
+
+			// The texture baker emits one shared .bmat that groups every
+			// material by name. The .bmodel records the container slot of
+			// that material so the loader can resolve it by index; the
+			// name stays as the secondary key and as the audit label.
+			material_source := ""
+			material_index := MATERIAL_INDEX_INVALID
+			if len(per_res.material_name) > 0 {
+				material_source = "materials/materials.bmat"
+				material_index = bmat_lookup_find(&bmat, per_res.material_name)
+				if material_index == MATERIAL_INDEX_INVALID {
+					log.warnf(
+						"[asset_converter] material %q is not present in materials.bmat yet; recording the name only",
+						per_res.material_name,
+					)
+				}
+			}
+			append(&mesh_inputs, Model_Mesh_Input {
+				bmesh_source    = fmt.tprintf("meshes/%s", bmesh_name),
+				material_source = material_source,
+				slot            = u32(prim_i),
+				lod_count       = max(per_res.lod_count, 1),
+				bounds_min      = per_res.bounds_min,
+				bounds_max      = per_res.bounds_max,
+				skin            = false,
+				material_index  = material_index,
+			})
+			for axis in 0..<3 {
+				if per_res.bounds_min[axis] < model_min[axis] do model_min[axis] = per_res.bounds_min[axis]
+				if per_res.bounds_max[axis] > model_max[axis] do model_max[axis] = per_res.bounds_max[axis]
+			}
+			model_has_bounds = true
+			delete(out_path)
+		}
+
+		if len(mesh_inputs) == 0 do continue
+
+		bmodel_name := fmt.tprintf("%s.bmodel", model_name)
+		bmodel_path, mjoin_err := filepath.join({models_dir, bmodel_name}, context.allocator)
+		if mjoin_err != nil {
+			any_fail = true
+			failure_msg = fmt.tprintf("join model path: %v", mjoin_err)
+			continue
+		}
+		if !model_has_bounds {
+			model_min = {0, 0, 0}
+			model_max = {0, 0, 0}
+		}
+		model_ok, model_msg := write_bmodel(
+			bmodel_path,
+			model_name,
+			model_min,
+			model_max,
+			mesh_inputs[:],
+		)
+		if !model_ok {
+			any_fail = true
+			failure_msg = model_msg
+		} else {
+			last_model_path = bmodel_path
 		}
 	}
 
@@ -246,20 +433,95 @@ convert_asset :: proc(settings: Conversion_Settings) -> Conversion_Result {
 	result.ok         = !any_fail
 	result.stats      = best_stats
 	result.message    = "ok"
+	result.output_path = len(last_model_path) > 0 ? last_model_path : settings.output_path
 	if any_fail do result.message = fmt.tprintf("partial: %s", failure_msg)
 	return result
 }
 
+// MATERIAL_TEXTURE_SUFFIXES are the slot suffixes the texture baker
+// strips when it groups the PNGs of one material. They must match the
+// texture baker's SLOT_FILE_SUFFIX exactly, otherwise the converter and
+// the baker disagree about a material's name.
+@(private)
+MATERIAL_TEXTURE_SUFFIXES := []string {
+	"_baseColor",
+	"_metallicRoughness",
+	"_normal",
+	"_emissive",
+	"_occlusion",
+}
+
+// resolve_material_name returns the name the runtime uses to look the
+// material up inside the shared .bmat container.
+//
+// The texture baker is authoritative: when the scene has a readable glTF
+// material block it names every .bmat entry after the glTF material, so the
+// converter must use the same name. The texture-stem fallback
+// ("Lobby_Interior_Baked_baseColor.png" -> "Lobby_Interior_Baked") only
+// applies to materials the glTF left unnamed, which is what older bakes did
+// when they grouped PNGs by stem.
+@(private)
+resolve_material_name :: proc(doc: ^gltf.GLTF_Document, material_index: int) -> string {
+	if material_index < 0 || material_index >= len(doc.materials) do return ""
+	mat := &doc.materials[material_index]
+
+	if len(mat.name) > 0 do return mat.name
+
+	texture_index := mat.pbr.base_color_texture
+	if texture_index < 0 do texture_index = mat.normal_texture
+	if texture_index < 0 do texture_index = mat.emissive_texture
+	if texture_index >= 0 {
+		stem := texture_file_stem(doc, texture_index)
+		if len(stem) > 0 {
+			name := strip_texture_suffix(stem)
+			if len(name) > 0 do return name
+		}
+	}
+	return ""
+}
+
+// texture_file_stem returns the file stem of the image behind a
+// texture: "textures/Lobby_Interior_Baked_baseColor.png" becomes
+// "Lobby_Interior_Baked_baseColor".
+@(private)
+texture_file_stem :: proc(doc: ^gltf.GLTF_Document, texture_index: int) -> string {
+	if texture_index < 0 || texture_index >= len(doc.textures) do return ""
+	tex := &doc.textures[texture_index]
+	if tex.source < 0 || tex.source >= len(doc.images) do return ""
+	uri := doc.images[tex.source].uri
+	if len(uri) == 0 do return ""
+
+	base := filepath.base(uri)
+	ext := filepath.ext(base)
+	if len(ext) > 0 {
+		return base[:len(base) - len(ext)]
+	}
+	return base
+}
+
+// strip_texture_suffix removes the slot suffix from a texture file stem.
+@(private)
+strip_texture_suffix :: proc(stem: string) -> string {
+	for suffix in MATERIAL_TEXTURE_SUFFIXES {
+		if strings.has_suffix(stem, suffix) {
+			return stem[:len(stem) - len(suffix)]
+		}
+	}
+	return stem
+}
+
 // convert_primitive handles a single GLTF primitive: extracts
-// positions/normals/uvs/tangents, optimizes, quantizes, writes .bmesh.
+// positions/normals/uvs/tangents, packs them into one interleaved
+// vertex stream, optimizes it, generates the LOD chain and writes the
+// .bmesh.
 @(private)
 convert_primitive :: proc(
 	doc: ^gltf.GLTF_Document,
 	prim: ^gltf.GLTF_Primitive,
 	output_path: string,
 	primitive_index: int,
-	renderer_settings: Core.Renderer_Settings,
-	lods: []LOD_Level,
+	ap: Core.Asset_Pipeline_Settings,
+	lods: LOD_Config,
 	opt: Mesh_Opt_Options,
 	emit_skin: bool,
 ) -> Conversion_Result {
@@ -282,6 +544,8 @@ convert_primitive :: proc(
 		return result
 	}
 
+	vertex_count := len(positions) / 3
+
 	normals: [dynamic]f32
 	if nrm_idx >= 0 {
 		n, ok := read_accessor_f32_vec3(doc, nrm_idx)
@@ -303,23 +567,25 @@ convert_primitive :: proc(
 		if ok {
 			uvs = u
 		} else {
-			uvs = make([dynamic]f32, len(positions) / 3 * 2, context.allocator)
+			uvs = make([dynamic]f32, vertex_count * 2, context.allocator)
 		}
 	} else {
-		uvs = make([dynamic]f32, len(positions) / 3 * 2, context.allocator)
+		uvs = make([dynamic]f32, vertex_count * 2, context.allocator)
 	}
 	defer delete(uvs)
 
 	tangents: [dynamic]f32
+	has_tangents := false
 	if tan_idx >= 0 {
 		t, ok := read_accessor_f32_vec4(doc, tan_idx)
 		if ok {
 			tangents = t
+			has_tangents = true
 		} else {
-			tangents = make([dynamic]f32, len(positions) / 3 * 4, context.allocator)
+			tangents = make([dynamic]f32, vertex_count * 4, context.allocator)
 		}
 	} else {
-		tangents = make([dynamic]f32, len(positions) / 3 * 4, context.allocator)
+		tangents = make([dynamic]f32, vertex_count * 4, context.allocator)
 	}
 	defer delete(tangents)
 
@@ -327,20 +593,62 @@ convert_primitive :: proc(
 	indices_u32, indices_ok := read_indices_u32(doc, prim.indices)
 	if !indices_ok || len(indices_u32) == 0 {
 		// Unindexed geometry: synthesize sequential indices.
-		vcount := len(positions) / 3
-		indices_u32 = make([dynamic]u32, vcount, context.allocator)
-		for v in 0..<vcount do indices_u32[v] = u32(v)
+		indices_u32 = make([dynamic]u32, vertex_count, context.allocator)
+		for v in 0..<vertex_count do indices_u32[v] = u32(v)
 	}
 	defer delete(indices_u32)
 
-	// -- 3. optimize (cache + fetch + LOD chain) --
-	opt_indices, opt_positions, opt_ok := optimize_mesh(
+	// -- 3. pack the interleaved vertex stream --
+	// Every attribute lives in ONE record from here on, so the remap,
+	// the cache reorder, the fetch reorder and the simplifier all keep
+	// the attributes attached to their vertex.
+	records := make([]Vertex_Record, vertex_count, context.allocator)
+	defer delete(records)
+
+	for v in 0..<vertex_count {
+		rec: Vertex_Record
+		rec.position = {positions[v*3+0], positions[v*3+1], positions[v*3+2]}
+
+		nrm: [3]f32 = {0, 0, 1}
+		if v*3+3 <= len(normals) {
+			nrm = {normals[v*3+0], normals[v*3+1], normals[v*3+2]}
+		}
+		rec.normal = nrm
+
+		uv: [2]f32 = {0, 0}
+		if v*2+2 <= len(uvs) {
+			uv = {uvs[v*2+0], uvs[v*2+1]}
+		}
+		rec.uv = uv
+
+		tan: [4]f32 = {1, 0, 0, 1}
+		if v*4+4 <= len(tangents) {
+			tan = {tangents[v*4+0], tangents[v*4+1], tangents[v*4+2], tangents[v*4+3]}
+		}
+		rec.tangent = tan
+
+		records[v] = rec
+	}
+
+	// -- 4. generate tangents when the source has none --
+	// The tangents are generated BEFORE the remap so the LOD chain sees
+	// them and the simplifier can preserve them.
+	if !has_tangents && opt.generate_tangents {
+		if !generate_vertex_tangents(records, indices_u32[:]) {
+			log.warnf("[asset_converter] primitive %d: tangent generation failed; using the default tangent", primitive_index)
+		} else {
+			has_tangents = true
+		}
+	}
+
+	// -- 5. optimize (remap + filter + cache reorder + fetch reorder) --
+	opt_indices, opt_records, opt_ok := optimize_mesh(
 		indices_u32[:],
-		positions[:],
+		records,
 		opt,
 	)
 	defer if opt_ok { delete(opt_indices) }
-	defer if opt_ok { delete(opt_positions) }
+	defer if opt_ok { delete(opt_records) }
 	if !opt_ok {
 		result.message = "optimize_mesh failed"
 		return result
@@ -349,8 +657,9 @@ convert_primitive :: proc(
 	// LOD chain generation. lod_indices[0] = optimized LOD 0 mesh.
 	lod_indices, lod_errors, lod_ok := generate_lod_chain(
 		opt_indices,
-		opt_positions,
+		opt_records,
 		lods,
+		opt,
 	)
 	defer {
 		for li in lod_indices do delete(li)
@@ -362,19 +671,19 @@ convert_primitive :: proc(
 		return result
 	}
 
-	// -- 4. compute bounds on the optimized positions --
-	bounds := compute_mesh_bounds(opt_positions, uvs[:])
+	// -- 6. compute bounds on the optimized vertices --
+	bounds := compute_mesh_bounds_records(opt_records)
 
-	// -- 5. write the .bmesh --
+	// -- 7. write the .bmesh --
+	ap_ptr := ap
 	write_res := write_bmesh(
 		doc, prim,
 		output_path,
 		primitive_index,
-		renderer_settings,
-		opt_indices, opt_positions,
+		&ap_ptr,
+		opt_indices, opt_records,
 		lod_indices[:],
 		lod_errors[:],
-		normals[:], uvs[:], tangents[:],
 		bounds,
 		emit_skin,
 	)
@@ -386,11 +695,18 @@ convert_primitive :: proc(
 	result.ok = true
 	result.message = "ok"
 	result.output_path = output_path
-	result.stats = compute_mesh_stats(
-		opt_indices,
-		opt_positions,
-		channel_size_bytes(renderer_settings.vertex_quantization.position) * 3,
-	)
+	result.bounds_min = bounds.pos_min
+	result.bounds_max = bounds.pos_max
+	result.lod_count = u32(len(lod_indices))
+	if prim.material >= 0 && prim.material < len(doc.materials) {
+		result.material_name = resolve_material_name(doc, prim.material)
+		// The glTF material index is NOT the index inside the shared
+		// .bmat container (the texture baker builds that container from
+		// the texture files). convert_asset resolves the container slot by
+		// name against the baked materials.bmat.
+		result.material_index = MATERIAL_INDEX_INVALID
+	}
+	result.stats = compute_mesh_stats(opt_indices, opt_records)
 	return result
 }
 

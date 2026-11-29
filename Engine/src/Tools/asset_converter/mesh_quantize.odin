@@ -165,7 +165,11 @@ vertex_writer_destroy :: proc(w: ^Vertex_Writer) {
 // write_vertex encodes one vertex and appends it to the destination.
 // The caller is responsible for ensuring all fields are valid (e.g.
 // normal / tangent are unit vectors).
-write_vertex :: proc(w: ^Vertex_Writer, pos, nrm, tan: [3]f32, uv: [2]f32) {
+//
+// `tan` is the tangent's XYZ; the handedness is passed separately as
+// `handedness` (+1 or -1) so the F32 path can store the real sign
+// instead of a hardcoded 1.0.
+write_vertex :: proc(w: ^Vertex_Writer, pos, nrm, tan: [3]f32, uv: [2]f32, handedness: f32) {
 	start := len(w.data)
 	resize(&w.data, start + w.stride)
 	buf := w.data[start:][:w.stride]
@@ -242,13 +246,13 @@ write_vertex :: proc(w: ^Vertex_Writer, pos, nrm, tan: [3]f32, uv: [2]f32) {
 			le_f32(buf, bo, tan[i])
 			bo += 4
 		}
-		le_f32(buf, bo, 1.0) // handedness; compute proper sign at source time
+		le_f32(buf, bo, handedness)
 		bo += 4
 	case .U8:
 		if w.oct_normals {
 			oct := encode_octahedral(tan)
 			// Pack handedness bit into the MSB of the second component.
-			h: u8 = 1 // placeholder; proper sign is computed at source time
+			h: u8 = 1 if handedness >= 0 else 0
 			v := quantize_f32_to_u8(oct[1], -1, 1)
 			buf[bo]   = quantize_f32_to_u8(oct[0], -1, 1)
 			buf[bo+1] = (v & 0x7F) | (h << 7)
@@ -264,6 +268,93 @@ write_vertex :: proc(w: ^Vertex_Writer, pos, nrm, tan: [3]f32, uv: [2]f32) {
 			bo += 4
 		}
 	}
+}
+
+// ============================================================================
+// Compact GPU vertex encoding
+// ============================================================================
+//
+// The GPU sections use the compact 8-byte-per-record layout (see
+// Shared/Asset_Formats/bmesh.odin). Positions and UVs are stored as 16-bit
+// unorm values inside 32-bit words; normals and tangents are octahedral
+// encoded into bytes.
+//
+// The unorm fields always use the full 16-bit range so the shader can
+// decode with a single `value / 65535.0`. A lower precision (U8) is
+// expressed by scaling the quantized value into the 16-bit range
+// (v * 257), which keeps the shader's decode identical.
+
+Gpu_Quant_Settings :: struct {
+	// position_bits / uv_bits are the effective precision (8 or 16).
+	position_bits: int,
+	uv_bits:       int,
+	oct_normals:   bool,
+}
+
+// gpu_quant_settings_from maps the project's quantization levels onto the
+// compact GPU encoding.
+//
+// The compact layout stores positions and UVs as 16-bit unorm values, so
+// an F32 request cannot be represented exactly. The caller is expected to
+// warn about that; this proc simply reports the effective precision.
+gpu_quant_settings_from :: proc(
+	ap: ^Core.Asset_Pipeline_Settings,
+) -> Gpu_Quant_Settings {
+	s: Gpu_Quant_Settings
+	s.position_bits = quant_bits_for(ap.vertex_quant_position)
+	s.uv_bits = quant_bits_for(ap.vertex_quant_uv)
+	s.oct_normals = ap.oct_encoded_normals
+	return s
+}
+
+// quant_bits_for maps a quantization level onto the number of effective
+// bits the compact GPU layout can use for it.
+quant_bits_for :: proc(q: Core.Quantization_Level) -> int {
+	switch q {
+	case .U8:
+		return 8
+	case .U16:
+		return 16
+	case .F32:
+		// The compact layout has no room for a full float.
+		return 16
+	}
+	return 16
+}
+
+// encode_unorm_u16 maps a normalized value in [0, 1] onto a 16-bit unorm
+// value with the requested effective precision.
+//
+//   16 bits -> round(t * 65535)
+//    8 bits -> round(t * 255) * 257
+//
+// Both forms decode with `value / 65535.0`.
+encode_unorm_u16 :: proc(t: f32, bits: int) -> u16 {
+	clamped := math.clamp(t, 0.0, 1.0)
+	if bits >= 16 {
+		return u16(clamped * 65535.0 + 0.5)
+	}
+	max_value := f32((u32(1) << u32(bits)) - 1)
+	return u16(clamped * max_value + 0.5) * u16(65535 / max_value)
+}
+
+// encode_unorm_oct_u8 maps an octahedral component in [-1, 1] onto a byte.
+encode_unorm_oct_u8 :: proc(v: f32) -> u8 {
+	return quantize_f32_to_u8(v, -1, 1)
+}
+
+// oct_byte_decode maps an octahedral byte back onto [-1, 1].
+oct_byte_decode :: proc(v: u8) -> f32 {
+	return (f32(v) / 255.0) * 2.0 - 1.0
+}
+
+// oct_tangent_byte_decode maps an octahedral byte that carries the
+// handedness in bit 0 back onto [-1, 1].
+//
+// The octahedral value uses the upper 7 bits (0..254), so the decode
+// divides by 254 instead of 255.
+oct_tangent_byte_decode :: proc(v: u8) -> f32 {
+	return (f32(v & 0xFE) / 254.0) * 2.0 - 1.0
 }
 
 // Little-endian writers into a []u8 buffer at the given offset.
@@ -311,6 +402,37 @@ compute_mesh_bounds :: proc(positions: []f32, uvs: []f32) -> Mesh_Bounds {
 				if v < b.uv_min[k] do b.uv_min[k] = v
 				if v > b.uv_max[k] do b.uv_max[k] = v
 			}
+		}
+	}
+	return b
+}
+
+// compute_mesh_bounds_records computes the position / UV bounds of an
+// interleaved vertex stream.
+//
+// The bounds drive the quantization: the position bounds become the
+// per-mesh dequant scale and bias, the UV bounds become the UV scale and
+// bias. They are computed on the OPTIMIZED stream so the dequant covers
+// exactly the vertices the shader will read.
+compute_mesh_bounds_records :: proc(vertices: []Vertex_Record) -> Mesh_Bounds {
+	b: Mesh_Bounds
+	if len(vertices) == 0 do return b
+
+	first := vertices[0]
+	b.pos_min = first.position
+	b.pos_max = first.position
+	b.uv_min = first.uv
+	b.uv_max = first.uv
+
+	for v in 1..<len(vertices) {
+		rec := vertices[v]
+		for k in 0..<3 {
+			if rec.position[k] < b.pos_min[k] do b.pos_min[k] = rec.position[k]
+			if rec.position[k] > b.pos_max[k] do b.pos_max[k] = rec.position[k]
+		}
+		for k in 0..<2 {
+			if rec.uv[k] < b.uv_min[k] do b.uv_min[k] = rec.uv[k]
+			if rec.uv[k] > b.uv_max[k] do b.uv_max[k] = rec.uv[k]
 		}
 	}
 	return b

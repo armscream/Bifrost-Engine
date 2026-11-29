@@ -1,0 +1,154 @@
+// Engine/src/Shared/Asset_Formats/bmodel.odin
+//
+// .bmodel (Bifrost Model) on-disk format + reader.
+//
+// A model is an ordered list of mesh slots. Each slot references exactly
+// one cooked `.bmesh`, one cooked `.bmat`, its primitive slot inside the
+// source mesh, its LOD count, and local bounds. Geometry stays in
+// `.bmesh`; the model only groups it for the renderer.
+//
+// Sections:
+//   1 STRINGS       shared string table (model name, mesh / material sources)
+//   2 HEADER        BMODEL_Header
+//   3 MODELS        BMODEL_Model[model_count]
+//   4 MODEL_MESHES  BMODEL_Mesh[mesh_count], grouped by model.mesh_offset
+//
+// The baked model name is derived from the glTF mesh name so the map, the
+// converter, and the loader cannot disagree.
+
+package asset_formats
+
+import "base:runtime"
+
+BMODEL_MAGIC :: [4]u8{'B', 'M', 'O', 'D'}
+
+BMODEL_VERSION_MAJOR :: u32(1)
+BMODEL_VERSION_MINOR :: u32(0)
+BMODEL_VERSION_PATCH :: u32(0)
+
+BMODEL_VERSION :: u32(
+	(BMODEL_VERSION_MAJOR << 24) |
+	(BMODEL_VERSION_MINOR << 16) |
+	(BMODEL_VERSION_PATCH << 0),
+)
+
+BMODEL_FLAG_NONE    :: u32(0)
+BMODEL_FLAG_STATIC  :: u32(1 << 0)
+BMODEL_FLAG_SKINNED :: u32(1 << 1)
+BMODEL_FLAG_LITTLE_ENDIAN :: u32(1 << 2)
+
+BMODEL_SECTION_NONE      :: u32(0)
+BMODEL_SECTION_STRINGS   :: u32(1)
+BMODEL_SECTION_HEADER    :: u32(2)
+BMODEL_SECTION_MODELS    :: u32(3)
+BMODEL_SECTION_MESHES    :: u32(4)
+
+BMODEL_File_Header :: File_Header
+BMODEL_Section_Header :: Section_Header
+
+BMODEL_Header :: struct #packed {
+	model_count: u32,
+	mesh_count:  u32,
+	reserved:    u64,
+}
+
+BMODEL_Model :: struct #packed {
+	name_offset: u32,
+	mesh_offset: u32, // index into MODELS' flattened mesh list
+	mesh_count:  u32,
+	flags:       u32,
+	bounds_min:  [3]f32,
+	bounds_max:  [3]f32,
+}
+
+BMODEL_Mesh :: struct #packed {
+	bmesh_source_offset:    u32,
+	material_source_offset: u32,
+	slot:                   u32,
+	lod_count:              u32,
+	bounds_min:             [3]f32,
+	bounds_max:             [3]f32,
+	skin_flag:              u32,
+}
+
+Bmodel_View :: struct {
+	container: Container,
+	header:    BMODEL_Header,
+	strings:   []u8,
+	models:    []BMODEL_Model,
+	meshes:    []BMODEL_Mesh,
+	allocator: runtime.Allocator,
+}
+
+bmodel_view_parse :: proc(
+	data: []u8,
+	allocator := context.allocator,
+) -> (view: Bmodel_View, ok: bool) {
+	container, parsed := container_parse(data, BMODEL_MAGIC, allocator)
+	if !parsed do return {}, false
+
+	view.container = container
+	view.allocator = allocator
+	if container_version_major(container.header.version) != BMODEL_VERSION_MAJOR {
+		bmodel_view_destroy(&view)
+		return {}, false
+	}
+
+	if !read_struct_at(container_section(&container, BMODEL_SECTION_HEADER), &view.header) {
+		bmodel_view_destroy(&view)
+		return {}, false
+	}
+
+	model_bytes := container_section(&container, BMODEL_SECTION_MODELS)
+	if len(model_bytes) % size_of(BMODEL_Model) != 0 {
+		bmodel_view_destroy(&view)
+		return {}, false
+	}
+	model_count := len(model_bytes) / size_of(BMODEL_Model)
+	if model_count > 0 {
+		view.models = make([]BMODEL_Model, model_count, allocator)
+		runtime.mem_copy(raw_data(view.models), raw_data(model_bytes), len(model_bytes))
+	}
+
+	mesh_bytes := container_section(&container, BMODEL_SECTION_MESHES)
+	if len(mesh_bytes) % size_of(BMODEL_Mesh) != 0 {
+		bmodel_view_destroy(&view)
+		return {}, false
+	}
+	mesh_count := len(mesh_bytes) / size_of(BMODEL_Mesh)
+	if mesh_count > 0 {
+		view.meshes = make([]BMODEL_Mesh, mesh_count, allocator)
+		runtime.mem_copy(raw_data(view.meshes), raw_data(mesh_bytes), len(mesh_bytes))
+	}
+
+	view.strings = container_section(&container, BMODEL_SECTION_STRINGS)
+
+	// Validate every model's mesh range exactly once.
+	for model in view.models {
+		if int(model.mesh_offset) + int(model.mesh_count) > mesh_count {
+			bmodel_view_destroy(&view)
+			return {}, false
+		}
+	}
+	return view, true
+}
+
+bmodel_view_destroy :: proc(view: ^Bmodel_View) {
+	if view == nil do return
+	if view.models != nil do delete(view.models, view.allocator)
+	if view.meshes != nil do delete(view.meshes, view.allocator)
+	container_destroy(&view.container, view.allocator)
+	view^ = {}
+}
+
+bmodel_name :: #force_inline proc(view: ^Bmodel_View, model: BMODEL_Model) -> string {
+	return string_at(view.strings, model.name_offset)
+}
+
+bmodel_mesh_source :: #force_inline proc(view: ^Bmodel_View, mesh: BMODEL_Mesh) -> string {
+	return string_at(view.strings, mesh.bmesh_source_offset)
+}
+
+bmodel_material_source :: #force_inline proc(view: ^Bmodel_View, mesh: BMODEL_Mesh) -> string {
+	return string_at(view.strings, mesh.material_source_offset)
+}

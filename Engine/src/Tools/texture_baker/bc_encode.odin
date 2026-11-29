@@ -1,289 +1,527 @@
 // Engine/src/Tools/texture_baker/bc_encode.odin
 //
-// Minimal BC7 / BC5 block encoders for the offline texture baker.
+// Block compression encoders for the offline texture baker.
 //
-// Scope:
-//   - BC7 mode 6 (4 bits/channel endpoints, 2-subset, 16x2-bit indices).
-//   - BC4 mode 6 (6 bits/channel endpoint, 16x2-bit indices).
-//   - BC5 = two BC4 blocks (red + green / metallic + roughness or normal X + normal Y).
+// Formats
+// -------
 //
-// Encoding policy:
-//   - Endpoints encode the per-block channel mean quantized to the
-//     format's bit depth. All pixel indices are 0 (the spec means
-//     "blend 50/50 between E0 and E1" for index 1 in BC7 mode 6;
-//     with E0 == E1 the result is a uniform color).
+// BC7 (mode 6) - colour and ORM:
 //
-// The produced blocks are spec-compliant but rate-compression is poor.
-// That's acceptable for v1: the baker's job is to ship a valid
-// .btex; a future pass through a real BC encoder (ISPC TexCompressor
-// or bc7enc) is the natural follow-up. The on-disk format is
-// unchanged, so swapping encoders is a one-file change.
+//	One subset, "RGBAP 7.7.7.7.1" endpoints, 16 x 4-bit indices.
+//
+//	Block layout (128 bits, bit 0 is the least significant bit of byte 0):
+//
+//	  bits   0- 6  mode prefix (six zero bits followed by a one)
+//	  bits   7-13  R0   (7 bits)
+//	  bits  14-20  R1   (7 bits)
+//	  bits  21-27  G0   (7 bits)
+//	  bits  28-34  G1   (7 bits)
+//	  bits  35-41  B0   (7 bits)
+//	  bits  42-48  B1   (7 bits)
+//	  bits  49-55  A0   (7 bits)
+//	  bits  56-62  A1   (7 bits)
+//	  bit      63   P0   (shared by R0 / G0 / B0 / A0)
+//	  bit      64   P1   (shared by R1 / G1 / B1 / A1)
+//	  bits  65-67  index of texel (0, 0)   (3 bits - the fix-up index)
+//	  bits  68-127 indices of texels 1..15 (4 bits each)
+//
+//	The decoded endpoint component is (component << 1) | P, so the shared
+//	P bit is the least significant bit of every component of that
+//	endpoint. The 4-bit index selects one of 16 interpolated colours.
+//
+// BC4 - one 8-bit channel:
+//
+//	  byte  0     endpoint 0
+//	  byte  1     endpoint 1
+//	  bytes 2-7   16 x 3-bit indices (index 0 in bits 16..18)
+//
+//	The 8-entry palette is the DXT5 alpha interpolation: when
+//	endpoint0 > endpoint1 six values are interpolated over seven steps,
+//	otherwise four are interpolated over five steps and the last two
+//	entries are 0 and 255.
+//
+// BC5 - two BC4 blocks (red first, then green). This is the normal map
+//	format: R carries X, G carries Y.
+//
+// The layouts match the Khronos BPTC specification and the DXT5 alpha
+// block used by BC4 / BC5. tests_bc.odin decodes the produced blocks
+// with an independent decoder and checks the round trip.
 
 package main
 
-import "core:testing"
+import "core:math"
 
 // ============================================================================
-// BC7 mode 6 encoder
+// Bit writer
 // ============================================================================
-//
-// Block layout (128 bits, little-endian bit numbering per BC7 spec):
-//
-//   bits 0-3   mode = 0b0110 (6)
-//   bits 4-7   R0    (4 bits)
-//   bits 8-11  G0    (4 bits)
-//   bits 12-15 B0    (4 bits)
-//   bits 16-19 A0    (4 bits)
-//   bits 20-23 R1    (4 bits)
-//   bits 24-27 G1    (4 bits)
-//   bits 28-31 B1    (4 bits)
-//   bits 32-35 A1    (4 bits)
-//   bit 36     P     (1 bit)
-//   bits 37-68 indices 0..15, 2 bits each
-//   bits 69-127 zero
-//
-// We always set E0 == E1 and indices == 0 so the block decodes to a
-// single uniform color: the per-block 4-channel mean of the input.
 
-bc7_encode_blocks_mode6 :: proc(rgba: []u8, width, height: int, dst: ^[dynamic]u8, allocator := context.allocator) {
-	wb := (width  + 3) / 4
+// BC_Bit_Writer packs bits into a 128 bit block, least significant bit
+// first. The BPTC formats number their bits from the least significant bit
+// of the first byte upwards, so a little endian accumulator is the right
+// model.
+BC_Bit_Writer :: struct {
+	lo:  u64,
+	hi:  u64,
+	bit: u32, // number of bits written so far
+}
+
+bc_bit_writer_init :: proc(w: ^BC_Bit_Writer) {
+	w^ = BC_Bit_Writer{}
+}
+
+// bc_bit_writer_put appends the low `count` bits of `value`.
+bc_bit_writer_put :: proc(w: ^BC_Bit_Writer, value: u64, count: u32) {
+	if count == 0 do return
+	mask: u64 = (u64(1) << u64(count)) - 1
+	v := value & mask
+
+	first: u32 = 0
+	if w.bit < 64 {
+		first = min(count, 64 - w.bit)
+	}
+	if first > 0 {
+		w.lo |= (v & ((u64(1) << u64(first)) - 1)) << u64(w.bit)
+	}
+	rest := count - first
+	if rest > 0 {
+		w.hi |= (v >> u64(first)) << u64(w.bit + first - 64)
+	}
+	w.bit += count
+}
+
+// bc_bit_writer_bytes writes the accumulated bits into `out` (little
+// endian). `count` is the number of bytes to emit; the writer always
+// produces a multiple of 8 bytes worth of bits, so `count` selects how
+// many of them are written.
+bc_bit_writer_bytes :: proc(w: ^BC_Bit_Writer, out: []u8, count: int) {
+	limit := min(count, 16)
+	for i in 0..<limit {
+		word := w.lo
+		if i >= 8 do word = w.hi
+		out[i] = u8((word >> u64((i % 8) * 8)) & 0xFF)
+	}
+}
+
+// ============================================================================
+// Shared helpers
+// ============================================================================
+
+// bc_clamp_pixel returns the texel coordinate clamped to the valid range.
+// A partially covered block (the tail mip levels are smaller than 4x4)
+// repeats the edge texel, which keeps the block free of garbage without
+// biasing the endpoint fit towards an undefined value.
+@(private)
+bc_clamp_pixel :: proc(value, limit: int) -> int {
+	if value < 0 do return 0
+	if value >= limit do return limit - 1
+	return value
+}
+
+// bc_block_count returns the number of 4x4 blocks needed for a width x
+// height image.
+@(private)
+bc_block_count :: proc(width, height: int) -> int {
+	return ((width + 3) / 4) * ((height + 3) / 4)
+}
+
+// ============================================================================
+// BC7 (mode 6)
+// ============================================================================
+
+// BC7_MODE6_PREFIX is the 7 bit mode prefix of BC7 mode 6: six zero bits
+// followed by a one. Written least significant bit first it lands in the
+// low 7 bits of byte 0.
+BC7_MODE6_PREFIX :: u64(0x40)
+
+// BC7_FIXUP_MAX_INDEX is the largest palette index the fix-up texel can
+// address. The fix-up index carries one bit less than the other
+// indices of the block, so it only reaches the first half of the
+// 16 entry palette.
+BC7_FIXUP_MAX_INDEX :: 7
+
+// BC7_WEIGHT4 is the 16 entry interpolation table used by the 4 bit index
+// of BC7 mode 6. The weights are expressed in 64ths.
+BC7_WEIGHT4: [16]u8 = {
+	0, 4, 9, 13, 17, 21, 26, 30,
+	34, 38, 43, 47, 51, 55, 60, 64,
+}
+
+// BC7_Endpoint is one decoded endpoint of a mode 6 block: four 8 bit
+// components plus the shared parity bit.
+BC7_Endpoint :: struct {
+	components: [4]u8, // r, g, b, a
+	p:           u8,    // shared parity bit
+}
+
+// bc7_quantize_endpoint converts a floating point endpoint into the
+// mode 6 representation. The shared parity bit is chosen so the total
+// squared error over the four components is minimal.
+//
+// Returns the 7 bit components (the parity bit is stripped) and the
+// parity bit itself.
+@(private)
+bc7_quantize_endpoint :: proc(e: [4]f32) -> (comp: [4]u8, p: u8) {
+	best_err: f32 = 1e30
+	best_p: u8 = 0
+	best: [4]u8
+
+	for candidate in u8(0)..=1 {
+		cur: [4]u8
+		err: f32 = 0
+		for c in 0..<4 {
+			v := e[c]
+			// Nearest 7 bit value whose decoded form (value * 2 + p)
+			// is closest to v.
+			raw := math.floor((v - f32(candidate)) * 0.5 + 0.5)
+			raw = math.clamp(raw, 0.0, 127.0)
+			decoded := raw * 2.0 + f32(candidate)
+			cur[c] = u8(raw)
+			d := decoded - v
+			err += d * d
+		}
+		if err < best_err {
+			best_err = err
+			best_p = candidate
+			best = cur
+		}
+	}
+	return best, best_p
+}
+
+// bc7_endpoint_value returns the decoded 8 bit component of an endpoint.
+// The 7 stored bits are shifted up by one and the shared parity bit
+// becomes the least significant bit.
+@(private)
+bc7_endpoint_value :: proc(e: BC7_Endpoint, c: int) -> f32 {
+	return f32(u32(e.components[c]) * 2 + u32(e.p))
+}
+
+// bc7_build_palette expands the two quantized endpoints into the 16 entry
+// palette the 4 bit index selects from. Integer maths only: this runs once
+// per candidate per block and dominates the encode time.
+@(private)
+bc7_build_palette :: proc(e0, e1: BC7_Endpoint) -> [16][4]u8 {
+	palette: [16][4]u8
+	a: [4]i32
+	b: [4]i32
+	for c in 0..<4 {
+		a[c] = i32(e0.components[c]) * 2 + i32(e0.p)
+		b[c] = i32(e1.components[c]) * 2 + i32(e1.p)
+	}
+	for i in 0..<16 {
+		w := i32(BC7_WEIGHT4[i])
+		for c in 0..<4 {
+			v := (a[c] * (64 - w) + b[c] * w + 32) >> 6
+			palette[i][c] = u8(clamp(v, 0, 255))
+		}
+	}
+	return palette
+}
+
+// BC7_SSE_MAX is larger than any real block error; it seeds the search.
+BC7_SSE_MAX :: i32(1) << 30
+
+// bc7_select_index returns the palette index that reproduces `texel` with
+// the smallest squared error, and the error itself. `max_index` bounds
+// the search; the fix-up texel of a BC7 block carries one bit less than
+// the others and therefore only reaches the first half of the palette.
+//
+// The palette is monotonic between the two endpoints, so the scan starts
+// at the projected position and only checks a small window around it.
+@(private)
+bc7_select_index :: proc(palette: ^[16][4]u8, texel: [4]u8, hint: int, max_index: int) -> (index: u8, err: i32) {
+	best_err := BC7_SSE_MAX
+	best: u8 = 0
+	low := clamp(hint - 2, 0, max_index)
+	high := clamp(hint + 2, 0, max_index)
+	for i in low..=high {
+		d0 := i32(palette[i][0]) - i32(texel[0])
+		d1 := i32(palette[i][1]) - i32(texel[1])
+		d2 := i32(palette[i][2]) - i32(texel[2])
+		d3 := i32(palette[i][3]) - i32(texel[3])
+		e := d0 * d0 + d1 * d1 + d2 * d2 + d3 * d3
+		if e < best_err {
+			best_err = e
+			best = u8(i)
+		}
+	}
+	return best, best_err
+}
+
+// bc7_index_hint projects `texel` onto the line between the two decoded
+// endpoints and returns the nearest palette index. The palette is a
+// uniform ramp along that line, so the projection lands within a couple of
+// entries of the optimum.
+@(private)
+bc7_index_hint :: proc(e0, e1: BC7_Endpoint, texel: [4]u8) -> int {
+	dir: [4]i32
+	rel: [4]i32
+	dot: i32 = 0
+	norm: i32 = 0
+	for c in 0..<4 {
+		a := i32(e0.components[c]) * 2 + i32(e0.p)
+		b := i32(e1.components[c]) * 2 + i32(e1.p)
+		dir[c] = b - a
+		rel[c] = i32(texel[c]) - a
+		dot += dir[c] * rel[c]
+		norm += dir[c] * dir[c]
+	}
+	if norm == 0 do return 0
+	t := (f32(dot) / f32(norm)) * 15.0
+	index := int(t + 0.5)
+	return clamp(index, 0, 15)
+}
+
+// bc7_encode_block encodes one 4x4 block of RGBA8 texels into a 16 byte
+// BC7 mode 6 block.
+//
+// `rgba` holds the full image; `x0` / `y0` are the block's top left texel.
+@(private)
+bc7_encode_block :: proc(rgba: []u8, width, height, x0, y0: int, out: []u8) {
+	// -- gather the 16 texels (edge clamped) --
+	texels: [16][4]u8
+	min_c: [4]f32 = {255, 255, 255, 255}
+	max_c: [4]f32 = {0, 0, 0, 0}
+	sum_c: [4]f32 = {0, 0, 0, 0}
+
+	for py in 0..<4 {
+		for px in 0..<4 {
+			sx := bc_clamp_pixel(x0 + px, width)
+			sy := bc_clamp_pixel(y0 + py, height)
+			off := (sy * width + sx) * 4
+			t: [4]u8
+			for c in 0..<4 {
+				t[c] = rgba[off + c]
+				v := f32(t[c])
+				sum_c[c] += v
+				if v < min_c[c] do min_c[c] = v
+				if v > max_c[c] do max_c[c] = v
+			}
+			texels[py * 4 + px] = t
+		}
+	}
+	mean_c: [4]f32
+	for c in 0..<4 {
+		mean_c[c] = sum_c[c] / 16.0
+	}
+
+	// -- candidate endpoint pairs --
+	//
+	// The bounding box is the classic starting point but it over
+	// estimates the range when the block contains a few outliers. Pulling
+	// the endpoints towards the mean in a few steps covers both cases.
+	best_err: i32 = BC7_SSE_MAX
+	best_e0: BC7_Endpoint
+	best_e1: BC7_Endpoint
+	best_indices: [16]u8
+
+	for step in 0..<3 {
+		t := f32(step) / 2.0
+		raw0: [4]f32
+		raw1: [4]f32
+		for c in 0..<4 {
+			raw0[c] = min_c[c] + t * (mean_c[c] - min_c[c])
+			raw1[c] = max_c[c] + t * (max_c[c] - mean_c[c])
+		}
+		comp0, p0 := bc7_quantize_endpoint(raw0)
+		comp1, p1 := bc7_quantize_endpoint(raw1)
+		e0 := BC7_Endpoint{components = comp0, p = p0}
+		e1 := BC7_Endpoint{components = comp1, p = p1}
+		palette := bc7_build_palette(e0, e1)
+
+		indices: [16]u8
+		err: i32 = 0
+		for i in 0..<16 {
+			limit := 15
+			if i == 0 do limit = BC7_FIXUP_MAX_INDEX
+			hint := bc7_index_hint(e0, e1, texels[i])
+			index, texel_err := bc7_select_index(&palette, texels[i], hint, limit)
+			indices[i] = index
+			err += texel_err
+		}
+
+		// The fix-up texel only reaches the first half of the palette.
+		// Swapping the endpoints mirrors the ramp, which brings the
+		// fix-up index back into range without losing any colour.
+		if indices[0] > BC7_FIXUP_MAX_INDEX {
+			swapped := bc7_build_palette(e1, e0)
+			err = 0
+			for i in 0..<16 {
+				limit := 15
+				if i == 0 do limit = BC7_FIXUP_MAX_INDEX
+				hint := bc7_index_hint(e1, e0, texels[i])
+				index, texel_err := bc7_select_index(&swapped, texels[i], hint, limit)
+				indices[i] = index
+				err += texel_err
+			}
+			e0, e1 = e1, e0
+		}
+
+		if err < best_err {
+			best_err = err
+			best_e0 = e0
+			best_e1 = e1
+			best_indices = indices
+		}
+	}
+
+	// -- serialise --
+	w: BC_Bit_Writer
+	bc_bit_writer_init(&w)
+	bc_bit_writer_put(&w, BC7_MODE6_PREFIX, 7)
+	for c in 0..<4 {
+		bc_bit_writer_put(&w, u64(best_e0.components[c]), 7)
+		bc_bit_writer_put(&w, u64(best_e1.components[c]), 7)
+	}
+	bc_bit_writer_put(&w, u64(best_e0.p), 1)
+	bc_bit_writer_put(&w, u64(best_e1.p), 1)
+	// The fix-up texel (0, 0) carries a 3 bit index, the rest 4 bits.
+	for i in 0..<16 {
+		if i == 0 {
+			bc_bit_writer_put(&w, u64(best_indices[i]), 3)
+		} else {
+			bc_bit_writer_put(&w, u64(best_indices[i]), 4)
+		}
+	}
+	bc_bit_writer_bytes(&w, out, 16)
+}
+
+// bc7_encode_blocks encodes a whole RGBA8 image into BC7 mode 6 blocks
+// and appends them to `dst`.
+bc7_encode_blocks :: proc(
+	rgba: []u8,
+	width, height: int,
+	dst: ^[dynamic]u8,
+	allocator := context.allocator,
+) {
+	if width <= 0 || height <= 0 do return
+	wb := (width + 3) / 4
 	hb := (height + 3) / 4
 	block_count := wb * hb
 	block_offset := len(dst^)
 	resize(dst, block_offset + block_count * 16)
 
-	block_idx := 0
+	block_index := 0
 	for by in 0..<hb {
 		for bx in 0..<wb {
-			// Compute per-block channel mean (4 bits each).
-			r_sum, g_sum, b_sum, a_sum: u32
-			pixel_count: u32
-			for py in 0..<4 {
-				for px in 0..<4 {
-					x := bx * 4 + px
-					y := by * 4 + py
-					if x >= width || y >= height do continue
-					off := (y * width + x) * 4
-					r_sum += u32(rgba[off+0])
-					g_sum += u32(rgba[off+1])
-					b_sum += u32(rgba[off+2])
-					a_sum += u32(rgba[off+3])
-					pixel_count += 1
-				}
-			}
-			if pixel_count == 0 do pixel_count = 1
-			r0 := u8((r_sum / pixel_count) >> 4) // 8->4 floor quant
-			g0 := u8((g_sum / pixel_count) >> 4)
-			b0 := u8((b_sum / pixel_count) >> 4)
-			a0 := u8((a_sum / pixel_count) >> 4)
-
-			block: [16]u8
-			// Write bits in BC7's little-endian bit numbering. The
-			// simplest implementation packs the layout into a u128
-			// (well, two u64s) and writes the bytes out LSB-first.
-			lo: u64
-			hi: u64
-
-			// mode (bits 0-3) = 6
-			lo |= u64(6 & 0xF)
-
-			// R0/G0/B0/A0 at bits 4..19
-			lo |= u64(r0 & 0xF) << 4
-			lo |= u64(g0 & 0xF) << 8
-			lo |= u64(b0 & 0xF) << 12
-			lo |= u64(a0 & 0xF) << 16
-
-			// R1/G1/B1/A1 at bits 20..35
-			lo |= u64(r0 & 0xF) << 20
-			lo |= u64(g0 & 0xF) << 24
-			lo |= u64(b0 & 0xF) << 28
-			lo |= u64(a0 & 0xF) << 32
-
-			// P bit at 36, indices all 0
-			// (indices left as 0 -> solid E0 color)
-			hi = 0
-
-			// Pack into the 16-byte block. Bytes 0..7 = lo LSB-first,
-			// bytes 8..15 = hi LSB-first.
-			bc7_write_u64_le(block[0:8], lo)
-			bc7_write_u64_le(block[8:16], hi)
-
-			copy(dst^[block_offset + block_idx * 16:block_offset + block_idx * 16 + 16], block[:])
-			block_idx += 1
+			bc7_encode_block(
+				rgba, width, height, bx * 4, by * 4,
+				dst^[block_offset + block_index * 16:],
+			)
+			block_index += 1
 		}
 	}
 }
 
-bc7_write_u64_le :: proc(b: []u8, v: u64) {
-	b[0] = u8( v        & 0xFF)
-	b[1] = u8((v >>  8) & 0xFF)
-	b[2] = u8((v >> 16) & 0xFF)
-	b[3] = u8((v >> 24) & 0xFF)
-	b[4] = u8((v >> 32) & 0xFF)
-	b[5] = u8((v >> 40) & 0xFF)
-	b[6] = u8((v >> 48) & 0xFF)
-	b[7] = u8((v >> 56) & 0xFF)
+// ============================================================================
+// BC4 / BC5
+// ============================================================================
+
+// bc4_palette builds the 8 entry BC4 palette for the given endpoints.
+@(private)
+bc4_palette :: proc(a0, a1: u8) -> [8]u8 {
+	palette: [8]u8
+	palette[0] = a0
+	palette[1] = a1
+	x0 := u32(a0)
+	x1 := u32(a1)
+	if a0 > a1 {
+		palette[2] = u8((6 * x0 + x1) / 7)
+		palette[3] = u8((5 * x0 + 2 * x1) / 7)
+		palette[4] = u8((4 * x0 + 3 * x1) / 7)
+		palette[5] = u8((3 * x0 + 4 * x1) / 7)
+		palette[6] = u8((2 * x0 + 5 * x1) / 7)
+		palette[7] = u8((x0 + 6 * x1) / 7)
+	} else {
+		palette[2] = u8((4 * x0 + x1) / 5)
+		palette[3] = u8((3 * x0 + 2 * x1) / 5)
+		palette[4] = u8((2 * x0 + 3 * x1) / 5)
+		palette[5] = u8((x0 + 4 * x1) / 5)
+		palette[6] = 0
+		palette[7] = 255
+	}
+	return palette
 }
 
-// ============================================================================
-// BC4 mode 6 encoder (one channel per block)
-// ============================================================================
-//
-// Block layout (64 bits, little-endian bit numbering per BC4 spec):
-//
-//   bits 0-2    mode = 0b110 (6)
-//   bits 3-8    Endpoint0 (6 bits)
-//   bits 9-14   Endpoint1 (6 bits)
-//   bits 15-46  indices 0..15, 2 bits each
-//   bits 47-63  zero
-//
-// Always set E0 == E1 and indices == 0.
+// bc4_encode_block encodes one 4x4 block of a single channel into an
+// 8 byte BC4 block.
+@(private)
+bc4_encode_block :: proc(channel: []u8, width, height, x0, y0: int, out: []u8) {
+	low: u8 = 255
+	high: u8 = 0
+	for py in 0..<4 {
+		for px in 0..<4 {
+			sx := bc_clamp_pixel(x0 + px, width)
+			sy := bc_clamp_pixel(y0 + py, height)
+			v := channel[sy * width + sx]
+			if v < low do low = v
+			if v > high do high = v
+		}
+	}
 
-bc4_encode_blocks_mode6 :: proc(channel_data: []u8, width, height: int, dst: ^[dynamic]u8, allocator := context.allocator) {
-	wb := (width  + 3) / 4
+	palette := bc4_palette(high, low)
+
+	w: BC_Bit_Writer
+	bc_bit_writer_init(&w)
+	bc_bit_writer_put(&w, u64(high), 8)
+	bc_bit_writer_put(&w, u64(low), 8)
+
+	for py in 0..<4 {
+		for px in 0..<4 {
+			sx := bc_clamp_pixel(x0 + px, width)
+			sy := bc_clamp_pixel(y0 + py, height)
+			v := channel[sy * width + sx]
+			best: u8 = 0
+			best_dist: i32 = 1 << 30
+			for i in 0..<8 {
+				d := i32(palette[i]) - i32(v)
+				if d < 0 do d = -d
+				if d < best_dist {
+					best_dist = d
+					best = u8(i)
+				}
+			}
+			bc_bit_writer_put(&w, u64(best), 3)
+		}
+	}
+	bc_bit_writer_bytes(&w, out, 8)
+}
+
+// bc4_encode_blocks encodes a single channel image into BC4 blocks and
+// appends them to `dst`.
+bc4_encode_blocks :: proc(
+	channel: []u8,
+	width, height: int,
+	dst: ^[dynamic]u8,
+	allocator := context.allocator,
+) {
+	if width <= 0 || height <= 0 do return
+	wb := (width + 3) / 4
 	hb := (height + 3) / 4
 	block_count := wb * hb
 	block_offset := len(dst^)
 	resize(dst, block_offset + block_count * 8)
 
-	block_idx := 0
+	block_index := 0
 	for by in 0..<hb {
 		for bx in 0..<wb {
-			sum: u32
-			pixel_count: u32
-			for py in 0..<4 {
-				for px in 0..<4 {
-					x := bx * 4 + px
-					y := by * 4 + py
-					if x >= width || y >= height do continue
-					off := y * width + x
-					sum += u32(channel_data[off])
-					pixel_count += 1
-				}
-			}
-			if pixel_count == 0 do pixel_count = 1
-
-			e0 := u8((sum / pixel_count) >> 2) // 8->6 floor quant
-
-			block: [8]u8
-			lo: u64
-			lo = u64(6 & 0x7)
-			lo |= u64(e0 & 0x3F) << 3
-			lo |= u64(e0 & 0x3F) << 9
-			// indices left 0
-
-			bc4_write_u64_le(block[:], lo)
-			copy(dst^[block_offset + block_idx * 8:block_offset + block_idx * 8 + 8], block[:])
-			block_idx += 1
+			bc4_encode_block(
+				channel, width, height, bx * 4, by * 4,
+				dst^[block_offset + block_index * 8:],
+			)
+			block_index += 1
 		}
 	}
 }
 
-bc4_write_u64_le :: proc(b: []u8, v: u64) {
-	b[0] = u8( v        & 0xFF)
-	b[1] = u8((v >>  8) & 0xFF)
-	b[2] = u8((v >> 16) & 0xFF)
-	b[3] = u8((v >> 24) & 0xFF)
-	b[4] = u8((v >> 32) & 0xFF)
-	b[5] = u8((v >> 40) & 0xFF)
-	b[6] = u8((v >> 48) & 0xFF)
-	b[7] = u8((v >> 56) & 0xFF)
-}
-
-// ============================================================================
-// BC5 encoder (two BC4 blocks: R channel then G channel)
-// ============================================================================
-//
-// `channel_r` / `channel_g` are tightly packed single-channel byte
-// arrays, one byte per pixel (width * height bytes each). Output
-// appends two BC4 blocks per 4x4 input region in row-major order.
-
-bc5_encode_blocks :: proc(channel_r, channel_g: []u8, width, height: int, dst: ^[dynamic]u8, allocator := context.allocator) {
-	bc4_encode_blocks_mode6(channel_r, width, height, dst, allocator)
-	bc4_encode_blocks_mode6(channel_g, width, height, dst, allocator)
-}
-
-// ============================================================================
-// Color-space conversion helpers
-// ============================================================================
-//
-// The bake tool receives PNG pixels in sRGB-encoded 8-bit form (per
-// the PNG spec) for baseColor / emissive / metallicRoughness /
-// occlusion. BC7 mode 6 stores its 4-bit endpoints in the format's
-// working space, which on most renderers means linear when the image
-// is read back. Rather than ship a real sRGB->linear step here, the
-// baker just preserves the 8-bit bytes through the quantizer (the
-// existing asset_converter reads PNG pixels the same way). A future
-// pass that adds a colour-management step should run after the
-// PNG decode and before bc7_encode_blocks_mode6.
-
-// srgb_to_linear_u8 returns the 8-bit linear approximation of an
-// sRGB-encoded byte. Identity for now; a future pass would replace
-// this with a proper inverse-sRGB curve.
-srgb_to_linear_u8 :: proc(v: u8) -> u8 {
-	return v
-}
-
-// linear_to_srgb_u8 mirrors srgb_to_linear_u8. The two helpers exist
-// so the BC encoder + decoder test pairs can round-trip without
-// changing meaning.
-linear_to_srgb_u8 :: proc(v: u8) -> u8 {
-	return v
-}
-
-// ============================================================================
-// Tests
-// ============================================================================
-
-@(test)
-test_bc7_encode_block_dimensions :: proc(t: ^testing.T) {
-	// 4x4 RGBA8 -> 1 BC7 block (16 bytes).
-	rgba := [16 * 4]u8 {
-		255, 0, 0, 255,
-		255, 0, 0, 255,
-		255, 0, 0, 255,
-		255, 0, 0, 255,
-		255, 0, 0, 255,
-		255, 0, 0, 255,
-		255, 0, 0, 255,
-		255, 0, 0, 255,
-		255, 0, 0, 255,
-		255, 0, 0, 255,
-		255, 0, 0, 255,
-		255, 0, 0, 255,
-		255, 0, 0, 255,
-		255, 0, 0, 255,
-		255, 0, 0, 255,
-		255, 0, 0, 255,
-	}
-	dst: [dynamic]u8
-	defer delete(dst)
-	bc7_encode_blocks_mode6(rgba[:], 4, 4, &dst, context.allocator)
-	if len(dst) != 16 {
-		panic("bc7 4x4 should be 16 bytes")
-	}
-	// mode = 6 lives in the low 4 bits of byte 0
-	mode := dst[0] & 0x0F
-	if mode != 6 {
-		panic("bc7 mode must be 6")
-	}
-	_ = t
-}
-
-@(test)
-test_bc5_encode_block_dimensions :: proc(t: ^testing.T) {
-	r := [16]u8{128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128}
-	g := [16]u8{255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255}
-	dst: [dynamic]u8
-	defer delete(dst)
-	bc5_encode_blocks(r[:], g[:], 4, 4, &dst, context.allocator)
-	if len(dst) != 16 {
-		panic("bc5 4x4 should be 16 bytes (2 BC4 blocks of 8 bytes)")
-	}
-	mode_r := dst[0] & 0x07
-	mode_g := dst[8] & 0x07
-	if mode_r != 6 || mode_g != 6 {
-		panic("bc5 halves must be mode 6")
-	}
-	_ = t
+// bc5_encode_blocks encodes a two channel image (red then green) into BC5
+// blocks and appends them to `dst`.
+bc5_encode_blocks :: proc(
+	channel_r, channel_g: []u8,
+	width, height: int,
+	dst: ^[dynamic]u8,
+	allocator := context.allocator,
+) {
+	bc4_encode_blocks(channel_r, width, height, dst, allocator)
+	bc4_encode_blocks(channel_g, width, height, dst, allocator)
 }

@@ -125,3 +125,4 @@ ui_end_frame :: proc(state: ^UI_State) {
 	imgui.Render()
 	sdl.GL_SwapWindow(state.window)
 }
+

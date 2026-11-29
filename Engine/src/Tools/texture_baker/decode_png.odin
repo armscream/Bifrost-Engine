@@ -3,9 +3,9 @@
 // Minimal PNG decoder for the offline texture baker.
 //
 // Scope:
-//   - 8-bit truecolor / truecolor+alpha / grayscale / grayscale+alpha
-//   - color types: 0, 2, 4, 6  (see PNG spec)
-//   - bit_depth = 8 only
+//   - truecolor / truecolor+alpha / grayscale / grayscale+alpha at 8 bpp
+//   - palette (color type 3) at 1 / 2 / 4 / 8 bpp, with optional tRNS
+//   - color types: 0, 2, 3, 4, 6  (see PNG spec)
 //   - interlace = 0 (no Adam7)
 //   - filters: None, Sub, Up, Average, Paeth
 //
@@ -38,6 +38,7 @@ PNG_Error :: enum {
 	Allocation_Failed,
 	Inflate_Failed,
 	Bad_CRC,
+	Missing_PLTE,
 }
 
 PNG_Result :: struct {
@@ -117,6 +118,10 @@ png_decode_rgba8_from_bytes :: proc(data: []u8, allocator := context.allocator) 
 	header: PNG_Header
 	idat_buf: [dynamic]u8
 	defer delete(idat_buf)
+	palette: [dynamic]u8
+	defer delete(palette)
+	palette_alpha: [dynamic]u8
+	defer delete(palette_alpha)
 	got_ihdr := false
 	got_iend := false
 
@@ -155,14 +160,23 @@ png_decode_rgba8_from_bytes :: proc(data: []u8, allocator := context.allocator) 
 				color_type = data[chunk_start+9],
 			}
 			header.channels = png_channels(header.color_type)
-			if header.bit_depth != 8 {
+			if header.color_type == 3 {
+				switch header.bit_depth {
+				case 1, 2, 4, 8:
+				case:
+					result.error   = .Unsupported
+					result.message = fmt.tprintf("palette bit_depth %d (only 1/2/4/8 supported)", header.bit_depth)
+					return
+				}
+				header.channels = 1
+			} else if header.bit_depth != 8 {
 				result.error   = .Unsupported
-				result.message = fmt.tprintf("bit_depth %d (only 8 supported)", header.bit_depth)
+				result.message = fmt.tprintf("bit_depth %d (only 8 supported for color type %d)", header.bit_depth, header.color_type)
 				return
 			}
 			if header.channels == 0 {
 				result.error   = .Unsupported
-				result.message = fmt.tprintf("color_type %d (only 0/2/4/6 supported)", header.color_type)
+				result.message = fmt.tprintf("color_type %d is not supported", header.color_type)
 				return
 			}
 			if data[chunk_start+10] != 0 || data[chunk_start+11] != 0 || data[chunk_start+12] != 0 {
@@ -179,6 +193,16 @@ png_decode_rgba8_from_bytes :: proc(data: []u8, allocator := context.allocator) 
 				return
 			}
 			append_elems(&idat_buf, ..data[chunk_start:chunk_end])
+		case "PLTE":
+			if length == 0 || length > 256 * 3 || length % 3 != 0 {
+				result.error   = .Unsupported
+				result.message = fmt.tprintf("PLTE length %d is not a multiple of 3 in [3, 768]", length)
+				return
+			}
+			append_elems(&palette, ..data[chunk_start:chunk_end])
+		case "tRNS":
+			// For palette images tRNS is one alpha byte per palette entry.
+			append_elems(&palette_alpha, ..data[chunk_start:chunk_end])
 		case "IEND":
 			if length != 0 {
 				result.error = .Unsupported
@@ -226,6 +250,11 @@ png_decode_rgba8_from_bytes :: proc(data: []u8, allocator := context.allocator) 
 		result.message = fmt.tprintf("zero dimension %dx%d", width, height)
 		return
 	}
+	if header.color_type == 3 && len(palette) == 0 {
+		result.error   = .Missing_PLTE
+		result.message = "palette image has no PLTE chunk"
+		return
+	}
 
 	// Inflate the concatenated IDAT stream.
 	out: bytes.Buffer
@@ -242,28 +271,37 @@ png_decode_rgba8_from_bytes :: proc(data: []u8, allocator := context.allocator) 
 	raw := bytes.buffer_to_bytes(&out)
 	defer bytes.buffer_destroy(&out)
 
-	// Reverse the per-row filters.
-	stride := int(width) * header.channels
-	expected := int(height) * (1 + stride) // 1 filter byte per row
+	// Reverse the per-row filters. Palette rows are packed at 1/2/4/8 bpp,
+	// so the row byte width is not width * channels.
+	row_bytes := (int(width) * header.channels * int(header.bit_depth) + 7) / 8
+	bpp := max(1, (header.channels * int(header.bit_depth)) / 8)
+	expected := int(height) * (1 + row_bytes) // 1 filter byte per row
 	if len(raw) != expected {
 		result.error   = .Truncated
-		result.message = fmt.tprintf("inflated bytes %d != expected %d (w=%d h=%d channels=%d)",
-			len(raw), expected, width, height, header.channels)
+		result.message = fmt.tprintf("inflated bytes %d != expected %d (w=%d h=%d channels=%d depth=%d)",
+			len(raw), expected, width, height, header.channels, header.bit_depth)
 		return
 	}
 
 	pixels = make([dynamic]u8, int(width) * int(height) * 4, allocator)
-	prev_row := make([dynamic]u8, stride, allocator)
+	// Keep the full row length: clear() would leave len == 0, so Up /
+	// Average / Paeth would never read the previous scanline and every
+	// filtered row would decode as garbage.
+	prev_row := make([dynamic]u8, row_bytes, allocator)
 	defer delete(prev_row)
-	clear(&prev_row)
+	for i in 0 ..< row_bytes do prev_row[i] = 0
 
 	for y in 0..<int(height) {
-		row_start := y * (1 + stride)
+		row_start := y * (1 + row_bytes)
 		filter := raw[row_start]
-		src := raw[row_start+1:row_start+1+stride]
+		src := raw[row_start+1:row_start+1+row_bytes]
 		dst := pixels[y*int(width)*4:y*int(width)*4 + int(width)*4]
 
-		png_unfilter_row(filter, src, prev_row[:], dst, header.channels)
+		png_unfilter_row(filter, src, prev_row[:], bpp)
+		png_expand_row(
+			dst, src, int(width), header.color_type, header.bit_depth,
+			palette[:], palette_alpha[:],
+		)
 
 		copy(prev_row[:], src)
 	}
@@ -271,13 +309,73 @@ png_decode_rgba8_from_bytes :: proc(data: []u8, allocator := context.allocator) 
 	return
 }
 
-// png_unfilter_row reverses one PNG filter (None/Sub/Up/Average/Paeth).
-// `src` is mutated in-place to the unfiltered row (same channel
-// count as the source PNG). `dst` is the RGBA8 destination for the
-// row, with alpha set to 255 for grayscale / RGB sources and to
-// src.alpha for gray+alpha sources.
+// png_expand_row converts one unfiltered scanline into RGBA8. Palette
+// images are unpacked at their bit depth and looked up through PLTE /
+// tRNS; the other color types are expanded directly.
 @(private)
-png_unfilter_row :: proc(filter: u8, src, prev, dst: []u8, channels: int) {
+png_expand_row :: proc(
+	dst, src: []u8,
+	width: int,
+	color_type: u8,
+	bit_depth: u8,
+	palette, palette_alpha: []u8,
+) {
+	if color_type == 3 {
+		for x in 0 ..< width {
+			index: u8
+			if bit_depth == 8 {
+				index = src[x]
+			} else {
+				bit := x * int(bit_depth)
+				byte_index := bit >> 3
+				shift := 8 - int(bit_depth) - (bit & 7)
+				mask := u8((1 << bit_depth) - 1)
+				index = (src[byte_index] >> u8(shift)) & mask
+			}
+			rgb := int(index) * 3
+			alpha: u8 = 255
+			if int(index) < len(palette_alpha) do alpha = palette_alpha[index]
+			dst[x*4+0] = rgb + 0 < len(palette) ? palette[rgb+0] : 0
+			dst[x*4+1] = rgb + 1 < len(palette) ? palette[rgb+1] : 0
+			dst[x*4+2] = rgb + 2 < len(palette) ? palette[rgb+2] : 0
+			dst[x*4+3] = alpha
+		}
+		return
+	}
+
+	// Expand to RGBA8.
+	switch color_type {
+	case 0: // grayscale -> RGBA
+		for x in 0 ..< len(src) {
+			dst[x*4+0] = src[x]
+			dst[x*4+1] = src[x]
+			dst[x*4+2] = src[x]
+			dst[x*4+3] = 255
+		}
+	case 4: // grayscale + alpha -> RGBA
+		for x in 0 ..< len(src) / 2 {
+			dst[x*4+0] = src[x*2+0]
+			dst[x*4+1] = src[x*2+0]
+			dst[x*4+2] = src[x*2+0]
+			dst[x*4+3] = src[x*2+1]
+		}
+	case 2: // RGB -> RGBA
+		for x in 0 ..< len(src) / 3 {
+			dst[x*4+0] = src[x*3+0]
+			dst[x*4+1] = src[x*3+1]
+			dst[x*4+2] = src[x*3+2]
+			dst[x*4+3] = 255
+		}
+	case 6: // RGBA -> RGBA
+		copy(dst, src)
+	}
+}
+
+// png_unfilter_row reverses one PNG filter (None/Sub/Up/Average/Paeth).
+// `src` is mutated in-place to the unfiltered row. `bpp` is the filter
+// unit in bytes (channels for >=8 bpp, 1 for sub-byte palette rows).
+@(private)
+png_unfilter_row :: proc(filter: u8, src, prev: []u8, bpp: int) {
 	width_bytes := len(src)
 
 	switch filter {
@@ -285,7 +383,7 @@ png_unfilter_row :: proc(filter: u8, src, prev, dst: []u8, channels: int) {
 	case 1: // Sub
 		for i in 0..<width_bytes {
 			left: u8 = 0
-			if i >= channels do left = src[i - channels]
+			if i >= bpp do left = src[i - bpp]
 			src[i] += left
 		}
 	case 2: // Up
@@ -297,7 +395,7 @@ png_unfilter_row :: proc(filter: u8, src, prev, dst: []u8, channels: int) {
 	case 3: // Average
 		for i in 0..<width_bytes {
 			left: u8 = 0
-			if i >= channels do left = src[i - channels]
+			if i >= bpp do left = src[i - bpp]
 			up: u8 = 0
 			if i < len(prev) do up = prev[i]
 			src[i] += u8((u16(left) + u16(up)) / 2)
@@ -305,42 +403,15 @@ png_unfilter_row :: proc(filter: u8, src, prev, dst: []u8, channels: int) {
 	case 4: // Paeth
 		for i in 0..<width_bytes {
 			left: u8 = 0
-			if i >= channels do left = src[i - channels]
+			if i >= bpp do left = src[i - bpp]
 			up: u8 = 0
 			if i < len(prev) do up = prev[i]
 			ul: u8 = 0
-			if i >= channels && i - channels < len(prev) do ul = prev[i - channels]
+			if i >= bpp && i - bpp < len(prev) do ul = prev[i - bpp]
 			src[i] += png_paeth(left, up, ul)
 		}
 	case:
 		log.warnf("png: unknown per-row filter %d", filter)
-	}
-
-	// Expand to RGBA8.
-	switch channels {
-	case 1: // grayscale -> RGBA
-		for x in 0..<width_bytes {
-			dst[x*4+0] = src[x]
-			dst[x*4+1] = src[x]
-			dst[x*4+2] = src[x]
-			dst[x*4+3] = 255
-		}
-	case 2: // grayscale + alpha -> RGBA
-		for x in 0..<width_bytes / 2 {
-			dst[x*4+0] = src[x*2+0]
-			dst[x*4+1] = src[x*2+0]
-			dst[x*4+2] = src[x*2+0]
-			dst[x*4+3] = src[x*2+1]
-		}
-	case 3: // RGB -> RGBA
-		for x in 0..<width_bytes / 3 {
-			dst[x*4+0] = src[x*3+0]
-			dst[x*4+1] = src[x*3+1]
-			dst[x*4+2] = src[x*3+2]
-			dst[x*4+3] = 255
-		}
-	case 4: // RGBA -> RGBA
-		copy(dst, src)
 	}
 }
 

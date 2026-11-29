@@ -9,17 +9,28 @@
 //   HEADER_INFO   -- counts + per-channel quantization + num_lods
 //   SUBMESHES     -- one BMESH_Submesh_Header per primitive
 //   LOD_CHAIN     -- one BMESH_LOD_Entry per LOD level
-//   VERTICES      -- quantized, strided per-vertex data
+//   VERTICES      -- legacy CPU-side quantized vertex records
 //   INDICES       -- U16 or U32 per project settings
 //   JOINT_INDICES -- only when BMESH_FLAG_HAS_SKIN is set
 //   WEIGHTS       -- only when BMESH_FLAG_HAS_SKIN is set
+//   GPU_POSITIONS -- compact quantized positions
+//   GPU_ATTRIBUTES-- compact quantized attributes
+//   MESH_COLLIDER -- one Gpu_Mesh_Collider
+//   LOD_DESCRIPTORS -- one Gpu_LOD_Descriptor per LOD level
+//   DEQUANT       -- one Gpu_Mesh_Dequant (the per-mesh decode metadata)
+//
+// The GPU sections hold the COMPACT layout the shader reads: 8 bytes of
+// position and 8 bytes of attributes per vertex, decoded on the GPU
+// through the DEQUANT metadata. See Shared/Asset_Formats/bmesh.odin.
 
 package asset_converter
 
 import "core:fmt"
 import "core:log"
+import "core:math"
 import "core:mem"
 import "core:os"
+import cstrings "core:strings"
 
 import Core "../../Core"
 import gltf "../../dependencies/gltf"
@@ -39,82 +50,153 @@ write_bmesh :: proc(
 	prim: ^gltf.GLTF_Primitive,
 	output_path: string,
 	primitive_index: int,
-	renderer_settings: Core.Renderer_Settings,
+	ap: ^Core.Asset_Pipeline_Settings,
 	base_indices: []u32,
-	base_positions: []f32,
+	base_vertices: []Vertex_Record,
 	lod_indices: [][]u32,
 	lod_errors:  []f32,
-	normals:     []f32,
-	uvs:         []f32,
-	tangents:    []f32,
-	bounds:      Mesh_Bounds,
+	bounds: Mesh_Bounds,
 	emit_skin:   bool,
 ) -> Write_Result {
 	// -- 1. resolve material name --
-	material_name := ""
-	if prim.material >= 0 && prim.material < len(doc.materials) {
-		material_name = doc.materials[prim.material].name
+	material_name := resolve_material_name(doc, prim.material)
+
+	vc := len(base_vertices)
+	if vc == 0 {
+		return {false, "no vertices to write"}
 	}
 
-	// -- 2. quantize vertices into the per-vertex section --
-	stride := compute_vertex_stride(renderer_settings.vertex_quantization, renderer_settings.oct_encoded_normals)
+	// -- 2. legacy CPU-side vertex section --
+	// The runtime does not read this section (it consumes the GPU
+	// sections directly), but it documents the CPU-side quantization and
+	// keeps the file self-describing for tooling.
+	vq := Core.vertex_quantization_view(ap)
+	stride := compute_vertex_stride(vq, ap.oct_encoded_normals)
 
 	vw: Vertex_Writer
 	vertex_writer_init(
 		&vw,
-		renderer_settings.vertex_quantization,
-		renderer_settings.oct_encoded_normals,
+		vq,
+		ap.oct_encoded_normals,
 		bounds.pos_min, bounds.pos_max,
 		bounds.uv_min,  bounds.uv_max,
 	)
 	defer vertex_writer_destroy(&vw)
 
-	vc := len(base_positions) / 3
-	if vc * 3 != len(base_positions) {
-		return {false, fmt.tprintf("non-aligned positions buffer: %d floats", len(base_positions))}
-	}
-	// We always write exactly `vc` vertices (one row per unique vertex
-	// in the optimized buffer). The source mesh supplies normals/uvs
-	// in the original vertex order; the optimize step has remapped
-	// them into base_positions order. The remap table is implicit
-	// in the optimized buffer layout -- but for v1 we require the
-	// caller to pass normals/uvs already aligned with the optimized
-	// vertex buffer.
-	//
-	// For v1 the optimize step keeps the original vertex order (no
-	// reindexing of vertex attributes), so `normals`/`uvs`/`tangents`
-	// are taken as-is. A more complete implementation would pass a
-	// remap table into this function and reorder the attribute arrays.
 	for vi in 0..<vc {
-		p_slice := base_positions[vi*3:][:3]
-		p3 := [3]f32{p_slice[0], p_slice[1], p_slice[2]}
-		n3 := [3]f32{0, 0, 1}
-		if vi*3+3 <= len(normals) {
-			slice := normals[vi*3:][:3]
-			n3 = {slice[0], slice[1], slice[2]}
-		}
-		t4 := [4]f32{1, 0, 0, 1}
-		if vi*4+4 <= len(tangents) {
-			slice := tangents[vi*4:][:4]
-			t4 = {slice[0], slice[1], slice[2], slice[3]}
-		}
-		t3 := [3]f32{t4[0], t4[1], t4[2]}
-		u2 := [2]f32{0, 0}
-		if vi*2+2 <= len(uvs) {
-			slice := uvs[vi*2:][:2]
-			u2 = {slice[0], slice[1]}
-		}
-		write_vertex(&vw, p3, n3, t3, u2)
+		rec := base_vertices[vi]
+		tan3: [3]f32 = {rec.tangent[0], rec.tangent[1], rec.tangent[2]}
+		write_vertex(&vw, rec.position, rec.normal, tan3, rec.uv, rec.tangent[3])
 	}
 
 	vertices_data := vw.data[:]
 
-	// -- 3. flatten LOD index buffer into a single INDICES section --
+	// -- 3. build the compact GPU-ready vertex arrays --
+	gpu_quant := gpu_quant_settings_from(ap)
+
+	// The compact encoder stores `t = (v - min) / (max - min)` scaled to
+	// 0..65535. The shader reconstructs `v = q / 65535 * scale + bias`, so
+	// `scale` must be the RAW extent. Dividing the extent by 65535 here
+	// made the shader divide twice, collapsing every mesh to 1/65535 of
+	// its size (sub-pixel, hence "no mesh").
+	dequant := Gpu_Mesh_Dequant {
+		position_scale = {
+			bounds.pos_max[0] - bounds.pos_min[0],
+			bounds.pos_max[1] - bounds.pos_min[1],
+			bounds.pos_max[2] - bounds.pos_min[2],
+			0,
+		},
+		position_bias = {
+			bounds.pos_min[0],
+			bounds.pos_min[1],
+			bounds.pos_min[2],
+			0,
+		},
+		uv_scale = {
+			bounds.uv_max[0] - bounds.uv_min[0],
+			bounds.uv_max[1] - bounds.uv_min[1],
+			0,
+			0,
+		},
+		uv_bias = {
+			bounds.uv_min[0],
+			bounds.uv_min[1],
+			0,
+			0,
+		},
+	}
+
+	gpu_positions := make([]Gpu_Vertex_Position, vc, context.allocator)
+	defer delete(gpu_positions)
+	gpu_attributes := make([]Gpu_Vertex_Attributes, vc, context.allocator)
+	defer delete(gpu_attributes)
+
+	for vi in 0..<vc {
+		rec := base_vertices[vi]
+
+		// -- position: 16-bit unorm over the mesh AABB --
+		px := encode_unorm_u16(normalized(rec.position[0], bounds.pos_min[0], bounds.pos_max[0]), gpu_quant.position_bits)
+		py := encode_unorm_u16(normalized(rec.position[1], bounds.pos_min[1], bounds.pos_max[1]), gpu_quant.position_bits)
+		pz := encode_unorm_u16(normalized(rec.position[2], bounds.pos_min[2], bounds.pos_max[2]), gpu_quant.position_bits)
+
+		gpu_positions[vi] = Gpu_Vertex_Position {
+			packed = {
+				(u32(px) << 16) | u32(py),
+				(u32(pz) << 16) | u32(primitive_index & 0xFFFF),
+			},
+		}
+
+		// -- attributes: oct normals / tangents + unorm UVs --
+		normal_oct := encode_octahedral(rec.normal)
+		tangent_oct := encode_octahedral({rec.tangent[0], rec.tangent[1], rec.tangent[2]})
+
+		// The handedness lives in bit 0 of the tangent Y byte; the
+		// octahedral value uses the upper 7 bits.
+		handedness: u8 = 1 if rec.tangent.w >= 0 else 0
+		tangent_y := (encode_unorm_oct_u8(tangent_oct[1]) & 0xFE) | handedness
+
+		uvx := encode_unorm_u16(normalized(rec.uv[0], bounds.uv_min[0], bounds.uv_max[0]), gpu_quant.uv_bits)
+		uvy := encode_unorm_u16(normalized(rec.uv[1], bounds.uv_min[1], bounds.uv_max[1]), gpu_quant.uv_bits)
+
+		gpu_attributes[vi] = Gpu_Vertex_Attributes {
+			packed = {
+				u32(encode_unorm_oct_u8(normal_oct[0])) |
+					(u32(encode_unorm_oct_u8(normal_oct[1])) << 8) |
+					(u32(encode_unorm_oct_u8(tangent_oct[0])) << 16) |
+					(u32(tangent_y) << 24),
+				u32(uvx) | (u32(uvy) << 16),
+			},
+		}
+	}
+
+	// Mesh collider from the local AABB. The model packer recomputes
+	// global colliders when it concatenates primitives.
+	center: [3]f32
+	half: [3]f32
+	for i in 0 ..< 3 {
+		center[i] = (bounds.pos_min[i] + bounds.pos_max[i]) * 0.5
+		half[i] = (bounds.pos_max[i] - bounds.pos_min[i]) * 0.5
+	}
+	radius := math.sqrt(half[0] * half[0] + half[1] * half[1] + half[2] * half[2])
+	mesh_collider := Gpu_Mesh_Collider {
+		center   = {center[0], center[1], center[2]},
+		radius   = radius,
+		aabb_min = {bounds.pos_min[0], bounds.pos_min[1], bounds.pos_min[2]},
+		aabb_max = {bounds.pos_max[0], bounds.pos_max[1], bounds.pos_max[2]},
+	}
+
+	// -- 4. flatten LOD index buffer into a single INDICES section --
 	// Each LOD's index range is recorded in LOD_CHAIN; the INDICES
 	// section concatenates them.
+	//
+	// The index format is resolved here: `Auto` picks U16 when the
+	// model's vertex count fits in 16 bits and U32 otherwise. It never
+	// truncates.
+	index_format := resolve_index_format(ap.index_buffer_format, vc)
+
 	indices_data, lod_records, err := flatten_lod_indices(
 		lod_indices, lod_errors,
-		renderer_settings.index_buffer_format,
+		index_format,
 	)
 	defer delete(indices_data)
 	defer delete(lod_records)
@@ -122,17 +204,17 @@ write_bmesh :: proc(
 		return {false, err}
 	}
 
-	// -- 4. compute header info flags --
+	// -- 5. compute header info flags --
 	flags := BMESH_FLAG_LITTLE_ENDIAN
-	if renderer_settings.oct_encoded_normals do flags |= BMESH_FLAG_OCT_NORMALS
+	if ap.oct_encoded_normals do flags |= BMESH_FLAG_OCT_NORMALS
 	if emit_skin do flags |= BMESH_FLAG_HAS_SKIN
 
 	hinfo := BMESH_Header_Info {
-		position_quant = quant_level_to_u8(renderer_settings.vertex_quantization.position),
-		normal_quant   = quant_level_to_u8(renderer_settings.vertex_quantization.position), // 0=oct8,1=oct16,2=fl
-		uv_quant       = quant_level_to_u8(renderer_settings.vertex_quantization.uv),
-		tangent_quant  = quant_level_to_u8(renderer_settings.vertex_quantization.tangent),
-		index_format   = index_format_to_u8(renderer_settings.index_buffer_format),
+		position_quant = quant_level_to_u8(ap.vertex_quant_position),
+		normal_quant   = quant_level_to_u8(ap.vertex_quant_tangent),
+		uv_quant       = quant_level_to_u8(ap.vertex_quant_uv),
+		tangent_quant  = quant_level_to_u8(ap.vertex_quant_tangent),
+		index_format   = index_format_to_u8(index_format),
 		num_lods       = u16(len(lod_records)),
 		num_submeshes  = 1, // one primitive per .bmesh in v1
 		vertex_count   = u32(vc),
@@ -141,7 +223,7 @@ write_bmesh :: proc(
 		reserved       = 0,
 	}
 
-	// -- 5. build the section payloads (lazy; written below) --
+	// -- 6. build the section payloads (lazy; written below) --
 	strings: String_Table
 	string_table_init(&strings)
 	defer string_table_destroy(&strings)
@@ -156,49 +238,59 @@ write_bmesh :: proc(
 
 	_ = mesh_off // reserved for future top-level mesh name lookup
 
-	// -- 6. open output file and write --
+	// -- 7. open output file and write --
 	out, open_err := os.open(output_path, {.Write, .Create, .Trunc})
 	if open_err != nil {
 		return {false, fmt.tprintf("open(%q): %v", output_path, open_err)}
 	}
 	defer os.close(out)
 
-	// --- 6a. file header (placeholder; we patch section_count) ---
+	// --- 7a. file header ---
+	// The section table is fully known before the first payload byte: every
+	// length is derived from an already-built array. Write header + table in
+	// one pass so there is no seek/backpatch step (which previously wrote
+	// pointer-sized garbage into the table).
+	section_count: u16 = 11
+	if emit_sink_needed(emit_skin) do section_count += 2
+
 	file_hdr := BMESH_File_Header {
 		magic         = BMESH_MAGIC,
 		version       = BMESH_VERSION,
 		flags         = flags,
-		section_count = 0, // patched below
+		section_count = section_count,
 		reserved      = 0,
 	}
 
-	// Estimate section count for header write.
-	section_count: u16 = 6
-	if emit_sink_needed(emit_skin) do section_count += 2
+	sh := make([]BMESH_Section_Header, int(section_count), context.allocator)
+	defer delete(sh)
+	index: int = 0
+	sh[index] = {id = BMESH_SECTION_STRINGS, length = u32(len(strings.bytes))}; index += 1
+	sh[index] = {id = BMESH_SECTION_HEADER_INFO, length = u32(size_of(BMESH_Header_Info))}; index += 1
+	sh[index] = {id = BMESH_SECTION_SUBMESHES, length = u32(size_of(BMESH_Submesh_Header))}; index += 1
+	sh[index] = {id = BMESH_SECTION_LOD_CHAIN, length = u32(len(lod_records) * size_of(BMESH_LOD_Entry))}; index += 1
+	sh[index] = {id = BMESH_SECTION_VERTICES, length = u32(len(vertices_data))}; index += 1
+	sh[index] = {id = BMESH_SECTION_INDICES, length = u32(len(indices_data))}; index += 1
+	sh[index] = {id = BMESH_SECTION_GPU_POSITIONS, length = u32(len(gpu_positions) * size_of(Gpu_Vertex_Position))}; index += 1
+	sh[index] = {id = BMESH_SECTION_GPU_ATTRIBUTES, length = u32(len(gpu_attributes) * size_of(Gpu_Vertex_Attributes))}; index += 1
+	sh[index] = {id = BMESH_SECTION_MESH_COLLIDER, length = u32(size_of(Gpu_Mesh_Collider))}; index += 1
+	sh[index] = {id = BMESH_SECTION_LOD_DESCRIPTORS, length = u32(len(lod_records) * size_of(Gpu_LOD_Descriptor))}; index += 1
+	sh[index] = {id = BMESH_SECTION_DEQUANT, length = u32(size_of(Gpu_Mesh_Dequant))}; index += 1
+	if emit_sink_needed(emit_skin) {
+		sh[index] = {id = BMESH_SECTION_JOINT_INDICES, length = 0}; index += 1
+		sh[index] = {id = BMESH_SECTION_WEIGHTS, length = 0}; index += 1
+	}
 
-	// Write the file header with section_count populated.
-	file_hdr.section_count = section_count
 	if w_err := write_struct(out, &file_hdr); w_err != nil {
 		return {false, fmt.tprintf("write header: %v", w_err)}
 	}
-
-	// --- 6b. section headers (placeholders; we patch lengths) ---
-	section_headers_start := file_offset(out)
-
-	// Allocate space for the section table.
-	sh := make([dynamic]BMESH_Section_Header, section_count, context.allocator)
-	defer delete(sh)
-
-	// Reserve slot for the section header table.
-	for _ in 0..<section_count {
-		zero := BMESH_Section_Header{}
-		if w_err := write_struct(out, &zero); w_err != nil {
-			return {false, fmt.tprintf("write section slot: %v", w_err)}
+	{
+		table_bytes := mem.slice_to_bytes(sh)
+		if w_err := write_bytes(out, table_bytes); w_err != nil {
+			return {false, fmt.tprintf("write section table: %v", w_err)}
 		}
 	}
-	_ = file_offset(out)
 
-	// --- 6c. write each section in order, recording payload length ---
+	// --- 7b. write each payload in table order ---
 	slot: int = 0
 	// 1. STRINGS
 	sh[slot].id = BMESH_SECTION_STRINGS
@@ -248,7 +340,72 @@ write_bmesh :: proc(
 	sh[slot].length = u32(len(indices_data))
 	slot += 1
 
-	// (Optional) 7. JOINT_INDICES + 8. WEIGHTS
+	// 7. GPU_VERTEX_POSITIONS
+	sh[slot].id = BMESH_SECTION_GPU_POSITIONS
+	{
+		bytes := mem.slice_to_bytes(gpu_positions)
+		if w_err := write_bytes(out, bytes); w_err != nil {
+			return {false, fmt.tprintf("write GPU_POSITIONS: %v", w_err)}
+		}
+		sh[slot].length = u32(len(bytes))
+	}
+	slot += 1
+
+	// 8. GPU_VERTEX_ATTRIBUTES
+	sh[slot].id = BMESH_SECTION_GPU_ATTRIBUTES
+	{
+		bytes := mem.slice_to_bytes(gpu_attributes)
+		if w_err := write_bytes(out, bytes); w_err != nil {
+			return {false, fmt.tprintf("write GPU_ATTRIBUTES: %v", w_err)}
+		}
+		sh[slot].length = u32(len(bytes))
+	}
+	slot += 1
+
+	// 9. MESH_COLLIDER
+	sh[slot].id = BMESH_SECTION_MESH_COLLIDER
+	{
+		collider := mesh_collider
+		if w_err := write_struct(out, &collider); w_err != nil {
+			return {false, fmt.tprintf("write MESH_COLLIDER: %v", w_err)}
+		}
+		sh[slot].length = u32(size_of(Gpu_Mesh_Collider))
+	}
+	slot += 1
+
+	// 10. LOD_DESCRIPTORS
+	sh[slot].id = BMESH_SECTION_LOD_DESCRIPTORS
+	{
+		descriptors := make([]Gpu_LOD_Descriptor, len(lod_records), context.allocator)
+		defer delete(descriptors)
+		for entry, i in lod_records {
+			descriptors[i] = Gpu_LOD_Descriptor {
+				index_offset  = entry.index_offset,
+				index_count   = entry.index_count,
+				vertex_offset = 0,
+				target_error  = entry.target_error,
+			}
+		}
+		bytes := mem.slice_to_bytes(descriptors)
+		if w_err := write_bytes(out, bytes); w_err != nil {
+			return {false, fmt.tprintf("write LOD_DESCRIPTORS: %v", w_err)}
+		}
+		sh[slot].length = u32(len(bytes))
+	}
+	slot += 1
+
+	// 11. DEQUANT
+	sh[slot].id = BMESH_SECTION_DEQUANT
+	{
+		dequant_data := dequant
+		if w_err := write_struct(out, &dequant_data); w_err != nil {
+			return {false, fmt.tprintf("write DEQUANT: %v", w_err)}
+		}
+		sh[slot].length = u32(size_of(Gpu_Mesh_Dequant))
+	}
+	slot += 1
+
+	// (Optional) 12. JOINT_INDICES + 13. WEIGHTS
 	if emit_sink_needed(emit_skin) {
 		// TODO(skin): pull JOINTS_0 + WEIGHTS_0 from the primitive,
 		// quantize per `bone_weight_format`, write both sections.
@@ -260,22 +417,35 @@ write_bmesh :: proc(
 		slot += 1
 	}
 
-	// --- 6d. patch the section headers with the recorded lengths ---
-	os.seek(out, i64(section_headers_start), .Start)
-	for &s in sh {
-		if w_err := write_struct(out, &s); w_err != nil {
-			return {false, fmt.tprintf("patch section header: %v", w_err)}
-		}
+	// The section table was written before the payloads; nothing to patch.
+
+	// LOD summary: the triangle count per level is the evidence that the
+	// chain actually reduces.
+	parts: [dynamic]string
+	defer delete(parts)
+	for entry, i in lod_records {
+		append(&parts, fmt.tprintf("L%d=%d", i, entry.index_count / 3))
 	}
+	lod_summary := cstrings.join(parts[:], " ")
 
 	log.infof(
-		"[asset_converter] wrote %q (%d bytes, %d vertices, %d LODs)",
+		"[asset_converter] wrote %q (%d bytes, %d vertices, %s, %s indices)",
 		output_path,
 		file_offset(out),
 		vc,
-		len(lod_records),
+		lod_summary,
+		index_format == .U16 ? "u16" : "u32",
 	)
 	return {true, ""}
+}
+
+// normalized maps `v` from [lo, hi] onto [0, 1]. A degenerate range maps
+// everything onto 0.
+@(private)
+normalized :: proc(v, lo, hi: f32) -> f32 {
+	if hi <= lo do return 0.0
+	t := (v - lo) / (hi - lo)
+	return math.clamp(t, 0.0, 1.0)
 }
 
 @(private)
@@ -298,8 +468,25 @@ index_format_to_u8 :: proc(f: Core.Index_Buffer_Format) -> u8 {
 	switch f {
 	case .U16: return 0
 	case .U32: return 1
+	case .Auto: return 1
 	}
 	return 1
+}
+
+// resolve_index_format turns the configured index format into a concrete
+// one. `Auto` picks U16 when the vertex count fits in 16 bits and U32
+// otherwise; it never truncates.
+resolve_index_format :: proc(requested: Core.Index_Buffer_Format, vertex_count: int) -> Core.Index_Buffer_Format {
+	switch requested {
+	case .U16:
+		return .U16
+	case .U32:
+		return .U32
+	case .Auto:
+		if vertex_count <= 0xFFFF do return .U16
+		return .U32
+	}
+	return .U32
 }
 
 // ============================================================================
@@ -324,6 +511,18 @@ flatten_lod_indices :: proc(
 
 	for lod_i in 0..<len(lod_indices) {
 		idx := lod_indices[lod_i]
+		if len(idx) == 0 {
+			// A padded (empty) LOD level: keep the descriptor so the
+			// table keeps its shape, but contribute no indices.
+			err_v: f32 = 0
+			if lod_i < len(lod_errors) do err_v = lod_errors[lod_i]
+			append(&lods, BMESH_LOD_Entry {
+				index_offset = off,
+				index_count  = 0,
+				target_error = err_v,
+			})
+			continue
+		}
 		if len(idx) % 3 != 0 {
 			delete(data); delete(lods)
 			return {}, {}, fmt.tprintf("LOD %d index count %d not a multiple of 3", lod_i, len(idx))
@@ -346,7 +545,7 @@ flatten_lod_indices :: proc(
 				buf: [2]u8 = transmute([2]u8)v
 				for b in buf do append(&data, b)
 			}
-		case .U32:
+		case .U32, .Auto:
 			for x in idx {
 				buf: [4]u8 = transmute([4]u8)x
 				for b in buf do append(&data, b)
@@ -370,7 +569,7 @@ flatten_lod_indices :: proc(
 
 @(private)
 write_struct :: proc(h: ^os.File, s: ^$T) -> os.Error {
-	data := mem.ptr_to_bytes(s, size_of(T))
+	data := mem.ptr_to_bytes(s)
 	_, err := os.write(h, data)
 	return err
 }
@@ -378,7 +577,7 @@ write_struct :: proc(h: ^os.File, s: ^$T) -> os.Error {
 @(private)
 write_struct_array :: proc(h: ^os.File, arr: []$T) -> os.Error {
 	if len(arr) == 0 do return nil
-	data := mem.ptr_to_bytes(raw_data(arr), size_of(T) * len(arr))
+	data := mem.slice_to_bytes(arr)
 	_, err := os.write(h, data)
 	return err
 }
