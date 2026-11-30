@@ -8,6 +8,7 @@
 //
 // EMITTED FORM:
 //   Top-level entries: scalar / array / inline-table, in declaration order.
+//   Multi-line sections: `[name]` header, then one key per line.
 //   Section [[name]] headers, then their entries in declaration order.
 //   One blank line between [[a]] groups (none between rows inside one
 //   group). Single trailing newline at EOF.
@@ -118,6 +119,43 @@ doc_add_array_of_tables :: proc(
     append(&d.arrays_of_tables, aot)
 }
 
+// doc_add_table appends a populated multi-line `[name]` section.
+//
+// The caller builds the table with `table_init` + the `t_add_*` helpers
+// and hands ownership of the entries to the document.
+//
+// NOTE: Odin procedure literals do not capture the enclosing scope, so
+// this deliberately does NOT take a `populate` callback - the caller
+// fills the table directly.
+//
+// Example:
+//
+//     t: toml.Table
+//     toml.table_init(&t, "asset_pipeline")
+//     toml.t_add_int(&t, "schema_version", 1)
+//     toml.t_add_bool(&t, "generate_mips", true)
+//     toml.doc_add_table(&doc, &t)
+doc_add_table :: proc(d: ^Document, t: ^Table) {
+	append(&d.tables, t^)
+}
+
+// Multi-line table entry helpers.
+t_add_string :: proc(t: ^Table, key, value: string) {
+    append(&t.entries, Key_Value{key = key, value = value})
+}
+
+t_add_int :: proc(t: ^Table, key: string, value: int) {
+    append(&t.entries, Key_Value{key = key, value = value})
+}
+
+t_add_float :: proc(t: ^Table, key: string, value: f64) {
+    append(&t.entries, Key_Value{key = key, value = value})
+}
+
+t_add_bool :: proc(t: ^Table, key: string, value: bool) {
+    append(&t.entries, Key_Value{key = key, value = value})
+}
+
 // ------------------------------------------------------------------------
 // Inline-table helpers
 // ------------------------------------------------------------------------
@@ -155,8 +193,17 @@ it_add_string_array :: proc(it: ^Inline_Table, key: string, values: []string) {
 write_document :: proc(w: ^Writer, d: ^Document) -> io.Error {
     if err := write_top_entries(w, d); err != nil do return err
 
+    if len(d.tables) > 0 {
+        for &t, idx in d.tables {
+            if idx > 0 || len(d.entries) > 0 {
+                if err := _write_blank_line(w); err != nil do return err
+            }
+            if err := write_table(w, &t); err != nil do return err
+        }
+    }
+
     if len(d.arrays_of_tables) > 0 {
-        if len(d.entries) > 0 {
+        if len(d.entries) > 0 || len(d.tables) > 0 {
             if err := _write_blank_line(w); err != nil do return err
         }
         for &aot, idx in d.arrays_of_tables {
@@ -168,6 +215,21 @@ write_document :: proc(w: ^Writer, d: ^Document) -> io.Error {
     }
 
     return _write_byte(w, '\n')
+}
+
+@(private)
+write_table :: proc(w: ^Writer, t: ^Table) -> io.Error {
+    _emit(w, "[")
+    _emit(w, t.name)
+    _emit(w, "]")
+    if err := _write_newline(w); err != nil do return err
+    for &kv, i in t.entries {
+        if i > 0 {
+            if err := _write_newline(w); err != nil do return err
+        }
+        write_kv(w, &kv)
+    }
+    return nil
 }
 
 @(private)
@@ -232,7 +294,7 @@ _write_value :: proc(w: ^Writer, v: Value) {
         return
     }
     if f, ok := v.(f64); ok {
-        _emit(w, fmt.tprintf("%g", f))
+        _emit(w, format_float(f))
         return
     }
     if b, ok := v.(bool); ok {
@@ -315,6 +377,29 @@ _write_newline :: proc(w: ^Writer) -> io.Error {
 _write_byte :: proc(w: ^Writer, b: byte) -> io.Error {
     _flush_indent(w)
     return _io_write_byte(w, b)
+}
+
+// format_float renders a float as a TOML float literal.
+//
+// Two rules matter:
+//   - the output ALWAYS has a decimal point or an exponent, because a
+//     bare "4" is an INTEGER in TOML and would not parse back into a
+//     float field,
+//   - the output is trimmed to six significant digits so an f32 value
+//     does not leak its binary expansion (1.05f32 would otherwise be
+//     written as 1.0499999523162842).
+@(private)
+format_float :: proc(f: f64) -> string {
+	s := fmt.tprintf("%.6g", f)
+	has_marker := false
+	for c in s {
+		if c == '.' || c == 'e' || c == 'E' || c == 'n' || c == 'i' {
+			has_marker = true
+			break
+		}
+	}
+	if !has_marker do s = strings.concatenate({s, ".0"})
+	return s
 }
 
 @(private)

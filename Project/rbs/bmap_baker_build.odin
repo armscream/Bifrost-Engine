@@ -37,6 +37,7 @@ build_bmap_baker :: proc(profile: rbs.Profile) {
 		BMAP_BAKER_PACKAGE,
 		strings.concatenate({"-out:", out_path}),
 		"-vet",
+		"-vet-packages:main",
 		"-debug",
 	}
 	fmt.printfln("  odin %s", strings.join(args, " "))

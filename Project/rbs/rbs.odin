@@ -11,7 +11,6 @@ import "core:thread"
 import "core:time"
 
 import "../../Engine/src/Tools/rbs"
-import toml "../../Engine/src/dependencies/toml_parser"
 
 import "../../Engine/src/Core"
 
@@ -172,29 +171,16 @@ load_project_config :: proc() -> Core.Project_Settings {
 	}
 
 	// ------------------------------------------------------------------------
-	// Read file
+	// Load through Core so the build tool, the engine and the cook tools
+	// all see the same settings (including the legacy cook-key migration).
 	// ------------------------------------------------------------------------
-	data, read_err := os.read_entire_file(PROJECT_CONFIG_PATH, context.allocator)
-	config: Core.Project_Settings
-
-	if read_err != nil {
-		log.error("Could not read project configuration:\n  %s", read_err)
+	if !Core.load_project_settings(PROJECT_CONFIG_PATH) {
+		log.error("Could not load project configuration:\n  %s", PROJECT_CONFIG_PATH)
 		CONFIG_STATE = .Failed
-		return config
+		return Core.Project_Settings{}
 	}
 
-	defer delete(data)
-
-	// ------------------------------------------------------------------------
-	// Parse TOML
-	// ------------------------------------------------------------------------
-	toml_err := toml.unmarshal(data, &config)
-
-	if toml_err != nil {
-		log.error("Could not parse project configuration:\n  %s", toml_err)
-		CONFIG_STATE = .Failed
-		return config
-	}
+	config := Core.project_settings_get()^
 
 	fmt.printfln("  Project: %s", config.project_name)
 
@@ -436,8 +422,8 @@ build_component :: proc(
 	//
 
 	mode_flag := "-debug"
-	if strings.contains(profile.flags, "-release") {
-		mode_flag = "-release"
+	if strings.contains(profile.flags, "-release") || strings.contains(profile.flags, "-o:speed") {
+		mode_flag = "-o:speed"
 	}
 	component_flags := fmt.tprintf("%s -define:BUILDING_%s_DLL=true", mode_flag, strings.to_upper(name))
 
@@ -445,7 +431,8 @@ build_component :: proc(
 	// BF_GPU_DIAG_ENABLE_VALIDATION (#config(BF_GPU_ENABLE_VALIDATION, false))
 	// resolves to true when BF_GPU is compiled. RELEASE builds never enable
 	// validation.
-	if profile.output == DEBUG_OUTPUT_PATH || profile.output == EDITOR_OUTPUT_PATH {
+	if (profile.output == DEBUG_OUTPUT_PATH || profile.output == EDITOR_OUTPUT_PATH) &&
+	   os.get_env_alloc("BF_GPU_VALIDATION", context.temp_allocator) == "1" {
 		component_flags = fmt.tprintf("%s -define:BF_GPU_ENABLE_VALIDATION=true", component_flags)
 	}
 
@@ -653,6 +640,23 @@ needs_rebuild :: proc(source_dir, output_dll: string) -> bool {
 
 	// No sources → can't tell; rebuild to be safe.
 	src_max := walk_max_source_mtime(source_dir)
+
+	// Every component links the engine's Core package DIRECTLY (Core is
+	// not a DLL), so a change in Core has to invalidate every component
+	// that imports it. Without this a component keeps running against a
+	// stale Core - for example an old PROJECT_SETTINGS_API_VERSION, which
+	// makes the engine silently refuse to hand the settings over.
+	core_rels := []string {
+		"../../Engine/src/Core",
+		"../../Engine/src/Shared",
+	}
+	for core_rel in core_rels {
+		core_mt := walk_max_source_mtime(core_rel)
+		if time.diff(src_max, core_mt) > 0 {
+			src_max = core_mt
+		}
+	}
+
 	// A zero Time means we found nothing .odin — fall back to rebuild.
 	// time.diff(zero, zero) returns a non-negative zero duration, so
 	// comparing to zero is the natural "is this still the zero value" check.
@@ -849,6 +853,21 @@ exe_max_dep_mtime :: proc(project_root, profile_output: string) -> time.Time {
 		delete(entries)
 	}
 
+	// The executable links the engine's Core package and the shared asset
+	// formats DIRECTLY - they are not DLLs - so a change in those sources
+	// has to invalidate the cached executable. Without this the engine
+	// keeps running against a stale Core after a Core-only edit.
+	core_rels := []string {
+		"../../Engine/src/Core",
+		"../../Engine/src/Shared",
+	}
+	for core_rel in core_rels {
+		core_mt := walk_max_source_mtime(core_rel)
+		if time.diff(max_mt, core_mt) > 0 {
+			max_mt = core_mt
+		}
+	}
+
 	// Also check the DLL .lib + .dll files — the exe links the .lib
 	// produced by each DLL build, and the .dll is what survives the
 	// post_build_cleanup_bin pass (see EXE_TRACKED_EXTS). Both share
@@ -944,14 +963,52 @@ exe_ext_for :: proc(profile: rbs.Profile) -> string {
 exec_odin_cmd_cached :: proc(ctx: rbs.Context, cmd: rbs.Odin_Command, profile: rbs.Profile) -> rbs.Error {
 	// Only the Build command is cacheable this way — Run always
 	// needs a fresh exe (it loads the result into memory).
-	if cmd == .Build && !needs_exe_rebuild(profile) {
+	//
+	// The cache also has to account for the COMPONENT DLLs: they are
+	// built by the pre-build step, which this function skips when it
+	// returns early. A component that is stale (for example because
+	// Core changed) must therefore force the full pipeline to run.
+	if cmd == .Build && !needs_exe_rebuild(profile) && !components_need_rebuild(profile) {
 		exe_name := fmt.tprintf("%s%s", profile.name, exe_ext_for(profile))
 		exe_path := join_project_path(profile.output, exe_name)
 		fmt.printfln("  [cached] %s (no project or DLL changes)", exe_path)
 		cleanup_bin(profile)
+		copy_project_assets(profile)
 		return nil
 	}
 	return rbs.exec_odin_cmd(ctx, cmd, profile)
+}
+
+// components_need_rebuild reports whether any enabled component DLL is
+// older than its sources.
+//
+// The component build lives in the pre-build step, so a stale component
+// has to be detected HERE - otherwise the cached path would skip the
+// component build entirely and the engine would keep loading a DLL that
+// was compiled against a different Core.
+components_need_rebuild :: proc(profile: rbs.Profile) -> bool {
+	for m in project_config.modules {
+		if !m.enabled do continue
+		src := resolve_module_source(m.name)
+		if src == "" do continue
+		dll_path := join_project_path(profile.output, fmt.tprintf("%s.dll", m.name))
+		if needs_rebuild(src, dll_path) do return true
+	}
+	for e in project_config.extensions {
+		if !e.enabled do continue
+		src := resolve_extension_source(e.name)
+		if src == "" do continue
+		dll_path := join_project_path(profile.output, fmt.tprintf("%s.dll", e.name))
+		if needs_rebuild(src, dll_path) do return true
+	}
+	for p in project_config.plugins {
+		if !p.enabled do continue
+		src := resolve_plugin_source(p.name)
+		if src == "" do continue
+		dll_path := join_project_path(profile.output, fmt.tprintf("%s.dll", p.name))
+		if needs_rebuild(src, dll_path) do return true
+	}
+	return false
 }
 
 
@@ -1087,6 +1144,11 @@ copy_project_scripts :: proc(profile: rbs.Profile) {
 	fmt.println("Copying project scripts")
 	fmt.println("--------------------------------------------------")
 
+	if !os.exists("../scripts") {
+		fmt.println("  WARNING: ../scripts does not exist; skipping scripts copy.")
+		return
+	}
+
 	err := rbs.copy(profile, "../scripts", "scripts")
 
 	if err != nil {
@@ -1110,6 +1172,22 @@ copy_project_assets :: proc(profile: rbs.Profile) {
 	fmt.println("--------------------------------------------------")
 	fmt.println("Copying project assets")
 	fmt.println("--------------------------------------------------")
+
+	// The cooked asset tree (import/) is what the runtime loads. It has
+	// to be refreshed from the source tree on every build: a stale copy
+	// next to the executable silently serves old meshes, which is
+	// indistinguishable from "the cook is broken".
+	if os.exists("../import") {
+		import_err := rbs.copy(profile, "../import", "import")
+		if import_err != nil {
+			fatal(fmt.aprintf("ERROR: Failed to copy the cooked asset tree:\n\n  Source: ../import\n  Destination: %s/import\n  Error: %s", profile.output, import_err))
+		}
+	}
+
+	if !os.exists("../assets") {
+		fmt.println("  WARNING: ../assets does not exist; skipping assets copy.")
+		return
+	}
 
 	err := rbs.copy(profile, "../assets", "assets")
 
@@ -1281,6 +1359,33 @@ seed_default_project_config :: proc() {
 }
 
 
+// canonicalize_project_config rewrites project.toml in the canonical
+// format produced by Core.render_project_settings_toml.
+//
+// The file is only rewritten when the canonical text differs from what
+// is on disk, so a build never touches an up-to-date file. This keeps
+// the committed project.toml in the current schema (including the
+// [asset_pipeline] section) without every tool having to migrate it.
+canonicalize_project_config :: proc() {
+    if !os.exists(PROJECT_CONFIG_PATH) do return
+
+    existing, read_err := os.read_entire_file(PROJECT_CONFIG_PATH, context.allocator)
+    if read_err != nil do return
+    defer delete(existing)
+
+    canonical := Core.render_project_settings_toml(Core.project_settings_get()^)
+    defer delete(canonical)
+
+    if string(existing) == canonical do return
+
+    if write_err := os.write_entire_file(PROJECT_CONFIG_PATH, transmute([]byte)canonical); write_err != nil {
+        log.warnf("Could not rewrite %s: %v", PROJECT_CONFIG_PATH, write_err)
+        return
+    }
+    fmt.printfln("  Rewrote %s in the canonical format", PROJECT_CONFIG_PATH)
+}
+
+
 // ============================================================================
 // CLEANUP BUILD ARTIFACTS (post-build)
 // ============================================================================
@@ -1392,6 +1497,13 @@ cleanup_walk :: proc(dir: string, removed, failed: ^int) {
 post_build_cleanup_bin :: proc(ctx: rbs.Context, profile: rbs.Profile) {
 	_ = ctx
 	cleanup_bin(profile)
+
+	// The runtime asset tree is refreshed AFTER the build so the
+	// executable always serves the freshly cooked assets. This runs on
+	// the cached path too (exec_odin_cmd_cached calls cleanup_bin
+	// directly), so a build that changed nothing still re-syncs the
+	// asset tree with the source tree.
+	copy_project_assets(profile)
 }
 
 
@@ -1403,6 +1515,7 @@ pre_build_debug :: proc(ctx: rbs.Context, profile: rbs.Profile) {
 	_ = ctx
 
 	seed_default_project_config()
+	canonicalize_project_config()
 
 	verify_manifests()
 
@@ -1417,8 +1530,6 @@ pre_build_debug :: proc(ctx: rbs.Context, profile: rbs.Profile) {
 	copy_project_config(profile)
 
 	copy_project_scripts(profile)
-
-	copy_project_assets(profile)
 
 	copy_sdl3_runtime(profile)
 }
@@ -1447,8 +1558,6 @@ pre_build_editor :: proc(ctx: rbs.Context, profile: rbs.Profile) {
 
 	copy_project_scripts(profile)
 
-	copy_project_assets(profile)
-
 	copy_sdl3_runtime(profile)
 }
 
@@ -1475,8 +1584,6 @@ pre_build_release :: proc(ctx: rbs.Context, profile: rbs.Profile) {
 	copy_project_config(profile)
 
 	copy_project_scripts(profile)
-
-	copy_project_assets(profile)
 
 	copy_sdl3_runtime(profile)
 }
@@ -1620,7 +1727,7 @@ main :: proc() {
 		"DEBUG",
 		{
 			entry = "..",
-			flags = "-vet -debug -define:BF_GPU_ENABLE_VALIDATION=true",
+			flags = "-vet -debug",
 			mode = .Executable,
 			name = fmt.aprintf("%s - Debug", project_config.project_name),
 			output = DEBUG_OUTPUT_PATH,
@@ -1638,7 +1745,7 @@ main :: proc() {
 		"EDITOR",
 		{
 			entry = "..",
-			flags = "-vet -debug -define:RUN_EDITOR=true -define:BF_GPU_ENABLE_VALIDATION=true",
+			flags = "-vet -debug -define:RUN_EDITOR=true",
 			mode = .Executable,
 			name = fmt.aprintf("%s - Editor", project_config.project_name),
 			output = EDITOR_OUTPUT_PATH,
@@ -1656,7 +1763,7 @@ main :: proc() {
 		"RELEASE",
 		{
 			entry = "..",
-			flags = "-vet -release",
+			flags = "-vet -o:speed",
 			mode = .Executable,
 			name = project_config.project_name,
 			output = RELEASE_OUTPUT_PATH,
@@ -1702,7 +1809,7 @@ main :: proc() {
 		"BMAP_BAKER",
 		{
 			entry = BMAP_BAKER_PACKAGE,
-			flags = "-vet -debug",
+			flags = "-vet -vet-packages:main -debug",
 			mode = .Executable,
 			name = "bmap_baker",
 			output = ASSET_CONVERTER_OUTPUT_PATH,

@@ -23,7 +23,7 @@ import "base:runtime"
 BMODEL_MAGIC :: [4]u8{'B', 'M', 'O', 'D'}
 
 BMODEL_VERSION_MAJOR :: u32(1)
-BMODEL_VERSION_MINOR :: u32(0)
+BMODEL_VERSION_MINOR :: u32(1)
 BMODEL_VERSION_PATCH :: u32(0)
 
 BMODEL_VERSION :: u32(
@@ -69,6 +69,11 @@ BMODEL_Mesh :: struct #packed {
 	bounds_min:             [3]f32,
 	bounds_max:             [3]f32,
 	skin_flag:              u32,
+	// material_index is the slot of this mesh's material inside the
+	// shared .bmat container. The loader resolves the material BY INDEX
+	// first and only falls back to the name; without the index a name
+	// mismatch silently binds material slot 0.
+	material_index:         u32,
 }
 
 Bmodel_View :: struct {

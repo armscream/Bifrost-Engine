@@ -269,6 +269,23 @@ parse_manifest_file :: proc(path: string) -> (Module_Manifest, Parse_Error) {
 	return manifest_from_table(table)
 }
 
+// manifest_file_has_flag reports whether the manifest at `path` lists `flag`.
+// Strings parsed from TOML are only valid while the parse table is alive, so
+// the check happens inside this proc.
+@(require_results)
+manifest_file_has_flag :: proc(path, flag: string) -> bool {
+	table, err := up05_toml.parse_file(path)
+	if table == nil || err.type != .None do return false
+	defer up05_toml.deep_delete(up05_toml.Type(table))
+
+	m, _ := manifest_from_table(table)
+	defer manifest_destroy(&m)
+	for f in m.flags {
+		if f == flag do return true
+	}
+	return false
+}
+
 // parse_manifest_data parses an in-memory TOML byte slice.
 @(require_results)
 parse_manifest_data :: proc(data: []u8) -> (Module_Manifest, Parse_Error) {

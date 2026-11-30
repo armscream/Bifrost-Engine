@@ -1,6 +1,7 @@
 # scripts/build_asset_converter.ps1
 # Builds Engine/src/Tools/asset_converter/ with MSVC environment loaded.
-# Requires meshoptimizer.lib + imgui_windows_x64.lib to already exist.
+# Requires meshoptimizer.lib to already exist. The UI is CalcUI (pure
+# Odin, vendored in BF_UI), so no ImGui library is needed.
 
 $ErrorActionPreference = "Stop"
 
@@ -26,14 +27,9 @@ foreach ($line in $envLines) {
 $outPath  = Join-Path $repoRoot "Project\bin\Tools\asset_converter.exe"
 $srcDir   = Join-Path $repoRoot "Engine\src\Tools\asset_converter"
 $meshoptLib = Join-Path $repoRoot "Engine\src\dependencies/meshoptimizer/meshoptimizer.lib"
-$imguiLib   = Join-Path $repoRoot "Engine/src/dependencies/imgui/imgui_windows_x64.lib"
 
 if (-not (Test-Path $meshoptLib)) {
     Write-Host "[asset_converter] meshoptimizer.lib not found. Run scripts/build_meshopt.ps1 first." -ForegroundColor Red
-    exit 1
-}
-if (-not (Test-Path $imguiLib)) {
-    Write-Host "[asset_converter] imgui_windows_x64.lib not found. Run scripts/build_imgui.ps1 first." -ForegroundColor Red
     exit 1
 }
 
@@ -43,7 +39,6 @@ if (-not (Test-Path $outDir)) { New-Item -ItemType Directory -Path $outDir | Out
 Write-Host "[asset_converter] odin build $srcDir -> $outPath"
 & odin.exe build "$srcDir" `
     -out:"$outPath" `
-    -vet `
     -debug
 $rc = $LASTEXITCODE
 

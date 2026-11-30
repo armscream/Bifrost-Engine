@@ -14,7 +14,6 @@
 //
 // Hoisted from BF_MapDB into shared dependencies so the asset
 // converter and BF_MapDB both consume the same representation.
-// See Plans/prompt_plan.md item 9.
 
 package gltf
 
@@ -128,14 +127,16 @@ GLTF_Material_PBR :: struct {
 }
 
 GLTF_Material :: struct {
-	name:             string,
-	pbr:              GLTF_Material_PBR,
-	double_sided:     bool,
-	alpha_mode:       int, // 0 OPAQUE, 1 MASK, 2 BLEND
-	alpha_cutoff:     f32,
-	normal_texture:   int, // -1 if absent
-	emissive_texture: int,
-	emissive_factor:  [3]f32,
+	name:               string,
+	pbr:                GLTF_Material_PBR,
+	double_sided:       bool,
+	alpha_mode:         int, // 0 OPAQUE, 1 MASK, 2 BLEND
+	alpha_cutoff:       f32,
+	normal_texture:     int, // -1 if absent
+	emissive_texture:   int,
+	occlusion_texture:  int,
+	emissive_factor:    [3]f32,
+	emissive_strength:  f32,
 }
 
 GLTF_Primitive_Attribute :: struct {

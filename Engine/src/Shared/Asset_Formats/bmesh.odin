@@ -2,15 +2,42 @@
 //
 // .bmesh (Bifrost Mesh) on-disk format + runtime reader.
 //
-// Sections 1..8 are the original quantized payload; sections 9..12 are the
+// Sections 1..8 are the original quantized payload; sections 9..13 are the
 // GPU-ready arrays the renderer consumes directly:
 //
 //   9  GPU_VERTEX_POSITIONS   Gpu_Vertex_Position[vertex_count]
 //  10  GPU_VERTEX_ATTRIBUTES  Gpu_Vertex_Attributes[vertex_count]
 //  11  MESH_COLLIDER          one Gpu_Mesh_Collider
 //  12  LOD_DESCRIPTORS        Gpu_LOD_Descriptor[num_lods]
+//  13  DEQUANT                one Gpu_Mesh_Dequant
 //
-// A cooked file without sections 9..12 is stale and must be re-cooked.
+// Section 13 is the marker for the COMPACT vertex layout: when it is
+// present, sections 9 and 10 hold the quantized 8-byte-per-attribute
+// records described below. A file without it carries the legacy
+// full-float records and must be re-cooked before the current shader can
+// draw it.
+//
+// VERTEX LAYOUT (compact)
+//
+// The compact records use 32-bit words ONLY. 16-bit and 8-bit storage
+// buffers are optional Vulkan features (storageBuffer16BitAccess /
+// storageBuffer8BitAccess) that the renderer does not enable, so a
+// layout built from u8/u16 members would not be portable.
+//
+//   Gpu_Vertex_Position (8 bytes)
+//     packed.x = (x_u16 << 16) | y_u16
+//     packed.y = (z_u16 << 16) | packed_index_u16
+//
+//   Gpu_Vertex_Attributes (8 bytes)
+//     packed.x = normal_oct_x | normal_oct_y << 8
+//              | tangent_oct_x << 16 | tangent_oct_y << 24
+//     packed.y = uv_x_u16 | uv_y_u16 << 16
+//
+// The u16 fields are unorm values: 0 maps to the mesh's minimum and
+// 65535 to its maximum. The per-mesh scale / bias that turns them back
+// into model space lives in the DEQUANT section.
+//
+// The tangent octahedral Y byte carries the handedness in bit 0.
 
 package asset_formats
 
@@ -19,7 +46,7 @@ import "base:runtime"
 BMESH_MAGIC :: [4]u8{'B', 'M', 'S', 'H'}
 
 BMESH_VERSION_MAJOR :: u32(1)
-BMESH_VERSION_MINOR :: u32(2)
+BMESH_VERSION_MINOR :: u32(3)
 BMESH_VERSION_PATCH :: u32(0)
 
 BMESH_VERSION :: u32(
@@ -33,22 +60,23 @@ BMESH_FLAG_LITTLE_ENDIAN :: u32(1 << 0)
 BMESH_FLAG_OCT_NORMALS   :: u32(1 << 1)
 BMESH_FLAG_HAS_SKIN      :: u32(1 << 2)
 
-BMESH_SECTION_NONE          :: u32(0)
-BMESH_SECTION_STRINGS       :: u32(1)
-BMESH_SECTION_HEADER_INFO   :: u32(2)
-BMESH_SECTION_SUBMESHES     :: u32(3)
-BMESH_SECTION_LOD_CHAIN     :: u32(4)
-BMESH_SECTION_VERTICES      :: u32(5)
-BMESH_SECTION_INDICES       :: u32(6)
-BMESH_SECTION_JOINT_INDICES :: u32(7)
-BMESH_SECTION_WEIGHTS       :: u32(8)
-BMESH_SECTION_GPU_POSITIONS :: u32(9)
+BMESH_SECTION_NONE           :: u32(0)
+BMESH_SECTION_STRINGS        :: u32(1)
+BMESH_SECTION_HEADER_INFO    :: u32(2)
+BMESH_SECTION_SUBMESHES      :: u32(3)
+BMESH_SECTION_LOD_CHAIN      :: u32(4)
+BMESH_SECTION_VERTICES       :: u32(5)
+BMESH_SECTION_INDICES        :: u32(6)
+BMESH_SECTION_JOINT_INDICES  :: u32(7)
+BMESH_SECTION_WEIGHTS        :: u32(8)
+BMESH_SECTION_GPU_POSITIONS  :: u32(9)
 BMESH_SECTION_GPU_ATTRIBUTES :: u32(10)
-BMESH_SECTION_MESH_COLLIDER :: u32(11)
+BMESH_SECTION_MESH_COLLIDER  :: u32(11)
 BMESH_SECTION_LOD_DESCRIPTORS :: u32(12)
+BMESH_SECTION_DEQUANT         :: u32(13)
 
-BMESH_File_Header :: File_Header
-BMESH_Section_Header :: Section_Header
+BMESH_File_Header            :: File_Header
+BMESH_Section_Header         :: Section_Header
 
 BMESH_Header_Info :: struct #packed {
 	position_quant: u8,
@@ -78,16 +106,45 @@ BMESH_Submesh_Header :: struct #packed {
 
 // GPU-ready payload mirrors. Layouts match the GLSL structs in
 // Shaders/Includes/Common/Mesh.glsl and BF_GPU.Gpu_Types exactly.
+
+// Gpu_Vertex_Position is the compact quantized position record.
+//
+//	packed.x = (x_u16 << 16) | y_u16
+//	packed.y = (z_u16 << 16) | packed_index_u16
+//
+// `packed_index` carries the mesh slot in its low 16 bits. Static meshes
+// use node index 0, so the node half of the legacy
+// (node_index << 16) | mesh_slot convention is not stored.
 Gpu_Vertex_Position :: struct {
-	position:     Vec3,
-	packed_index: u32,
+	packed: [2]u32,
 }
 
+// Gpu_Vertex_Attributes is the compact quantized attribute record.
+//
+//	packed.x = normal_oct_x | normal_oct_y << 8
+//	         | tangent_oct_x << 16 | tangent_oct_y << 24
+//	packed.y = uv_x_u16 | uv_y_u16 << 16
+//
+// The tangent octahedral Y byte carries the handedness in bit 0.
 Gpu_Vertex_Attributes :: struct {
-	normal:  Vec3,
-	uv_x:    f32,
-	tangent: Vec3,
-	uv_y:    f32,
+	packed: [2]u32,
+}
+
+// Gpu_Mesh_Dequant carries the per-mesh scale / bias that turns the
+// quantized vertex fields back into model space.
+//
+//	position_scale: (max - min) / 65535 per axis
+//	position_bias:  min per axis
+//	uv_scale:       (uv_max - uv_min) / 65535 per axis
+//	uv_bias:        uv_min per axis
+//
+// The layout is four vec4-equivalents so it matches std430 exactly
+// (GLSL `vec4` members) without any padding guesswork.
+Gpu_Mesh_Dequant :: struct {
+	position_scale: Vec4,
+	position_bias:  Vec4,
+	uv_scale:       Vec4,
+	uv_bias:        Vec4,
 }
 
 Gpu_Mesh_Collider :: struct {
@@ -120,6 +177,8 @@ Bmesh_View :: struct {
 	gpu_attributes: []u8,
 	mesh_collider:  []u8,
 	gpu_lods:       []u8,
+	dequant:        Gpu_Mesh_Dequant,
+	has_dequant:    bool,
 	submeshes:      []BMESH_Submesh_Header,
 	lods:           []BMESH_LOD_Entry,
 	allocator:      runtime.Allocator,
@@ -152,6 +211,13 @@ bmesh_view_parse :: proc(
 	view.gpu_attributes = container_section(&container, BMESH_SECTION_GPU_ATTRIBUTES)
 	view.mesh_collider = container_section(&container, BMESH_SECTION_MESH_COLLIDER)
 	view.gpu_lods = container_section(&container, BMESH_SECTION_LOD_DESCRIPTORS)
+
+	// The DEQUANT section marks the compact vertex layout. Its absence
+	// means the file carries the legacy full-float GPU records.
+	dequant_bytes := container_section(&container, BMESH_SECTION_DEQUANT)
+	if len(dequant_bytes) >= size_of(Gpu_Mesh_Dequant) {
+		view.has_dequant = read_struct_at(dequant_bytes, &view.dequant)
+	}
 
 	if sub := container_section(&container, BMESH_SECTION_SUBMESHES); len(sub) > 0 {
 		if len(sub) % size_of(BMESH_Submesh_Header) != 0 {

@@ -61,8 +61,19 @@ Array :: [dynamic]Value
 // order they were added. This is what makes the writer idempotent — given
 // the same inputs, output is byte-identical.
 
+// Multi-line table: a `[name]` section followed by its own entries.
+//
+// Unlike Inline_Table (which is emitted inline as `name = { ... }` on a
+// single line), a Table is written as a header line plus one key per
+// line. Long option sets read and diff far better that way.
+Table :: struct {
+    name:    string,
+    entries: [dynamic]Key_Value,
+}
+
 Document :: struct {
     entries:         [dynamic]Key_Value,
+    tables:          [dynamic]Table,
     arrays_of_tables: [dynamic]Array_Of_Tables,
 }
 
@@ -77,11 +88,14 @@ Array_Of_Tables :: struct {
 
 document_init :: proc(d: ^Document) {
     d.entries         = make([dynamic]Key_Value)
+    d.tables          = make([dynamic]Table)
     d.arrays_of_tables = make([dynamic]Array_Of_Tables)
 }
 
 document_destroy :: proc(d: ^Document) {
     delete(d.entries)
+    for &t in d.tables do delete(t.entries)
+    delete(d.tables)
     delete(d.arrays_of_tables)
 }
 
@@ -106,6 +120,14 @@ array_of_tables_init :: proc(aot: ^Array_Of_Tables, name: string) {
     aot.tables = make([dynamic]Inline_Table)
 }
 
+table_init :: proc(t: ^Table, name: string) {
+    t.name = name
+    t.entries = make([dynamic]Key_Value)
+}
+
+table_destroy :: proc(t: ^Table) {
+    delete(t.entries)
+}
 array_of_tables_destroy :: proc(aot: ^Array_Of_Tables) {
     for &t in aot.tables {
         inline_table_destroy(&t)

@@ -180,8 +180,9 @@ gltf_parse_bytes :: proc(
 	doc.cgltf_data = parsed
 
 	if err := gltf_translate(parsed, doc); err.error != .None {
+		// gltf_document_destroy frees doc.cgltf_data (== parsed); a second
+		// cgltf.free here would be a double free.
 		gltf_document_destroy(doc)
-		cgltf.free(parsed)
 		return err
 	}
 
@@ -247,8 +248,8 @@ gltf_parse_file :: proc(
 	}
 
 	if err := gltf_translate(parsed, doc); err.error != .None {
+		// gltf_document_destroy frees doc.cgltf_data (== parsed).
 		gltf_document_destroy(doc)
-		cgltf.free(parsed)
 		return err
 	}
 
@@ -368,11 +369,22 @@ gltf_translate :: proc(parsed: ^cgltf.data, doc: ^GLTF_Document) -> GLTF_Parse_R
 	//* materials
 	for &m in parsed.materials {
 		mrec := GLTF_Material {
-			name           = own_string(m.name),
-			double_sided   = bool(m.double_sided),
-			alpha_mode     = int(m.alpha_mode),
-			alpha_cutoff   = m.alpha_cutoff,
-			emissive_factor = {m.emissive_factor[0], m.emissive_factor[1], m.emissive_factor[2]},
+			name              = own_string(m.name),
+			double_sided      = bool(m.double_sided),
+			alpha_mode        = int(m.alpha_mode),
+			alpha_cutoff      = m.alpha_cutoff,
+			normal_texture    = -1,
+			emissive_texture  = -1,
+			occlusion_texture = -1,
+			emissive_factor   = {m.emissive_factor[0], m.emissive_factor[1], m.emissive_factor[2]},
+			emissive_strength = bool(m.has_emissive_strength) ? m.emissive_strength.emissive_strength : 1.0,
+		}
+		mrec.pbr = GLTF_Material_PBR {
+			base_color_factor          = {1, 1, 1, 1},
+			metallic_factor            = 1.0,
+			roughness_factor           = 1.0,
+			base_color_texture         = -1,
+			metallic_roughness_texture = -1,
 		}
 		if bool(m.has_pbr_metallic_roughness) {
 			pbr := &m.pbr_metallic_roughness
@@ -399,6 +411,9 @@ gltf_translate :: proc(parsed: ^cgltf.data, doc: ^GLTF_Document) -> GLTF_Parse_R
 		}
 		if m.emissive_texture.texture != nil {
 			mrec.emissive_texture = int(cgltf.texture_index(parsed, m.emissive_texture.texture))
+		}
+		if m.occlusion_texture.texture != nil {
+			mrec.occlusion_texture = int(cgltf.texture_index(parsed, m.occlusion_texture.texture))
 		}
 		append(&doc.materials, mrec)
 	}

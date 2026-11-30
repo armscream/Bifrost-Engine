@@ -40,7 +40,21 @@ Model_Mesh_Input :: struct {
 	bounds_min:      [3]f32,
 	bounds_max:      [3]f32,
 	skin:            bool,
+	// material_index is the slot of this mesh's material inside the
+	// shared .bmat container. The loader resolves BY INDEX first, so a
+	// name mismatch cannot silently bind material slot 0.
+	//
+	// MATERIAL_INDEX_INVALID means "the container does not know this
+	// material"; the loader then falls back to the name and reports a
+	// warning if that fails too.
+	material_index:  u32,
 }
+
+// MATERIAL_INDEX_INVALID marks a mesh whose material could not be located
+// in the shared .bmat container (for example when the container has not
+// been baked yet). The loader then falls back to the name and reports a
+// warning if that fails too.
+MATERIAL_INDEX_INVALID :: u32(0xFFFFFFFF)
 
 // sanitize_asset_name makes a filesystem-safe stem from a glTF name.
 sanitize_asset_name :: proc(name: string) -> string {
@@ -122,6 +136,7 @@ write_bmodel :: proc(
 			bounds_min             = mesh.bounds_min,
 			bounds_max             = mesh.bounds_max,
 			skin_flag              = mesh.skin ? 1 : 0,
+			material_index         = mesh.material_index,
 		}
 	}
 

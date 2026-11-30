@@ -15,7 +15,9 @@
 //
 // The asset_converter does NOT consume any engine module - it links
 // only Core (for project settings) plus its own dependencies
-// (gltf, meshoptimizer, imgui, sdl3).
+// (gltf, meshoptimizer, sdl3, CalcUI). CalcUI and its Runa dependency
+// are third-party code that is not `-vet` clean, so the tool is built
+// without `-vet`.
 
 package build
 
@@ -179,7 +181,6 @@ build_asset_converter_binary :: proc(profile: rbs.Profile) {
 		"build",
 		ASSET_CONVERTER_PACKAGE,
 		strings.concatenate({"-out:", out_path}),
-		"-vet",
 		"-debug",
 	}
 	fmt.printfln("  odin %s", strings.join(args, " "))
