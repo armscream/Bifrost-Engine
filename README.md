@@ -22,29 +22,19 @@ this builds the rune.exe which you will need to build the engine and all modules
 
 ## Asset conversion (offline tool)
 
-The asset converter (Engine/src/Tools/asset_converter/) is a separate SDL3 + Dear ImGui tool that runs at import time, NOT at runtime. It converts glTF / GLB source assets into the engine's binary `.bmesh` format, applying the quantization / mesh-optimization / LOD settings from `Project/config/project.toml -> [renderer_settings]`.
+The asset converter (Engine/src/Tools/asset_converter/) is a separate headless command-line tool that runs at import time, NOT at runtime. It converts glTF / GLB source assets into the engine's binary `.bmesh` format, applying the quantization / mesh-optimization / LOD settings from `Project/config/project.toml -> [renderer_settings]`.
 
 ### Vendored dependencies
 
-Two git submodules are required and live under `Engine/src/dependencies/`:
+`Engine/src/dependencies/` carries the submodules the tool and the engine share:
 
 | Path | Source | Purpose |
 | --- | --- | --- |
-| `imgui/` | https://github.com/Capati/odin-imgui | Dear ImGui bindings + SDL3 backend |
 | `meshoptimizer/` | https://github.com/zeux/meshoptimizer | Vertex cache / fetch / LOD / stripify |
 
-`vendor:cgltf` is pulled from Odin's vendor collection (already used by `BF_MapDB`) for glTF 2.0 parsing. SDL3 is also pulled from Odin's vendor collection via `vendor:sdl3`.
+The UI comes from CalcUI, which is vendored inside `Engine/src/Modules/BF_UI/CalcUI` (branch `v0.2.0`) for the editor. It is pure Odin, so there is no UI static library to build.
 
-### Build the ImGui static library (one-time)
-
-`imgui.odin` foreign-imports a prebuilt `imgui_windows_x64.lib` from `Engine/src/dependencies/imgui/`. Build it once with the upstream instructions (https://github.com/Capati/odin-imgui#windows):
-
-```
-premake5 --backends=sdl3 vs2022
-cd build\make\windows
-# open ImGui.sln in VS, set platform to x64, Build Solution
-# copy imgui_windows_x64.lib from the project root into Engine/src/dependencies/imgui/
-```
+`vendor:cgltf` is pulled from Odin's vendor collection (already used by `BF_MapDB`) for glTF 2.0 parsing.
 
 ### Build the asset converter
 
@@ -52,7 +42,12 @@ The asset converter is wired into `rune.exe` as its own build profile:
 
 ```
 ./rune build ASSET_CONVERTER    # produces Project/bin/Tools/asset_converter.exe
-./rune run ASSET_CONVERTER      # build + run the GUI
+```
+
+Run it with a source and output path:
+
+```
+asset_converter <source.gltf|.glb> <output.bmesh> [--project <project.toml>]
 ```
 
 `rune` will compile the vendored meshoptimizer C++ source into `meshoptimizer.lib` via `cl.exe` (MSVC Build Tools required on Windows), then build the Odin binary.
@@ -69,7 +64,7 @@ The tool reads `[renderer_settings]` from `Project/config/project.toml` for defa
 - `animation_quantization.rotation` / `.translation` / `.scale`
 - `bone_weight_format`
 
-Any of these can be overridden in the tool's modal window without touching `project.toml`.
+All of these come from `project.toml`; the editor's import cook and standalone scripted runs use the same settings.
 
 ## Plans
 
@@ -95,10 +90,10 @@ Anytime you update the engine, it is recommended to delete your project.toml fil
 - ECS - Entity Component System, will be a hybrid archetype system. (in development)
 - Physics Engine - Probably Box3D
 - Audio Engine - Probably mini-audio or just SDL3
-- GUI Engine - Probably ImGui - Maybe a custom retained-mode GUI if i can hack it
+- GUI Engine - CalcUI (retained-mode, vendored in BF_UI)
 - Replication - ECS component replication and some event and RPC replication for custom events.
 I had this working in the old engine, add a replication component to an entity and it will replicate all dirty components set to replicate based off of individual protocols. Really handy system - reduces cognitive load significantly.
-- Editor - IMGUI or custom RMGUI, not a priority.
+- Editor - CalcUI-based, not a priority.
 - Networking - ENet is the best here, probably need a Steamworks component too.
 - Chunk system - this ties into replication, physics, rendering, and any entity queries. Think 2d chunks or 3d for voxel worlds. This partitions the world, allows for asset streaming, and a lot of optimizations.
 - AI/agent system - Not LLM, game AI. This would be a mix of GOAP and task-centred AI.

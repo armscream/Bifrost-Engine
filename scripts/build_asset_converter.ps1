@@ -1,7 +1,6 @@
 # scripts/build_asset_converter.ps1
 # Builds Engine/src/Tools/asset_converter/ with MSVC environment loaded.
-# Requires meshoptimizer.lib to already exist. The UI is CalcUI (pure
-# Odin, vendored in BF_UI), so no ImGui library is needed.
+# Requires meshoptimizer.lib to already exist.
 
 $ErrorActionPreference = "Stop"
 
@@ -39,6 +38,7 @@ if (-not (Test-Path $outDir)) { New-Item -ItemType Directory -Path $outDir | Out
 Write-Host "[asset_converter] odin build $srcDir -> $outPath"
 & odin.exe build "$srcDir" `
     -out:"$outPath" `
+    -vet `
     -debug
 $rc = $LASTEXITCODE
 
@@ -49,15 +49,5 @@ if ($rc -ne 0) {
 
 $size = (Get-Item $outPath).Length
 Write-Host "[asset_converter] OK: $outPath ($size bytes)" -ForegroundColor Green
-
-# Copy SDL3.dll next to the binary so the tool can launch.
-$sdl3Dll = "C:\Odin\vendor\sdl3\SDL3.dll"
-if (Test-Path $sdl3Dll) {
-    $dst = Join-Path $outDir "SDL3.dll"
-    Copy-Item -Path $sdl3Dll -Destination $dst -Force
-    Write-Host "[asset_converter] deployed SDL3.dll"
-} else {
-    Write-Host "[asset_converter] WARNING: SDL3.dll not found at $sdl3Dll; tool may not launch" -ForegroundColor Yellow
-}
 
 exit 0

@@ -1,0 +1,157 @@
+// Engine/src/Core/editor_extension.odin
+//
+// ABI for editor extensions. BF_Editor publishes one
+// Editor_Extension_Point service at register time; editor-only extension
+// components resolve it through the service registry and contribute tools.
+//
+// The ABI is deliberately narrow: an extension hands the editor a tool
+// descriptor (stable key, labels, default dock, build callback) and the editor
+// owns panel creation, docking and persistence. Everything the panel needs is
+// reached through Core.UI_Widget_Service, which the build callback receives.
+
+package Core
+
+EDITOR_EXTENSION_POINT_SERVICE_NAME :: "BF_Editor.ExtensionPoint"
+EDITOR_EXTENSION_POINT_VERSION      :: u32(7)
+
+// Editor_Dock mirrors BF_Editor's DOCK enum. `Default` asks the editor to use
+// the tool's natural cell (Top for extension tools). `Center` docks the panel
+// as a tab of the viewport tab host, next to the Viewport tab itself.
+Editor_Dock :: enum u32 {
+	Default,
+	Left,
+	Right,
+	Top,
+	Bottom,
+	Float,
+	Center,
+}
+
+// Editor_String crosses the DLL boundary as bytes + length. The editor clones
+// any string it keeps.
+Editor_String :: struct {
+	data: [^]u8,
+	len:  u32,
+}
+
+// Editor_Tool_Build fills a panel the editor created. `panel` is the tool
+// panel widget; content starts below UI_WIDGET_HEADER_HEIGHT. `ui_ctx` is the
+// editor's BF_UI context and `widgets` is its widget facade.
+Editor_Tool_Build :: proc "c" (
+	user: rawptr,
+	panel: u64,
+	ui_ctx: rawptr,
+	widgets: ^UI_Widget_Service,
+)
+
+// Editor_Tool_Desc describes one tool panel. The editor creates the panel,
+// dock it and persists its toggle; the extension owns the content.
+Editor_Tool_Desc :: struct {
+	// key is the stable editor.toml key. It must be unique among tools.
+	key: Editor_String,
+	// title is the panel header; menu_label is the Tools menu checkbox.
+	title:      Editor_String,
+	menu_label: Editor_String,
+	dock:       Editor_Dock,
+	// default_on is the first-run visibility. A persisted entry wins.
+	default_on: bool,
+	// min_width is the narrowest the panel may be laid out, in logical units.
+	// Zero keeps the editor's default floor.
+	min_width:  f32,
+	build:      Editor_Tool_Build,
+	user:       rawptr,
+}
+
+// Editor_Dialog_Callback receives a completed platform file dialog. `path`
+// points into the dialog result and is only valid for the call.
+Editor_Dialog_Callback :: proc "c" (
+	user: rawptr,
+	path: [^]u8,
+	path_len: u32,
+)
+
+// Editor_Gizmo_Object_Begin is called when a drag of the shared gizmo begins.
+Editor_Gizmo_Object_Begin :: proc "c" (user: rawptr)
+
+// Editor_Gizmo_Object_Update is called while the editor's shared 3D gizmo drags
+// an extension-owned object. `state` is the live world-space gizmo transform;
+// the extension writes it into its object. It runs only while an object is set.
+Editor_Gizmo_Object_Update :: proc "c" (user: rawptr, state: ^UI_Gizmo3D_State)
+
+// Editor_Gizmo_Object_End is called when a drag of the shared gizmo ends.
+Editor_Gizmo_Object_End :: proc "c" (user: rawptr)
+
+// Editor_Extension_Point is the service BF_Editor exposes. Procs take
+// `instance` so the editor can keep its state out of Core.
+Editor_Extension_Point :: struct {
+	instance:    rawptr,
+	api_version: u32,
+
+	// ui_context is the editor's BF_UI context, or nil before it is created.
+	ui_context: proc "c" (instance: rawptr) -> rawptr,
+	// root is the editor's root widget id.
+	root: proc "c" (instance: rawptr) -> u64,
+
+	// add_tool creates and docks a panel, then calls desc.build. Returns a
+	// non-zero handle on success.
+	add_tool: proc "c" (instance: rawptr, desc: ^Editor_Tool_Desc) -> u64,
+
+	// Dialog routing. The editor owns the platform file-dialog pump; an
+	// extension registers a completion id here and then calls the file dialog
+	// service itself. Results whose completion id has a handler are forwarded.
+	add_dialog_handler: proc "c" (
+		instance: rawptr,
+		completion: u64,
+		callback: Editor_Dialog_Callback,
+		user: rawptr,
+	) -> bool,
+	remove_dialog_handler: proc "c" (instance: rawptr, completion: u64),
+
+	// log appends one line to the editor terminal.
+	log: proc "c" (instance: rawptr, text: Editor_String),
+
+	// reveal_terminal shows the editor terminal and makes it the active tab, so
+	// an action result is visible without the user opening the panel first.
+	reveal_terminal: proc "c" (instance: rawptr),
+
+	// viewport_rect reports the 3D viewport cell in logical units as
+	// {x, y, w, h}. Viewport tools use it to ignore pointer input over panels.
+	// Returns false before the layout exists.
+	viewport_rect: proc "c" (instance: rawptr, out_rect: ^[4]f32) -> bool,
+
+	// set_tool_visible shows or hides a tool panel by its stable key, exactly as
+	// toggling its Tools-menu entry does. Returns false when no tool owns the key.
+	set_tool_visible: proc "c" (
+		instance: rawptr,
+		key: Editor_String,
+		visible: bool,
+	) -> bool,
+
+	// set_gizmo_object publishes an extension-owned object to the editor's
+	// shared viewport gizmo, so it uses the same widget, mode buttons, snapping
+	// and hotkeys as a MapDB entity. The editor shows the gizmo at `state` while
+	// the object is set and calls `update` on a drag. Setting an object clears the
+	// MapDB selection, so exactly one gizmo is visible. Returns false before the
+	// editor builds its gizmo or when `state` is nil.
+	set_gizmo_object: proc "c" (
+		instance: rawptr,
+		state: ^UI_Gizmo3D_State,
+		user: rawptr,
+		begin: Editor_Gizmo_Object_Begin,
+		update: Editor_Gizmo_Object_Update,
+		end: Editor_Gizmo_Object_End,
+	) -> bool,
+
+	// clear_gizmo_object removes the extension-owned target and hides the gizmo.
+	clear_gizmo_object: proc "c" (instance: rawptr),
+
+	// viewport_pointer reports whether the pointer is over the 3D viewport cell.
+	// It is false before the layout exists and while a non-viewport tab covers
+	// the cell, so the app's camera look ignores graph editors and dock panels.
+	viewport_pointer: proc "c" (instance: rawptr) -> bool,
+
+	// viewport_active reports whether the Viewport tab is the active tab of the
+	// viewport cell. It is false while a graph editor (or any other tab) covers
+	// the cell, so app-level camera movement never drives a hidden viewport.
+	viewport_active: proc "c" (instance: rawptr) -> bool,
+}

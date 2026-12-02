@@ -119,7 +119,7 @@ main :: proc() {
 
 	ps := Core.project_settings_get()
 	spatial := ps.spatial_settings
-	chunk_world := f32(spatial.chunk_size) * spatial.cell_size
+	chunk_world := Core.spatial_chunk_edge(spatial.chunk_size, spatial.cell_size)
 
 	fmt.println("=================================================")
 	fmt.println(" BIFROST BMAP BAKER")

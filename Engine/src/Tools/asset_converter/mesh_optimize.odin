@@ -230,8 +230,8 @@ optimize_mesh :: proc(
 	// -- 6. stripification is rejected --
 	// The traditional draw path issues triangle lists and binds no strip
 	// topology, so a stripped index buffer would render garbage. The
-	// setting stays in the schema (and in the UI) but the converter
-	// refuses it instead of silently producing a broken mesh.
+	// setting stays in the schema but the converter refuses it instead of
+	// silently producing a broken mesh.
 	if options.triangle_stripification {
 		log.warn("[asset_converter] triangle stripification is requested but the runtime draw path only supports triangle lists; ignoring it")
 	}
@@ -508,7 +508,7 @@ generate_lod_chain :: proc(
 }
 
 // ============================================================================
-// Stats (for the cook report and the converter UI summary)
+// Stats (for the cook report)
 // ============================================================================
 
 Mesh_Stats :: struct {

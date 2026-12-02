@@ -11,6 +11,7 @@ import "core:thread"
 import "core:time"
 
 import "../../Engine/src/Tools/rbs"
+import toml_serializer "../../Engine/src/dependencies/toml_serializer"
 
 import "../../Engine/src/Core"
 
@@ -530,16 +531,23 @@ EDITOR_MODULE_NAME :: "BF_Editor"
 // SHOULD BUILD MODULE
 // ============================================================================
 //
-// Centralized gating policy for a (module, profile) pair.
-//
-//   - If the module is disabled in project.toml, skip it.
-//   - If the module is the Editor and the profile is not the editor build,
-//     skip it. The Editor DLL only ships with the editor executable.
-//
-should_build_module :: proc(name: string, enabled: bool, profile_output: string) -> bool {
-	if !enabled do return false
+// should_build_module is the profile gating policy for an enabled module.
+// Editor_Only builds only for the editor profile, Game_Only for every other
+// profile. The runtime enforces the same rule in component_build_scope_allows.
+should_build_module :: proc(name, profile_output, source_dir: string) -> bool {
 	if name == EDITOR_MODULE_NAME && profile_output != EDITOR_OUTPUT_PATH do return false
+	if module_manifest_flag(source_dir, name, "Editor_Only") do return profile_output == EDITOR_OUTPUT_PATH
+	if module_manifest_flag(source_dir, name, "Game_Only") do return profile_output != EDITOR_OUTPUT_PATH
 	return true
+}
+
+@(private)
+module_manifest_flag :: proc(source_dir, name, flag: string) -> bool {
+	if len(source_dir) == 0 do return false
+	path := join_project_path(source_dir, fmt.tprintf("%s.toml", name))
+	defer delete(path)
+	if !os.exists(path) do return false
+	return toml_serializer.manifest_file_has_flag(path, flag)
 }
 
 
@@ -741,8 +749,9 @@ build_job_worker :: proc(ctx: Build_Job_Context) {
 collect_build_jobs :: proc(settings: ^Core.Project_Settings, profile: rbs.Profile) -> [dynamic]Build_Job {
 	jobs: [dynamic]Build_Job
 	for m in settings.modules {
-		if !should_build_module(m.name, m.enabled, profile.output) do continue
+		if !m.enabled do continue
 		src := resolve_module_source(m.name)
+		if !should_build_module(m.name, profile.output, src) do continue
 		append(&jobs, Build_Job{m.name, "module", profile, src})
 	}
 	for e in settings.extensions {
@@ -1120,7 +1129,10 @@ copy_project_config :: proc(profile: rbs.Profile) {
 	fmt.println("Copying project configuration")
 	fmt.println("--------------------------------------------------")
 
-	err := rbs.copy(profile, "../config", "config")
+	// Always overwrite: the config is a few KB and a stale copy next to the
+	// executable silently wins over every setting the user just edited (it
+	// dropped environment_hdr, so the renderer fell back to the procedural sky).
+	err := rbs.copy(profile, "../config", "config", overwrite = true)
 
 	if err != nil {
 		fatal(
@@ -1628,8 +1640,8 @@ pre_build :: proc(ctx: rbs.Context, profile: rbs.Profile) {
 // ASSET CONVERTER PRE-BUILD
 // ============================================================================
 //
-// Builds Engine/src/Tools/asset_converter (SDL3 + Dear ImGui modal
-// for offline asset conversion). Does NOT touch the engine runtime.
+// Builds Engine/src/Tools/asset_converter (offline glTF -> .bmesh
+// conversion). Does NOT touch the engine runtime.
 // See Project/rbs/asset_converter_build.odin for the tool pipeline.
 //
 pre_build_asset_converter :: proc(ctx: rbs.Context, profile: rbs.Profile) {
@@ -1786,7 +1798,7 @@ main :: proc() {
 		"ASSET_CONVERTER",
 		{
 			entry = ASSET_CONVERTER_PACKAGE,
-			flags = "-vet -debug",
+			flags = "-debug",
 			mode = .Executable,
 			name = "asset_converter",
 			output = ASSET_CONVERTER_OUTPUT_PATH,

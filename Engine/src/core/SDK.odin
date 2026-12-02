@@ -22,6 +22,67 @@ import hm "core:container/handle_map"
 //* ENGINE
 engine_is_editor  :: proc() -> bool { return RUN_EDITOR }
 engine_is_running :: proc() -> bool { return ENGINE_RUNNING }
+
+// engine_sdk_bind_registry points this module's SDK helpers at the engine-owned
+// registry. A dynamically loaded module calls it once at registration, because
+// each DLL links its own Core and therefore stores its own zero-valued
+// `GLOBAL_SERVICE_REGISTRY`. The host leaves it nil and the helpers use their
+// own registry.
+engine_sdk_bind_registry :: proc(registry: ^Service_Registry) {
+	SDK_BOUND_REGISTRY = registry
+}
+
+@(private)
+SDK_BOUND_REGISTRY: ^Service_Registry
+
+@(private)
+sdk_service_registry :: proc() -> ^Service_Registry {
+	if SDK_BOUND_REGISTRY != nil do return SDK_BOUND_REGISTRY
+	return &GLOBAL_SERVICE_REGISTRY
+}
+
+@(private)
+service_abi :: proc(name: string, $T: typeid) -> ^T {
+	registry := sdk_service_registry()
+	handle, found := service_find(registry, name)
+	if !found do return nil
+	raw := service_get(registry, handle)
+	if raw == nil do return nil
+	return cast(^T)raw
+}
+
+// engine_editor_viewport_pointer reports whether the pointer is over the 3D
+// viewport cell. It returns true when no editor is loaded, so a game build keeps
+// its own camera. The editor returns false while a tab (a graph editor) covers
+// the cell, so app-level camera look ignores those areas.
+engine_editor_viewport_pointer :: proc() -> bool {
+	svc := editor_extension_point()
+	if svc == nil || svc.viewport_pointer == nil do return true
+	return svc.viewport_pointer(svc.instance)
+}
+
+// engine_editor_viewport_active reports whether the Viewport tab is the active
+// tab of the viewport cell. It returns true when no editor is loaded, so a game
+// build keeps its own camera movement.
+engine_editor_viewport_active :: proc() -> bool {
+	svc := editor_extension_point()
+	if svc == nil || svc.viewport_active == nil do return true
+	return svc.viewport_active(svc.instance)
+}
+
+// engine_ui_wants_keyboard is true when a text-entry widget in any live UI
+// context holds keyboard focus. The host uses it to leave gameplay keys alone
+// while the user types.
+engine_ui_wants_keyboard :: proc() -> bool {
+	svc := service_abi(UI_SERVICE_NAME, UI_Service)
+	if svc == nil || svc.wants_keyboard == nil do return false
+	return svc.wants_keyboard(svc.instance)
+}
+
+@(private)
+editor_extension_point :: proc() -> ^Editor_Extension_Point {
+	return service_abi(EDITOR_EXTENSION_POINT_SERVICE_NAME, Editor_Extension_Point)
+}
 engine_delta_time :: proc() -> f32 {
 	// No historical dt storage on the engine side; modules track their
 	// own. Return 0 for v1; future code can plumb a last_dt in.
@@ -135,11 +196,66 @@ Map_DB_Service_Error :: enum i32 {
 	Not_Loaded        = 5,
 	IO_Error          = 6,
 	Service_Missing   = 7, // BF_MapDB not loaded / service not registered
+	Not_Found         = 8, // entity / name not in the loaded document
+	Invalid_Argument  = 9, // cycle, self-parent, or malformed request
 }
 
 Map_DB_Service_Result :: struct {
 	error:   Map_DB_Service_Error,
 	message: string,
+}
+
+// Map_DB_Transform mirrors ECS.Transform_Local. Core cannot import
+// BF_ECS, so the vtable uses this layout and BF_MapDB converts.
+Map_DB_Transform :: struct {
+	position: mth.Vec3,
+	rotation: quaternion128,
+	scale:    mth.Vec3,
+}
+
+// Map_DB_Entity_Desc is the editor-facing request for a new entity.
+// `parent` is an entity_index, not a document slot. `add_entity` owns
+// a clone of `name`; the caller keeps its slice alive only for the call.
+// Map_DB_Render_Model_Desc is the placement side of a render model. `source`
+// is relative to the asset root; MapDB clones it into the document arena and
+// registers the asset in the document table (and the Core database when one
+// is attached) so the streamed entity resolves a GPU model.
+Map_DB_Render_Model_Desc :: struct {
+	source:    string,
+	has_model: bool,
+}
+
+Map_DB_Entity_Desc :: struct {
+	name:          string,
+	parent:        u32,
+	has_parent:    bool,
+	transform:     Map_DB_Transform,
+	has_transform: bool,
+	render_model:  Map_DB_Render_Model_Desc,
+}
+
+// Map_DB_Entity_Info is the read side of DP1. `name` points into the document
+// arena and is valid until the next mutation; callers that keep it must clone.
+Map_DB_Entity_Info :: struct {
+	entity_index:  u32,
+	parent:        u32,
+	has_parent:    bool,
+	name:          [^]u8,
+	name_length:   u32,
+	transform:     Map_DB_Transform,
+	has_transform: bool,
+	// World state for editor overlays. `world_rotation` is the decomposed
+	// rotation of the entity's world matrix; `world_scale` its basis lengths.
+	has_world:       bool,
+	world_position:  [3]f32,
+	world_rotation:  quaternion128,
+	world_scale:     [3]f32,
+	// Inspector rows. `model` points into the document like `name`.
+	model:            [^]u8,
+	model_length:     u32,
+	has_render_model: bool,
+	chunk_id:         u64,
+	has_chunk:        bool,
 }
 
 // Map_DB_Service_ABI is the engine-side mirror of
@@ -153,8 +269,44 @@ Map_DB_Service_ABI :: struct {
 	load_bmap:          proc(bmap_path: string, map_name: string) -> Map_DB_Handle,
 	release:            proc() -> Map_DB_Service_Result,
 	stream_all:         proc() -> Map_DB_Service_Result,
-	project_chunk_size: proc() -> f32,
+	project_chunk_size: proc() -> f32, // chunk edge in world metres; 0 = unconfigured
 	has_map:            proc() -> bool,
+	save_bmap:          proc(bmap_path: string) -> Map_DB_Service_Result,
+	current_bmap_path:  proc() -> string,
+
+	// Document mutation (DP1). Entity identity is entity_index; add returns
+	// the fresh index. Append-only so older vtable offsets stay valid.
+	add_entity:            proc(desc: Map_DB_Entity_Desc) -> (Map_DB_Service_Result, u32),
+	remove_entity:         proc(entity_index: u32) -> Map_DB_Service_Result,
+	set_entity_transform:  proc(entity_index: u32, transform: Map_DB_Transform) -> Map_DB_Service_Result,
+	set_entity_name:       proc(entity_index: u32, name: string) -> Map_DB_Service_Result,
+	set_entity_parent:     proc(entity_index: u32, parent: u32, has_parent: bool) -> Map_DB_Service_Result,
+	find_entity:           proc(name: string) -> (entity_index: u32, found: bool),
+
+	// new_bmap replaces the current document with an empty untitled level.
+	new_bmap:              proc() -> Map_DB_Service_Result,
+
+	// Undo/redo support. `add_entity_at` recreates an entity with a stable
+	// entity_index; remove_entity_captured keeps the removed subtree until the
+	// caller restores or discards the token.
+	get_entity:             proc(entity_index: u32, out: ^Map_DB_Entity_Info) -> Map_DB_Service_Result,
+	add_entity_at:          proc(entity_index: u32, desc: Map_DB_Entity_Desc) -> Map_DB_Service_Result,
+	remove_entity_captured: proc(entity_index: u32) -> (Map_DB_Service_Result, u64),
+	restore_captured:       proc(token: u64) -> Map_DB_Service_Result,
+	discard_captured:       proc(token: u64) -> Map_DB_Service_Result,
+
+	// pick_ray selects the nearest mesh entity whose world position is within
+	// reach of the ray. It is the CPU picking path DP-D6 describes.
+	pick_ray: proc(
+		origin: [3]f32,
+		direction: [3]f32,
+		max_distance: f32,
+	) -> (entity_index: u32, found: bool),
+
+	// Hierarchy reads (DP6). Both fill `out` with entity indices and return the
+	// total count; when `capacity` is smaller, the rest is only counted.
+	roots:    proc(out: [^]u32, capacity: u32) -> u32,
+	children: proc(entity_index: u32, out: [^]u32, capacity: u32) -> u32,
 }
 
 // map_db_service resolves the BF_MapDB.Service handle from the
@@ -162,20 +314,7 @@ Map_DB_Service_ABI :: struct {
 // vtable, or nil if the service isn't registered.
 @(private)
 map_db_service :: proc() -> ^Map_DB_Service_ABI {
-	handle, ok := service_find(mapdb_service_registry(), MAPDB_SERVICE_NAME)
-	if !ok do return nil
-	raw := service_get(mapdb_service_registry(), handle)
-	if raw == nil do return nil
-	return cast(^Map_DB_Service_ABI)raw
-}
-
-// mapdb_service_registry returns the engine-owned Service_Registry
-// pointer. We use engine_get_ecs_world's pattern (the registry
-// lives in the host executable's globals, accessed through the
-// private-but-shared Core global `GLOBAL_SERVICE_REGISTRY`).
-@(private)
-mapdb_service_registry :: proc() -> ^Service_Registry {
-	return &GLOBAL_SERVICE_REGISTRY
+	return service_abi(MAPDB_SERVICE_NAME, Map_DB_Service_ABI)
 }
 
 // engine_bake_bmap_from_gltf parses a GLTF / GLB on disk and writes a
@@ -241,10 +380,11 @@ engine_mapdb_stream_all :: proc() -> Map_DB_Service_Result {
 	return svc.stream_all()
 }
 
-// engine_get_project_chunk_size returns the chunk_size the
-// engine authoritatively applies to every loaded or newly-baked
-// map. Useful for diagnostics and for game code that wants to know
-// what grid to align gameplay objects with.
+// engine_get_project_chunk_size returns the chunk edge in world
+// metres (chunk_size cells x cell_size) that the engine
+// authoritatively applies to every loaded or newly-baked map.
+// Useful for diagnostics and for game code that wants to know what
+// grid to align gameplay objects with; 0 means unconfigured.
 engine_get_project_chunk_size :: proc() -> f32 {
 	svc := map_db_service()
 	if svc == nil do return 0
@@ -257,6 +397,171 @@ engine_mapdb_has_map :: proc() -> bool {
 	svc := map_db_service()
 	if svc == nil do return false
 	return svc.has_map()
+}
+
+// engine_save_bmap serializes the currently-loaded document back to disk.
+// An empty `bmap_path` overwrites the file the map was loaded from; a
+// non-empty path is a Save As and becomes the new recorded path. The write
+// is atomic-ish (temp + rename), so a crash cannot truncate the level.
+engine_save_bmap :: proc(bmap_path := "") -> Map_DB_Service_Result {
+	svc := map_db_service()
+	if svc == nil do return Map_DB_Service_Result{error = .Service_Missing}
+	return svc.save_bmap(bmap_path)
+}
+
+// engine_current_bmap_path returns the path recorded when the map was loaded
+// or last saved to. Borrowed; valid until the map is released or the service
+// unloads. Empty when no map is loaded.
+engine_current_bmap_path :: proc() -> string {
+	svc := map_db_service()
+	if svc == nil do return ""
+	return svc.current_bmap_path()
+}
+
+//* DOCUMENT MUTATION (DP1)
+//
+// Thin wrappers over the BF_MapDB mutation block. Entities are addressed by
+// `entity_index` (stable per map), never by document slot. A successful add
+// returns the new index; every other call returns a service result.
+
+// engine_mapdb_add_entity appends a `.Node` entity to the loaded document.
+// The name is cloned into the document; the caller's slice is only needed
+// for this call. A missing map returns .Not_Loaded and index 0.
+engine_mapdb_add_entity :: proc(desc: Map_DB_Entity_Desc) -> (Map_DB_Service_Result, u32) {
+	svc := map_db_service()
+	if svc == nil {
+		return Map_DB_Service_Result{error = .Service_Missing, message = "BF_MapDB.Service not registered"}, 0
+	}
+	return svc.add_entity(desc)
+}
+
+// engine_mapdb_remove_entity removes an entity and its whole subtree.
+engine_mapdb_remove_entity :: proc(entity_index: u32) -> Map_DB_Service_Result {
+	svc := map_db_service()
+	if svc == nil do return Map_DB_Service_Result{error = .Service_Missing}
+	return svc.remove_entity(entity_index)
+}
+
+// engine_mapdb_transform_of returns the entity's local transform with an
+// identity rotation and scale when the record has none, so an edit cannot write
+// a zero scale or quaternion.
+engine_mapdb_transform_of :: proc(info: ^Map_DB_Entity_Info) -> Map_DB_Transform {
+	if info == nil do return Map_DB_Transform{}
+	if info.has_transform do return info.transform
+	return Map_DB_Transform {
+		rotation = quaternion(w = 1, x = 0, y = 0, z = 0),
+		scale    = {1, 1, 1},
+	}
+}
+
+// engine_mapdb_set_entity_transform replaces the local transform and
+// recomputes the world matrix and chunk membership of the subtree.
+engine_mapdb_set_entity_transform :: proc(
+	entity_index: u32,
+	transform: Map_DB_Transform,
+) -> Map_DB_Service_Result {
+	svc := map_db_service()
+	if svc == nil do return Map_DB_Service_Result{error = .Service_Missing}
+	return svc.set_entity_transform(entity_index, transform)
+}
+
+// engine_mapdb_set_entity_name replaces the entity's display name.
+engine_mapdb_set_entity_name :: proc(entity_index: u32, name: string) -> Map_DB_Service_Result {
+	svc := map_db_service()
+	if svc == nil do return Map_DB_Service_Result{error = .Service_Missing}
+	return svc.set_entity_name(entity_index, name)
+}
+
+// engine_mapdb_set_entity_parent reparents an entity. `has_parent == false`
+// makes it a root. Cycles and self-parenting return .Invalid_Argument.
+engine_mapdb_set_entity_parent :: proc(
+	entity_index: u32,
+	parent: u32,
+	has_parent: bool,
+) -> Map_DB_Service_Result {
+	svc := map_db_service()
+	if svc == nil do return Map_DB_Service_Result{error = .Service_Missing}
+	return svc.set_entity_parent(entity_index, parent, has_parent)
+}
+
+// engine_mapdb_find_entity resolves a display name to an entity_index. The
+// first match wins.
+engine_mapdb_find_entity :: proc(name: string) -> (u32, bool) {
+	svc := map_db_service()
+	if svc == nil do return 0, false
+	return svc.find_entity(name)
+}
+
+// engine_mapdb_new_bmap releases the loaded map and creates an empty untitled
+// document seeded from the project settings. The first save must be a Save As.
+engine_mapdb_new_bmap :: proc() -> Map_DB_Service_Result {
+	svc := map_db_service()
+	if svc == nil do return Map_DB_Service_Result{error = .Service_Missing}
+	return svc.new_bmap()
+}
+
+// engine_mapdb_get_entity reads one entity by its stable index. The name is
+// borrowed from the document and valid until the next mutation.
+engine_mapdb_get_entity :: proc(entity_index: u32, out: ^Map_DB_Entity_Info) -> Map_DB_Service_Result {
+	svc := map_db_service()
+	if svc == nil do return Map_DB_Service_Result{error = .Service_Missing}
+	return svc.get_entity(entity_index, out)
+}
+
+// engine_mapdb_add_entity_at recreates an entity with a caller-chosen index.
+// Redo uses it so later commands keep addressing the same entity.
+engine_mapdb_add_entity_at :: proc(entity_index: u32, desc: Map_DB_Entity_Desc) -> Map_DB_Service_Result {
+	svc := map_db_service()
+	if svc == nil do return Map_DB_Service_Result{error = .Service_Missing}
+	return svc.add_entity_at(entity_index, desc)
+}
+
+// engine_mapdb_remove_entity_captured removes a subtree and returns a token
+// that restores it with the original entity indices.
+engine_mapdb_remove_entity_captured :: proc(entity_index: u32) -> (Map_DB_Service_Result, u64) {
+	svc := map_db_service()
+	if svc == nil do return Map_DB_Service_Result{error = .Service_Missing}, 0
+	return svc.remove_entity_captured(entity_index)
+}
+
+engine_mapdb_restore_captured :: proc(token: u64) -> Map_DB_Service_Result {
+	svc := map_db_service()
+	if svc == nil do return Map_DB_Service_Result{error = .Service_Missing}
+	return svc.restore_captured(token)
+}
+
+engine_mapdb_discard_captured :: proc(token: u64) -> Map_DB_Service_Result {
+	svc := map_db_service()
+	if svc == nil do return Map_DB_Service_Result{error = .Service_Missing}
+	return svc.discard_captured(token)
+}
+
+// engine_mapdb_pick_ray selects the nearest mesh entity along a world-space
+// ray. `direction` need not be normalized; `max_distance <= 0` means unbounded.
+engine_mapdb_pick_ray :: proc(
+	origin: [3]f32,
+	direction: [3]f32,
+	max_distance: f32 = 0,
+) -> (entity_index: u32, found: bool) {
+	svc := map_db_service()
+	if svc == nil do return 0, false
+	return svc.pick_ray(origin, direction, max_distance)
+}
+
+// engine_mapdb_roots writes the entity indices without a parent into `out` and
+// returns how many exist. Pass `out = nil, capacity = 0` for the count.
+engine_mapdb_roots :: proc(out: [^]u32, capacity: u32) -> u32 {
+	svc := map_db_service()
+	if svc == nil do return 0
+	return svc.roots(out, capacity)
+}
+
+// engine_mapdb_children writes the child entity indices of `entity_index` in
+// document order and returns how many there are.
+engine_mapdb_children :: proc(entity_index: u32, out: [^]u32, capacity: u32) -> u32 {
+	svc := map_db_service()
+	if svc == nil do return 0
+	return svc.children(entity_index, out, capacity)
 }
 
 //* GAME-SIDE SYSTEM REGISTRATION
@@ -316,7 +621,7 @@ engine_register_system :: proc(
 	// Reject duplicate game names so we get a clean DAG.
 	for s in GLOBAL_GAME_SYSTEMS {
 		if s.name == name {
-			log.warn("[SDK] engine_register_system: duplicate name '%s'", name)
+			log.warnf("[SDK] engine_register_system: duplicate name '%s'", name)
 			return false
 		}
 	}
@@ -424,4 +729,644 @@ Model_Flag :: enum u8 {
 	Skinned,
 	Morph,
 	Instanced, //(arent they all instances ideally?)
+}
+
+//* ASSET DATABASE (SDK mirror)
+//
+// The authoritative database lives in engine memory (asset_db.odin) and is
+// handed to components through CORE_LIB_INTERFACE_ASSET_DB. Game code talks
+// to it through these helpers only; it never touches BF_GPU or BF_MapDB.
+
+engine_asset_db :: proc() -> ^Asset_DB {
+	return &GLOBAL_ASSET_DB
+}
+
+// engine_asset_request queues an asset for the renderer loader. Returns
+// false when the id is not resident in the database.
+engine_asset_request :: proc(id: Asset_ID) -> bool {
+	return asset_request(&GLOBAL_ASSET_DB, id)
+}
+
+// engine_asset_state reports the payload lifecycle of an asset.
+engine_asset_state :: proc(id: Asset_ID) -> Asset_Load_State {
+	record := asset_get(&GLOBAL_ASSET_DB, id)
+	if record == nil do return .Unloaded
+	return record.state
+}
+
+// engine_asset_source returns the normalized source of an asset, or "".
+engine_asset_source :: proc(id: Asset_ID) -> string {
+	record := asset_get(&GLOBAL_ASSET_DB, id)
+	if record == nil do return ""
+	return record.source
+}
+
+//* RENDERER SERVICE (SDK mirror)
+//
+// BF_GPU registers "Renderer.Service" with camera creation/update, viewport,
+// scene bounds, and stats. Applications never import BF_GPU or BF_ECS.
+// Entity_Handle is the packed ECS entity id (i64); CORE does not depend on the
+// ECS package.
+
+RENDERER_SERVICE_NAME :: "Renderer.Service"
+
+Entity_Handle :: distinct i64
+ENTITY_HANDLE_INVALID :: Entity_Handle(-1)
+
+Camera_Desc :: struct {
+	position:     [3]f32,
+	target:       [3]f32,
+	up:           [3]f32,
+	fov_y:        f32,
+	aspect:       f32,
+	near_plane:   f32,
+	far_plane:    f32,
+	ortho_height: f32,
+	exposure:     f32,
+	orthographic: bool,
+	make_active:  bool,
+	make_main:    bool,
+}
+
+// Light_Kind selects the Forward+ light class. Area lights are intentionally
+// not exposed because they have no Forward+ representation yet.
+Light_Kind :: enum u8 {
+	Directional,
+	Point,
+	Spot,
+}
+
+// Light_Desc authors one light entity. `direction` is the world-space vector
+// the light shines toward (ignored for point lights; zero means -Z). Cone
+// angles are in radians, matching the glTF convention. A zero range means the
+// renderer's default room-scale radius.
+Light_Desc :: struct {
+	kind:         Light_Kind,
+	position:     [3]f32,
+	direction:    [3]f32,
+	color:        [3]f32,
+	intensity:    f32,
+	range:        f32,
+	inner_cone:   f32,
+	outer_cone:   f32,
+	casts_shadow: bool,
+}
+
+Renderer_Stats :: struct {
+	models:            u32,
+	meshes:            u32,
+	materials:         u32,
+	textures:          u32,
+	instances:         u32,
+	visible_instances: u32,
+	draw_calls:        u32,
+	cameras:           u32,
+	pending_assets:    u32,
+	active_camera:     Entity_Handle,
+	main_camera:       Entity_Handle,
+	viewport_w:        f32,
+	viewport_h:        f32,
+}
+
+// Debug_View selects the debug visualization. Debug passes only exist in
+// debug builds; release builds keep the selection but compile the passes out.
+Debug_View :: enum u8 {
+	Off,
+	Wireframe,
+	Normals,
+	Albedo,
+	Metallic,
+	Roughness,
+	AmbientOcclusion,
+	Depth,
+	HiZ,
+	Overdraw,
+	LightComplexity,
+	ChunkBounds,
+	LOD,
+	ShadowMap,
+	Meshlet,
+	Bloom,
+	Custom,
+}
+
+Renderer_Debug_Settings :: struct {
+	view: Debug_View,
+}
+
+// Exposure_Mode selects how the post chain derives its exposure multiplier.
+// Environment is the calibrated value baked with the environment cubemaps;
+// Manual uses an explicit EV100; Auto uses the histogram auto-exposure pass.
+Exposure_Mode :: enum u8 {
+	Environment,
+	Manual,
+	Auto,
+}
+
+// Tonemap_Mode selects the display transform the composite applies.
+Tonemap_Mode :: enum u8 {
+	Aces,
+	Reinhard,
+	Neutral,
+}
+
+// Anti_Aliasing_Mode selects the anti-aliasing path. Off, Fxaa and Smaa are
+// post-chain stages over the single-sample HDR target; Msaa2x/Msaa4x
+// multisample the geometry-pass HDR target and are resolved before the post
+// chain. Smaa is a spatial pass, so it shares the single-sample pipeline with
+// Fxaa and switching between the two never rebuilds geometry state. TAA is not
+// implemented.
+Anti_Aliasing_Mode :: enum u8 {
+	Off,
+	Fxaa,
+	Msaa2x,
+	Msaa4x,
+	Smaa,
+	Cmaa2,
+}
+
+// Ambient_Occlusion_Mode selects the post-chain AO source. SSAO is the legacy
+// half-res hemisphere kernel; GTAO is the horizon-based pass with an
+// edge-aware denoise. Off leaves the AO target untouched.
+Ambient_Occlusion_Mode :: enum u8 {
+	Off,
+	SSAO,
+	GTAO,
+}
+
+// Renderer_Post_Settings is the post-processing chain configuration. The
+// renderer mirrors it into GPU_Runtime_Settings.post and exposes it through
+// the renderer service so applications and editor panels can toggle stages at
+// runtime.
+Renderer_Post_Settings :: struct {
+	exposure_mode:  Exposure_Mode,
+	exposure_ev:    f32,
+	tonemap:        Tonemap_Mode,
+	bloom:          bool,
+	bloom_strength: f32,
+	ao_mode:        Ambient_Occlusion_Mode,
+	// World-space horizon radius in metres.
+	ao_radius:      f32,
+	// Occlusion strength multiplier (1 = the horizon integral untouched).
+	ao_intensity:   f32,
+	// Exponent applied to the visibility before intensity; >1 darkens creases.
+	ao_power:       f32,
+	// GTAO cost knobs. Slices are the azimuth directions per pixel; steps
+	// are the samples marched toward each horizon.
+	gtao_slices:    u32,
+	gtao_steps:     u32,
+	aa:             Anti_Aliasing_Mode,
+}
+
+// Vsync_Mode selects the swapchain present mode. Changing it recreates the
+// swapchain (a rare, user-driven event), so a graphics menu can apply it
+// immediately.
+Vsync_Mode :: enum u8 {
+	Off,     // IMMEDIATE - tears, lowest latency
+	Mailbox, // MAILBOX   - vsync without a queue backlog
+	Fifo,    // FIFO      - hard vsync, always available
+}
+
+// Upscaling_Mode is the user-facing temporal/spatial upscaler selection. Only
+// Off is implemented; Fsr1 and Dlss are reserved so a menu can show the
+// intended options without silently changing rendering.
+Upscaling_Mode :: enum u8 {
+	Off,
+	Fsr1,
+	Dlss,
+}
+
+// Shadow_Quality is the menu-friendly shadow preset. It maps onto the PCF tap
+// count the shader implements: Off = no shadow term, Low = 1 tap, Medium = 4,
+// High = 9. Use graphics_settings_set_shadow_quality / _shadow_quality.
+Shadow_Quality :: enum u8 {
+	Off,
+	Low,
+	Medium,
+	High,
+}
+
+// Graphics_Settings is the user-facing graphics configuration: the knobs a
+// game's options menu exposes. The renderer mirrors it into
+// GPU_Runtime_Settings and applies it through the renderer service. Fields
+// that need a renderer restart say so in their comment.
+Graphics_Settings :: struct {
+	// --- PRESENTATION ---
+	// Internal render resolution as a fraction of the swapchain extent
+	// (0.25 .. 1.0). The composite upscales to the full swapchain size.
+	resolution_scale:     f32,
+	vsync_mode:           Vsync_Mode,
+	// Frame-rate cap in frames per second; 0 = uncapped. Applied after present
+	// so it also caps a vsync-off frame.
+	frame_limit:          u32,
+
+	// --- ANTI-ALIASING / UPSCALING ---
+	aa:                   Anti_Aliasing_Mode,
+	// Only .Off is implemented today; other values are rejected with a warning.
+	upscaling:            Upscaling_Mode,
+
+	// --- GEOMETRY ---
+	lod_bias:             f32,
+	lod_count:            u32,
+	depth_prepass:        bool,
+	// Normal-variance specular anti-aliasing (recommended on).
+	specular_antialiasing: bool,
+
+	// --- SHADOWS ---
+	// Directional shadow PCF taps: 0 (off), 1, 4 or 9. Use the Shadow_Quality
+	// preset helpers for a menu-friendly Off/Low/Medium/High choice.
+	shadow_pcf_taps:      u32,
+	static_shadow_cache:  bool,
+	// Far view depth covered by the cascade chain.
+	shadow_max_distance:  f32,
+	// Apparent sun angular diameter in degrees; PCSS derives its penumbra
+	// from this and the receiver/blocker depth difference.
+	shadow_light_angular_deg: f32,
+	// Artistic multiplier on the sun's angular size (1 = physical).
+	shadow_softness:      f32,
+	// Fraction of each cascade's depth range dithered between cascades.
+	shadow_blend_band:    f32,
+
+	// --- POST ---
+	ao_mode:              Ambient_Occlusion_Mode,
+	ao_radius:            f32,
+	ao_intensity:         f32,
+	ao_power:             f32,
+	gtao_slices:          u32,
+	gtao_steps:           u32,
+	bloom:                bool,
+	bloom_strength:       f32,
+	tonemap:              Tonemap_Mode,
+	exposure_mode:        Exposure_Mode,
+	exposure_ev:          f32,
+
+	// --- CULLING (applied live) ---
+	hiz_occlusion:        bool,
+	frustum_culling:      bool,
+	cone_culling:         bool,
+	morton_clustering:    bool,
+	light_tiles:          bool,
+
+	// --- STARTUP-ONLY (renderer restart required) ---
+	async_compute_cull:   bool,
+
+	// --- READ-ONLY DISPLAY ---
+	// 0 = descriptor sets, 1 = VK_EXT_descriptor_buffer. Informational only.
+	descriptor_backend:   u32,
+}
+
+// graphics_settings_vsync_enabled reports whether vertical sync is on.
+graphics_settings_vsync_enabled :: #force_inline proc(settings: ^Graphics_Settings) -> bool {
+	return settings != nil && settings.vsync_mode != .Off
+}
+
+// graphics_settings_set_vsync is the on/off toggle a settings menu wants. On
+// maps to Mailbox (vsync without a queue backlog); Off maps to immediate
+// present. A menu that offers the richer choice can set `vsync_mode` directly.
+graphics_settings_set_vsync :: proc(settings: ^Graphics_Settings, enabled: bool) {
+	if settings == nil do return
+	settings.vsync_mode = enabled ? .Mailbox : .Off
+}
+
+// graphics_settings_shadow_quality maps the tap count back to a preset.
+graphics_settings_shadow_quality :: #force_inline proc(settings: ^Graphics_Settings) -> Shadow_Quality {
+	if settings == nil do return .Off
+	switch settings.shadow_pcf_taps {
+	case 0:  return .Off
+	case 1:  return .Low
+	case 4:  return .Medium
+	case:   return .High
+	}
+}
+
+// graphics_settings_set_shadow_quality maps a preset to the shader's tap count.
+graphics_settings_set_shadow_quality :: proc(settings: ^Graphics_Settings, quality: Shadow_Quality) {
+	if settings == nil do return
+	switch quality {
+	case .Off:    settings.shadow_pcf_taps = 0
+	case .Low:    settings.shadow_pcf_taps = 1
+	case .Medium: settings.shadow_pcf_taps = 4
+	case .High:   settings.shadow_pcf_taps = 9
+	}
+}
+
+// Overlay_Line_Vertex is one world-space line-list vertex pushed by an editor
+// tool. `color` is scene-referred so it survives exposure and tonemapping.
+Overlay_Line_Vertex :: struct {
+	position: [3]f32,
+	color:    [4]f32,
+}
+
+Renderer_Service_ABI :: struct {
+	instance:        rawptr,
+	destroy:         proc(instance: rawptr),
+	camera_create:   proc(desc: ^Camera_Desc) -> Entity_Handle,
+	camera_destroy:  proc(entity: Entity_Handle) -> bool,
+	camera_update:   proc(entity: Entity_Handle, desc: ^Camera_Desc) -> bool,
+	camera_set_active: proc(entity: Entity_Handle) -> bool,
+	camera_set_main: proc(entity: Entity_Handle) -> bool,
+	set_viewport:    proc(w, h: f32),
+	scene_bounds:    proc(min, max: ^[3]f32) -> bool,
+	stats:           proc(out: ^Renderer_Stats),
+	// Debug visualization selection, appended so the ABI is never reordered.
+	debug_settings:  proc(out: ^Renderer_Debug_Settings),
+	set_debug_view:  proc(view: Debug_View),
+	get_debug_view:  proc() -> Debug_View,
+	// Light authoring mirror, appended after the debug entries so the
+	// established ABI order is preserved.
+	light_create:    proc(desc: ^Light_Desc) -> Entity_Handle,
+	light_destroy:   proc(entity: Entity_Handle) -> bool,
+	light_update:    proc(entity: Entity_Handle, desc: ^Light_Desc) -> bool,
+	// Post-processing chain configuration, appended after the light mirror so
+	// the established ABI order is preserved.
+	post_settings:     proc(out: ^Renderer_Post_Settings),
+	set_post_settings: proc(settings: ^Renderer_Post_Settings),
+	// Debug settings writer, appended after the post mirror so the established
+	// ABI order is preserved. DEBUG builds honour it; RELEASE ignores it.
+	set_debug_settings: proc(settings: ^Renderer_Debug_Settings),
+	// User-facing graphics settings, appended after the debug writer so the
+	// established ABI order is preserved.
+	graphics_settings:     proc(out: ^Graphics_Settings),
+	set_graphics_settings: proc(settings: ^Graphics_Settings),
+	// Active-camera matrices for editor overlays. The matrix is in BF_Math
+	// layout (column major); the position is the camera's world translation.
+	active_camera_view_proj: proc(
+		out_view_proj: ^[16]f32,
+		out_position: ^[3]f32,
+	) -> bool,
+	// Selection outline target, appended so the ABI is never reordered. The
+	// editor pushes the picked entity index (or MAX(u32) to clear).
+	set_selection_outline: proc(entity: u32),
+	// Environment HDR source, appended after the selection outline so the
+	// established ABI order is preserved. The setter copies the path and queues
+	// a rebake on the renderer thread; it returns false when the path is too
+	// long for the renderer's buffer. The getter copies the current source and
+	// returns its length (0 means the automatic/procedural source).
+	environment_set_source: proc(path: [^]u8, len: u32) -> bool,
+	environment_source:     proc(out: [^]u8, capacity: u32) -> u32,
+	// Selection outline list, appended so the ABI is never reordered. The
+	// editor pushes every entity index of the selected object's subtree so the
+	// renderer outlines children of a non-renderable root. A zero count clears
+	// the outline.
+	set_selection_outline_list: proc(entities: [^]u32, count: u32),
+	// Editor overlay lines, appended so the ABI is never reordered. `set`
+	// replaces the current world-space line set (an editor tool's wireframe
+	// preview); `clear` empties it. The renderer draws them over the HDR scene
+	// in DEBUG builds. A zero count clears.
+	overlay_lines_set:   proc(vertices: [^]Overlay_Line_Vertex, count: u32) -> bool,
+	overlay_lines_clear: proc(),
+}
+
+@(private)
+renderer_service :: proc() -> ^Renderer_Service_ABI {
+	return service_abi(RENDERER_SERVICE_NAME, Renderer_Service_ABI)
+}
+
+engine_get_asset_root :: proc() -> string {
+	return GLOBAL_PROJECT_SETTINGS.asset_root_absolute
+}
+
+// engine_get_startup_map returns the project's startup map name (the cooked
+// <asset_root>/maps/<name>.bmap loaded at boot). The application may still
+// override it with BF_MAP for one-off test runs.
+engine_get_startup_map :: proc() -> string {
+	return GLOBAL_PROJECT_SETTINGS.startup_map
+}
+
+engine_camera_create :: proc(desc: ^Camera_Desc) -> Entity_Handle {
+	svc := renderer_service()
+	if svc == nil do return ENTITY_HANDLE_INVALID
+	return svc.camera_create(desc)
+}
+
+engine_camera_destroy :: proc(entity: Entity_Handle) -> bool {
+	svc := renderer_service()
+	if svc == nil do return false
+	return svc.camera_destroy(entity)
+}
+
+engine_camera_update :: proc(entity: Entity_Handle, desc: ^Camera_Desc) -> bool {
+	svc := renderer_service()
+	if svc == nil do return false
+	return svc.camera_update(entity, desc)
+}
+
+engine_camera_set_active :: proc(entity: Entity_Handle) -> bool {
+	svc := renderer_service()
+	if svc == nil do return false
+	return svc.camera_set_active(entity)
+}
+
+engine_camera_set_main :: proc(entity: Entity_Handle) -> bool {
+	svc := renderer_service()
+	if svc == nil do return false
+	return svc.camera_set_main(entity)
+}
+
+// engine_renderer_view_projection returns the active camera's view-projection
+// matrix and world position. Editor overlays use it to project world space into
+// the viewport; false means no camera is active yet.
+engine_renderer_view_projection :: proc(
+	out_view_proj: ^[16]f32,
+	out_position: ^[3]f32 = nil,
+) -> bool {
+	svc := renderer_service()
+	if svc == nil || svc.active_camera_view_proj == nil do return false
+	return svc.active_camera_view_proj(out_view_proj, out_position)
+}
+
+// engine_renderer_set_selection_outline tells the renderer which entity to
+// outline. `entity == max(u32)` clears the outline.
+engine_renderer_set_selection_outline :: proc(entity: u32) {
+	svc := renderer_service()
+	if svc == nil || svc.set_selection_outline == nil do return
+	svc.set_selection_outline(entity)
+}
+
+// engine_renderer_set_selection_outline_list outlines every entity in the
+// subtree of a selected object. A zero count clears the outline.
+engine_renderer_set_selection_outline_list :: proc(entities: [^]u32, count: u32) {
+	svc := renderer_service()
+	if svc == nil || svc.set_selection_outline_list == nil do return
+	svc.set_selection_outline_list(entities, count)
+}
+
+engine_light_create :: proc(desc: ^Light_Desc) -> Entity_Handle {
+	svc := renderer_service()
+	if svc == nil do return ENTITY_HANDLE_INVALID
+	return svc.light_create(desc)
+}
+
+engine_light_destroy :: proc(entity: Entity_Handle) -> bool {
+	svc := renderer_service()
+	if svc == nil do return false
+	return svc.light_destroy(entity)
+}
+
+engine_light_update :: proc(entity: Entity_Handle, desc: ^Light_Desc) -> bool {
+	svc := renderer_service()
+	if svc == nil do return false
+	return svc.light_update(entity, desc)
+}
+
+engine_renderer_set_viewport :: proc(w, h: f32) {
+	svc := renderer_service()
+	if svc != nil do svc.set_viewport(w, h)
+}
+
+engine_scene_bounds :: proc(min, max: ^[3]f32) -> bool {
+	svc := renderer_service()
+	if svc == nil do return false
+	return svc.scene_bounds(min, max)
+}
+
+engine_renderer_stats :: proc(out: ^Renderer_Stats) -> bool {
+	svc := renderer_service()
+	if svc == nil do return false
+	svc.stats(out)
+	return true
+}
+
+engine_renderer_debug_settings :: proc(out: ^Renderer_Debug_Settings) -> bool {
+	svc := renderer_service()
+	if svc == nil do return false
+	svc.debug_settings(out)
+	return true
+}
+
+engine_renderer_set_debug_view :: proc(view: Debug_View) {
+	svc := renderer_service()
+	if svc != nil do svc.set_debug_view(view)
+}
+
+engine_renderer_get_debug_view :: proc() -> Debug_View {
+	svc := renderer_service()
+	if svc == nil do return .Off
+	return svc.get_debug_view()
+}
+
+engine_renderer_set_debug_settings :: proc(settings: ^Renderer_Debug_Settings) {
+	svc := renderer_service()
+	if svc == nil || settings == nil do return
+	if svc.set_debug_settings != nil do svc.set_debug_settings(settings)
+}
+
+engine_renderer_post_settings :: proc(out: ^Renderer_Post_Settings) -> bool {
+	svc := renderer_service()
+	if svc == nil || svc.post_settings == nil do return false
+	svc.post_settings(out)
+	return true
+}
+
+engine_renderer_set_post_settings :: proc(settings: ^Renderer_Post_Settings) -> bool {
+	svc := renderer_service()
+	if svc == nil || svc.set_post_settings == nil do return false
+	svc.set_post_settings(settings)
+	return true
+}
+
+engine_renderer_graphics_settings :: proc(out: ^Graphics_Settings) -> bool {
+	svc := renderer_service()
+	if svc == nil || svc.graphics_settings == nil do return false
+	svc.graphics_settings(out)
+	return true
+}
+
+engine_renderer_set_graphics_settings :: proc(settings: ^Graphics_Settings) -> bool {
+	svc := renderer_service()
+	if svc == nil || svc.set_graphics_settings == nil do return false
+	svc.set_graphics_settings(settings)
+	return true
+}
+
+//* INPUT SERVICE (SDK mirror)
+//
+// BF_Input registers "Input.Game" with a minimal action-mapping surface.
+// Applications bind SDL scancodes to named boolean actions and read them
+// once per frame; no BF_Input types cross the SDK boundary.
+
+INPUT_SERVICE_NAME :: "Input.Game"
+
+Input_Key :: enum u32 {
+	A          = 4,
+	D          = 7,
+	E          = 8,
+	Q          = 20,
+	S          = 22,
+	W          = 26,
+	Escape     = 41,
+	Space      = 44,
+	Right      = 79,
+	Left       = 80,
+	Down       = 81,
+	Up         = 82,
+	F1         = 58,
+	F2         = 59,
+	F3         = 60,
+	F4         = 61,
+	F5         = 62,
+	F6         = 63,
+	F7         = 64,
+	F8         = 65,
+	F9         = 66,
+	F10        = 67,
+	F11        = 68,
+	F12        = 69,
+	LeftShift  = 225,
+	// Letter keys the sample editor camera uses. Values are SDL scancodes.
+	L          = 15,
+	R          = 21,
+}
+
+Input_Service_ABI :: struct {
+	instance:    rawptr,
+	bind_key:    proc(name: cstring, scancode: u32) -> bool,
+	action_bool: proc(name: cstring) -> bool,
+	// Mouse state for editor/camera controls. Buttons are 0-based
+	// (0 = left, 1 = middle, 2 = right). The delta is accumulated per frame.
+	mouse_button_down: proc(button: u32) -> bool,
+	mouse_delta:       proc() -> (x, y: f32),
+	set_mouse_capture: proc(enabled: bool) -> bool,
+	mouse_captured:    proc() -> bool,
+}
+
+@(private)
+input_service :: proc() -> ^Input_Service_ABI {
+	return service_abi(INPUT_SERVICE_NAME, Input_Service_ABI)
+}
+
+engine_input_bind_key :: proc(name: cstring, scancode: u32) -> bool {
+	svc := input_service()
+	if svc == nil do return false
+	return svc.bind_key(name, scancode)
+}
+
+engine_input_bool :: proc(name: cstring) -> bool {
+	svc := input_service()
+	if svc == nil do return false
+	return svc.action_bool(name)
+}
+
+engine_input_mouse_button_down :: proc(button: u32) -> bool {
+	svc := input_service()
+	if svc == nil || svc.mouse_button_down == nil do return false
+	return svc.mouse_button_down(button)
+}
+
+engine_input_mouse_delta :: proc() -> (x, y: f32) {
+	svc := input_service()
+	if svc == nil || svc.mouse_delta == nil do return 0, 0
+	return svc.mouse_delta()
+}
+
+engine_input_set_mouse_capture :: proc(enabled: bool) -> bool {
+	svc := input_service()
+	if svc == nil || svc.set_mouse_capture == nil do return false
+	return svc.set_mouse_capture(enabled)
+}
+
+engine_input_mouse_captured :: proc() -> bool {
+	svc := input_service()
+	if svc == nil || svc.mouse_captured == nil do return false
+	return svc.mouse_captured()
 }

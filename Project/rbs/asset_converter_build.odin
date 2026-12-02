@@ -10,14 +10,10 @@
 //      will then fail to link until MSVC is available.
 //   2. Invoke `odin build` for the asset_converter package, writing
 //      the binary into <profile.output>.
-//   3. Copy SDL3.dll next to the binary so the GUI tool can launch
-//      outside the engine's runtime config.
 //
 // The asset_converter does NOT consume any engine module - it links
 // only Core (for project settings) plus its own dependencies
-// (gltf, meshoptimizer, sdl3, CalcUI). CalcUI and its Runa dependency
-// are third-party code that is not `-vet` clean, so the tool is built
-// without `-vet`.
+// (gltf, meshoptimizer).
 
 package build
 
@@ -56,7 +52,6 @@ MESHOPT_LIB_PATH        :: "../../Engine/src/dependencies/meshoptimizer/meshopti
 //
 //   - compile meshopt C++ source -> static lib
 //   - build the asset_converter Odin binary
-//   - copy SDL3.dll next to the binary
 build_asset_converter :: proc(profile: rbs.Profile) {
 	fmt.println("")
 	fmt.println("--------------------------------------------------")
@@ -75,9 +70,6 @@ build_asset_converter :: proc(profile: rbs.Profile) {
 
 	// 2. Odin binary.
 	build_asset_converter_binary(profile)
-
-	// 3. SDL3.dll runtime.
-	copy_sdl3_runtime(profile)
 }
 
 // compile_meshoptimizer_static_lib compiles the vendored meshopt C++
@@ -181,6 +173,7 @@ build_asset_converter_binary :: proc(profile: rbs.Profile) {
 		"build",
 		ASSET_CONVERTER_PACKAGE,
 		strings.concatenate({"-out:", out_path}),
+		"-vet",
 		"-debug",
 	}
 	fmt.printfln("  odin %s", strings.join(args, " "))

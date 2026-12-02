@@ -31,16 +31,16 @@ install_dependencies :: proc(ctx: Context, profile: Profile) -> Error {
     return nil
 }
 
-copy :: proc(p: Profile, from: string, to: string) -> Error {
+copy :: proc(p: Profile, from: string, to: string, overwrite: bool = false) -> Error {
     output_copy_dir, err := filepath.join({p.output, to}, context.allocator)
     if err != nil do return err
     defer delete(output_copy_dir)
 
-    return process_copy(from, from, output_copy_dir)
+    return process_copy(from, from, output_copy_dir, overwrite)
 }
 
 @(private="file")
-process_copy :: proc(original_from: string, from: string, to: string) -> Error {
+process_copy :: proc(original_from: string, from: string, to: string, overwrite: bool) -> Error {
     if os.is_dir(from) {
         extra := strings.trim_prefix(from, original_from)
         new_dir, _ := strings.concatenate({to, extra})
@@ -87,7 +87,7 @@ process_copy :: proc(original_from: string, from: string, to: string) -> Error {
             child_norm, _ := strings.replace(child_path, "\\", "/", -1)
             defer delete(child_norm)
 
-            copy_err := process_copy(original_from, child_norm, to)
+            copy_err := process_copy(original_from, child_norm, to, overwrite)
             if copy_err != nil { return copy_err }
         }
 
@@ -106,14 +106,22 @@ process_copy :: proc(original_from: string, from: string, to: string) -> Error {
     // Skip files that are already identical. Copying ../import and ../assets
     // on every build otherwise rewrites the HDRs and every cooked asset,
     // which costs real I/O on a 70 MB EXR.
+    //
+    // `overwrite` bypasses the check for small files whose content can change
+    // without changing size or mtime enough to be noticed here - the project
+    // configuration in particular. A stale config next to the executable
+    // silently overrides every setting the user just edited (it caused a
+    // missing environment HDR for exactly this reason).
     from_info, from_err := os.stat(from, context.allocator)
     if from_err == nil {
         defer os.file_info_delete(from_info, context.allocator)
-        if to_info, to_err := os.stat(real_to, context.allocator); to_err == nil {
-            same := to_info.size == from_info.size &&
-                to_info.modification_time == from_info.modification_time
-            os.file_info_delete(to_info, context.allocator)
-            if same do return nil
+        if !overwrite {
+            if to_info, to_err := os.stat(real_to, context.allocator); to_err == nil {
+                same := to_info.size == from_info.size &&
+                    to_info.modification_time == from_info.modification_time
+                os.file_info_delete(to_info, context.allocator)
+                if same do return nil
+            }
         }
     }
 

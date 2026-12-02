@@ -366,6 +366,16 @@ component_manager_destroy :: proc(manager: ^Component_Manager) {
 // LOAD-ONE (the meat)
 // ============================================================================
 
+// component_build_scope_allows reports whether a descriptor may load in
+// this executable. The two scopes are symmetric: Editor_Only is skipped in a
+// game build and Game_Only is skipped in an editor build. A skip is not a
+// failure.
+@(private)
+component_build_scope_allows :: proc(flags: Lib_Flags) -> bool {
+	if RUN_EDITOR do return .Game_Only not_in flags
+	return .Editor_Only not_in flags
+}
+
 // component_load_one opens a DLL, validates descriptor, drives
 // load()+register() against the DLL, and parks the slot. Used by
 // component_manager_load_project (and by future hot-reload paths).
@@ -373,10 +383,15 @@ component_manager_destroy :: proc(manager: ^Component_Manager) {
 // This is the single entry point for every component kind. Kind-specific
 // behaviour (e.g. extension target validation) happens after register()
 // via component_kind_post_register.
+//
+// `skipped` (optional) is set when the component is valid but excluded from
+// this build's scope; callers must not treat it as an error.
 component_load_one :: proc(
 	manager: ^Component_Manager,
 	path: string,
+	skipped: ^bool = nil,
 ) -> (ComponentHandle, bool) {
+	if skipped != nil do skipped^ = false
 	if manager == nil || !manager.initialized do return INVALID_COMPONENT_HANDLE, false
 	registry := &manager.registry
 
@@ -409,6 +424,7 @@ component_load_one :: proc(
 	core_context.project_settings = &GLOBAL_PROJECT_SETTINGS
 	core_context.component_context = &comp.ctx
 	core_context.engine_state      = engine_state_get()
+	core_context.asset_db          = &GLOBAL_ASSET_DB
 	comp.core_context = core_context
 
 	lib_context := Lib_Context {
@@ -444,6 +460,23 @@ component_load_one :: proc(
 		return INVALID_COMPONENT_HANDLE, false
 	}
 
+	// Out-of-scope components are opened but not activated. Skip cleanly: not
+	// an error. The message names the rejecting flag and the build.
+	if !component_build_scope_allows(descriptor.flags) {
+		rejecting := RUN_EDITOR ? "Game_Only" : "Editor_Only"
+		log.infof(
+			"[%s] Skipping %s component in the %s build: %s",
+			component_kind_name(registry.kind),
+			rejecting,
+			build_domain_label(),
+			path,
+		)
+		if skipped != nil do skipped^ = true
+		loaded_lib_shutdown(&comp.lib, &lib_context)
+		free(core_context, manager.allocator)
+		return INVALID_COMPONENT_HANDLE, false
+	}
+
 	comp.descriptor = descriptor^
 
 	// Clone the name so it survives DLL unload. The descriptor's
@@ -463,6 +496,12 @@ component_load_one :: proc(
 		return INVALID_COMPONENT_HANDLE, false
 	}
 	comp.state = .Registered
+
+	// Extensions may declare targets dynamically through add_target()
+	// during register(); if they did not, resolve the descriptor's
+	// dependencies (mirrored by the component .toml) into targets before
+	// post-register validation runs.
+	component_populate_extension_targets(&comp)
 
 	// Kind-specific post-register validation. Extension validates its
 	// declared targets; Module/Plugin have nothing to check here.
@@ -518,6 +557,11 @@ component_load_one :: proc(
 	resident.handle = handle
 	resident.ctx.handle = handle
 	resident.lib.state = .Registered
+	// The DLL-visible Component_Context must point at the resident slot,
+	// not the stack copy used during register(). Activation runs through
+	// lib_context_query("component_context") and would otherwise write
+	// into a dangling stack frame.
+	core_context.component_context = &resident.ctx
 	registry.by_name[resident.id_name] = handle
 
 	// by_type: only meaningful for Module/Plugin (Lib_Type is a real
@@ -568,6 +612,17 @@ component_load_one :: proc(
 	return handle, true
 }
 
+// component_refresh_context re-points the DLL-visible Component_Context at
+// the resident slot. The handle-map's backing array can move when later
+// components are added, so a pointer captured during register() (or during
+// an earlier load) may be stale by the time activation runs.
+@(private)
+component_refresh_context :: proc(comp: ^Loaded_Component) {
+	if comp == nil || comp.core_context == nil do return
+	comp.ctx.registration = &comp.registration
+	comp.core_context.component_context = &comp.ctx
+}
+
 // ============================================================================
 // LOAD PROJECT (project.toml-driven discovery)
 // ============================================================================
@@ -611,8 +666,10 @@ component_manager_load_project :: proc(manager: ^Component_Manager, entries: [dy
 			continue
 		}
 
-		handle, ok := component_load_one(manager, rel_path)
+		skipped := false
+		handle, ok := component_load_one(manager, rel_path, &skipped)
 		delete(rel_path)
+		if skipped do continue
 		if !ok {
 			log.errorf("[%s] Failed to load: %s", component_kind_name(manager.registry.kind), entry.name)
 			if entry.required do loaded_failed_required = true
@@ -797,6 +854,8 @@ component_manager_activate_all :: proc(manager: ^Component_Manager) -> bool {
 		if !ok do continue
 		if comp.state != .Registered do continue
 
+		component_refresh_context(comp)
+
 		log.infof("Activating %s: %s", component_kind_name(registry.kind), comp.id_name)
 
 		lib_ctx := Lib_Context {
@@ -824,6 +883,8 @@ component_manager_deactivate_all :: proc(manager: ^Component_Manager) {
 		if !ok do continue
 		if comp.state != .Active do continue
 
+		component_refresh_context(comp)
+
 		lib_ctx := Lib_Context {
 			api       = &CORE_LIB_CONTEXT_API,
 			user_data = rawptr(comp.core_context),
@@ -844,6 +905,8 @@ component_manager_unload_all :: proc(manager: ^Component_Manager) {
 		handle := order[i]
 		comp, ok := component_registry_get(registry, handle)
 		if !ok do continue
+
+		component_refresh_context(comp)
 
 		// Pull registrations out of the global registries first so
 		// the registry's defensive destroy() doesn't double-free.
@@ -993,6 +1056,42 @@ Extension_Target :: struct {
 	module:      ComponentHandle,
 	min_version: Version,
 	max_version: Version,
+}
+
+// component_populate_extension_targets resolves an extension's declared
+// dependency names into concrete module handles. Extensions that declared
+// targets explicitly via add_target() keep those and are left untouched.
+// This keeps the target list declarative in the component .toml instead of
+// requiring a runtime module_find inside every extension DLL.
+@(private)
+component_populate_extension_targets :: proc(comp: ^Loaded_Component) {
+	if comp == nil do return
+	if comp.descriptor.component_kind != .Extension do return
+	if len(comp.registration.targets) > 0 do return
+
+	registry := &GLOBAL_MODULE_MANAGER.registry
+	for dependency in comp.descriptor.dependencies {
+		name := string(dependency.name)
+		if len(name) == 0 do continue
+		handle, found := module_find(cast(^Module_Registry)registry, name)
+		if !found {
+			// Post-register validation reports the concrete failure
+			// (missing/failed target) with the extension name.
+			continue
+		}
+		min_version := dependency.min_version
+		if !dependency.has_min_version do min_version = {}
+		max_version := dependency.max_version
+		if !dependency.has_max_version do max_version = Version{9, 9, 9}
+		append(
+			&comp.registration.targets,
+			Extension_Target {
+				module = handle,
+				min_version = min_version,
+				max_version = max_version,
+			},
+		)
+	}
 }
 
 @(private)

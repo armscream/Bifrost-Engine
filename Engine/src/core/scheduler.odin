@@ -38,10 +38,22 @@ System_Stage :: enum u32 {
 
 System_ID :: distinct u32
 
+// System_Domain scopes a system to the executable that runs it. Editor and
+// Game systems are build-exclusive; Any runs in both. The scheduler filters
+// on this during scheduler_build(), driven by RUN_EDITOR, so a game-only
+// system never enters an editor build's DAG (and vice versa). Any is the zero
+// value, so an untagged System_Info runs everywhere (renderer, UI, input, ECS).
+System_Domain :: enum u8 {
+	Any    = 0,
+	Editor = 1,
+	Game   = 2,
+}
+
 System_Info :: struct {
 	read_mask:  Access_Mask,
 	write_mask: Access_Mask,
 	stage:      System_Stage,
+	domain:     System_Domain,
 }
 
 //* SYSTEM ENTRY
@@ -110,14 +122,18 @@ BF_DAG_SCHEDULER_SERVICE_NAME :: "BF_DAG.Scheduler"
 Scheduler_Pre_Frame_Hook :: proc(runtime: rawptr, user_data: rawptr)
 
 //* FRAME CONTEXT
-// Scheduler_Frame is the per-frame context that flows into every
-// system's callback as a rawptr. Systems cast it back to
-// ^Scheduler_Frame to read the world, engine, dt, and frame_index.
+// Scheduler_Frame is the per-frame state shared by every system in a
+// frame. Systems receive a ^Scheduler_System_Context as their rawptr
+// and read `ctx.frame` to reach it.
 Scheduler_Frame :: struct {
 	world:       World_Handle,
 	engine:      Engine_Handle,
 	dt:          f32,
 	frame_index: u64,
+	// target_frame_ms is the frame budget the engine wants the scheduler to
+	// hold for its over-budget warning, derived from the frame-rate cap /
+	// vsync preference. 0 leaves BF_DAG on its 60 Hz default.
+	target_frame_ms: f32,
 }
 
 //* SYSTEM EXECUTION CONTEXT

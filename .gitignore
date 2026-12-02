@@ -6,3 +6,14 @@ Tests
 Bifrost Engine.code-workspace
 Plans
 Project/import
+Project/config/editor.toml
+Project/config/editor.toml.tmp
+
+*.exe
+*.bmap
+*.txt
+*.ps1
+*.envcache
+*.log
+*.py
+*.png

@@ -85,11 +85,11 @@ event_register :: proc(
 ) {
 	if registry == nil || !registry.initialized do return INVALID_EVENT_HANDLE, false
 	if len(registration.name) == 0 {
-		log.error("Cannot register event: event has no name.")
+		log.errorf("Cannot register event: event has no name.")
 		return INVALID_EVENT_HANDLE, false
 	}
 	if registration.size == 0 {
-		log.error("Cannot register event '%s': size is 0.", registration.name)
+		log.errorf("Cannot register event '%s': size is 0.", registration.name)
 		return INVALID_EVENT_HANDLE, false
 	}
 
@@ -116,12 +116,12 @@ event_register :: proc(
 		},
 	)
 	if alloc_err != nil {
-		log.error("Cannot register event '%s': allocator failure (%v).", registration.name, alloc_err)
+		log.errorf("Cannot register event '%s': allocator failure (%v).", registration.name, alloc_err)
 		return INVALID_EVENT_HANDLE, false
 	}
 
 	registry.by_name[registration.name] = handle
-	log.info("Event registered: %s [%d:%d]", registration.name, handle.idx, handle.gen)
+	log.infof("Event registered: %s [%d:%d]", registration.name, handle.idx, handle.gen)
 
 	return handle, true
 }

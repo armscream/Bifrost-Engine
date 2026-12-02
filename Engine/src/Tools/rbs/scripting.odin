@@ -3,21 +3,30 @@ package rbs
 import "core:fmt"
 import "core:strings"
 import "core:os"
+import "core:sync"
 
 run_script :: proc(script: string) -> Error {
     return run_argv(strings.split(script, " "), script)
 }
+
+// process_start mutates process-wide handle-inheritance state on Windows and
+// is documented as not thread-safe. Component builds spawn odin from several
+// worker threads, so serialize just the spawn.
+@(private="file")
+process_start_mutex: sync.Mutex
 
 // run_argv executes `argv` directly without shell parsing. Preferred over
 // `run_script` when arguments may contain spaces (e.g. `-out:` paths whose
 // final filename embeds the project name).
 //
 // Implementation note: we do NOT capture stdout/stderr via pipes. The child
-// inherits the parent's stdio so all output (including glslc errors and
-// odin diagnostics) goes straight to the console. A previous version piped
-// output into a background reader thread, which intermittently lost the
-// tail of the child's output because the reader's `pipe_has_data` poll
-// could not reliably detect EOF before the read ends were closed.
+// is handed the parent's stdio handles so all output (including glslc errors
+// and odin diagnostics) goes straight to the console. `process_start` treats
+// a `nil` stream as "discard", which used to hide every compiler error behind
+// a bare "Script exited with code: 1". A previous version piped output into a
+// background reader thread, which intermittently lost the tail of the child's
+// output because the reader's `pipe_has_data` poll could not reliably detect
+// EOF before the read ends were closed.
 run_argv :: proc(argv: []string, display: string) -> Error {
     cmds: []string
     if ODIN_OS == .Linux {
@@ -31,9 +40,14 @@ run_argv :: proc(argv: []string, display: string) -> Error {
         cmds = argv
     }
 
+    sync.mutex_lock(&process_start_mutex)
     p, start_err := os.process_start({
         command = cmds,
+        stdin   = os.stdin,
+        stdout  = os.stdout,
+        stderr  = os.stderr,
     })
+    sync.mutex_unlock(&process_start_mutex)
     if start_err != nil {
         fmt.eprintfln("Script %s failed to start: %v", display, start_err)
         return .Script_Error

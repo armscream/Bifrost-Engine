@@ -122,6 +122,10 @@ Lib_Flag :: enum u32 {
 	Hot_Reloadable,
 	Provides_Service,
 	Provides_Systems,
+	// Game_Only modules are built for every profile except the editor and are
+	// rejected at load in an editor process. Appended to keep older flag
+	// values ABI-stable.
+	Game_Only,
 }
 
 Component_Capabilities :: bit_set[Component_Capability]
@@ -243,6 +247,7 @@ CORE_LIB_INTERFACE_RESOURCE_REGISTRY       :: "resource_registry"
 CORE_LIB_INTERFACE_EVENT_REGISTRY          :: "event_registry"
 CORE_LIB_INTERFACE_PROJECT_SETTINGS        :: "project_settings"
 CORE_LIB_INTERFACE_ENGINE_STATE            :: "engine_state"
+CORE_LIB_INTERFACE_ASSET_DB                :: "asset_db"
 
 COMPONENT_REGISTRATION_API_VERSION :: u32(1)
 COMPONENT_CONTEXT_API_VERSION      :: u32(1)
@@ -250,8 +255,15 @@ MODULE_CONTEXT_API_VERSION         :: u32(1)
 SERVICE_REGISTRY_API_VERSION       :: u32(1)
 RESOURCE_REGISTRY_API_VERSION      :: u32(1)
 EVENT_REGISTRY_API_VERSION         :: u32(1)
-PROJECT_SETTINGS_API_VERSION       :: u32(1)
+// PROJECT_SETTINGS_API_VERSION is the version of the Project_Settings
+// struct exposed to DLLs.
+//
+// Bump it whenever the layout of Project_Settings or Renderer_Settings
+// changes: a DLL built against an older layout would read the wrong
+// offsets and silently consume garbage.
+PROJECT_SETTINGS_API_VERSION       :: u32(4)
 ENGINE_STATE_API_VERSION           :: u32(1)
+ASSET_DB_API_VERSION               :: u32(1)
 
 // Platform_Pump_Proc runs on the engine main thread once per frame,
 // BEFORE the DAG. Modules that own a windowing system (e.g. BF_GPU/SDL)
@@ -314,6 +326,7 @@ Core_Lib_Context :: struct {
 	component_context: ^Component_Context, // unified; populated for every component kind
 	project_settings:  ^Project_Settings,
 	engine_state:      ^Engine_State, // shared engine state (quit_requested, pumps)
+	asset_db:          ^Asset_DB,     // engine-owned asset identity database
 }
 
 @(private)
@@ -372,6 +385,13 @@ core_lib_query_interface :: proc(
 		core_ctx := cast(^Core_Lib_Context)user_data
 		if core_ctx.engine_state == nil do return nil
 		return cast(rawptr)core_ctx.engine_state
+
+	case CORE_LIB_INTERFACE_ASSET_DB:
+		if version != ASSET_DB_API_VERSION do return nil
+		if user_data == nil do return nil
+		core_ctx := cast(^Core_Lib_Context)user_data
+		if core_ctx.asset_db == nil do return nil
+		return cast(rawptr)core_ctx.asset_db
 	}
 	return nil
 }
@@ -445,7 +465,7 @@ lib_loader_load :: proc(loader: ^Lib_Loader, path: string) -> bool {
 	// Open the dynamic library.
 	library, ok := dynamic_library_open(path)
 	if !ok {
-		log.error("Bifrost LIB: failed to load:", path)
+		log.errorf("Bifrost LIB: failed to load: %s", path)
 		return false
 	}
 	loader.library = library
@@ -453,7 +473,7 @@ lib_loader_load :: proc(loader: ^Lib_Loader, path: string) -> bool {
 	// Locate the common Bifrost entry point.
 	symbol := dynamic_library_symbol(&loader.library, LIB_ENTRY_POINT_NAME)
 	if symbol == nil {
-		log.error("Bifrost LIB: failed to locate entry point:", LIB_ENTRY_POINT_NAME)
+		log.errorf("Bifrost LIB: failed to locate entry point: %s", LIB_ENTRY_POINT_NAME)
 		dynamic_library_close(&loader.library)
 		return false
 	}
@@ -462,7 +482,7 @@ lib_loader_load :: proc(loader: ^Lib_Loader, path: string) -> bool {
 	get_api := cast(Lib_Get_API_Proc)symbol
 	api := get_api()
 	if api == nil {
-		log.error("Bifrost LIB: entry point returned nil API:", path)
+		log.errorf("Bifrost LIB: entry point returned nil API: %s", path)
 		dynamic_library_close(&loader.library)
 		return false
 	}
@@ -485,7 +505,7 @@ lib_loader_load :: proc(loader: ^Lib_Loader, path: string) -> bool {
 	   api.activate == nil ||
 	   api.deactivate == nil ||
 	   api.unload == nil {
-		log.error("Bifrost LIB: Missing required proc pointer, check the LIB API.")
+		log.errorf("Bifrost LIB: Missing required proc pointer, check the LIB API.")
 		dynamic_library_close(&loader.library)
 		return false
 	}
@@ -533,7 +553,7 @@ loaded_lib_load :: proc(lib: ^Loaded_Lib, ctx: ^Lib_Context, path: string) -> bo
 	if lib.state != .Unloaded do return false
 
 	if !lib_context_is_valid(ctx) {
-		log.error("Bifrost LIB: '%s' invalid context.", path)
+		log.errorf("Bifrost LIB: '%s' invalid context.", path)
 		return false
 	}
 	if !lib_loader_load(&lib.loader, path) do return false

@@ -16,7 +16,7 @@
 //   author      = "..."           # optional
 //   description = "..."           # optional
 //
-//   flags        = ["Runtime", "Editor_Only"]
+//   flags        = ["Runtime", "Editor_Only", "Game_Only"]
 //   capabilities = ["Renderer", "GPU", ...]
 //
 //   [[dependencies]]

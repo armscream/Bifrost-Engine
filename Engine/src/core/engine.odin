@@ -121,6 +121,13 @@ init :: proc(app: ^Engine_App_Interface, run_editor: bool) -> bool {
 	// engine_state_get().
 	engine_state_init(context.allocator)
 
+	// Asset identity database. Lives in engine memory; components resolve
+	// it through lib_context_query(CORE_LIB_INTERFACE_ASSET_DB).
+	if !asset_db_init(&GLOBAL_ASSET_DB, context.allocator) {
+		log.error("[Engine] asset database init failed")
+		return false
+	}
+
 	RUN_EDITOR = run_editor
 	GLOBAL_APP_INTERFACE = app
 
@@ -149,7 +156,8 @@ init :: proc(app: ^Engine_App_Interface, run_editor: bool) -> bool {
 				case .RK_Event:
 					event_registry_destroy(cast(^Event_Registry)op.target)
 				case .RK_EngineState:
-					engine_state_destroy()
+	engine_state_destroy()
+	asset_db_destroy(&GLOBAL_ASSET_DB)
 				}
 			}
 		}
@@ -346,6 +354,21 @@ engine_run_platform_pumps :: proc() {
 	}
 }
 
+// engine_target_frame_ms derives the scheduler's frame budget from the
+// project's presentation preference. The explicit frame-rate cap wins; an
+// uncapped / vsync-on project falls back to a 60 Hz reference so the
+// over-budget warning still has a meaningful target for genuine stalls.
+@(private)
+engine_target_frame_ms :: proc() -> f32 {
+	rs := &GLOBAL_PROJECT_SETTINGS.renderer_settings
+	if rs.frame_rate_limit > 0 {
+		return 1000.0 / f32(rs.frame_rate_limit)
+	}
+	// 60 Hz reference. The true refresh rate lives in the window/display
+	// layer, which Core does not own; a cap is the only exact signal here.
+	return 1000.0 / 60.0
+}
+
 //* ENGINE RUN — frame loop driver
 run :: proc() {
 	fmt.println("")
@@ -407,6 +430,7 @@ run :: proc() {
 			engine      = engine_self_handle,
 			dt          = dt,
 			frame_index = frame_index,
+			target_frame_ms = engine_target_frame_ms(),
 		}
 
 		// 1. Begin frame — resets per-frame scheduler state, enqueues
@@ -502,6 +526,118 @@ engine_world_handle: World_Handle
 @(private)
 engine_self_handle: Engine_Handle
 
+// system_runs_in_build keeps only the systems this executable runs: editor
+// builds take .Editor + .Any, game builds take .Game + .Any. RUN_EDITOR is
+// the executable's build profile, not a per-frame flag.
+@(private)
+system_runs_in_build :: proc(domain: System_Domain) -> bool {
+	switch domain {
+	case .Any:
+		return true
+	case .Editor:
+		return RUN_EDITOR
+	case .Game:
+		return !RUN_EDITOR
+	}
+	return false
+}
+
+// build_domain_label names the executable build for scheduler diagnostics.
+// RUN_EDITOR is set by Core.init from the host's compile-time profile.
+@(private)
+build_domain_label :: proc() -> string {
+	return RUN_EDITOR ? "editor" : "game"
+}
+
+// system_domain_name is the log spelling of a domain.
+@(private)
+system_domain_name :: proc(domain: System_Domain) -> string {
+	switch domain {
+	case .Any:
+		return "any"
+	case .Editor:
+		return "editor"
+	case .Game:
+		return "game"
+	}
+	return "unknown"
+}
+
+// scheduler_tally_manager counts the systems one component manager contributes
+// to the current build and logs the per-component verdict. Modules, extensions
+// and plugins all register through the same Component_Registration_API, so the
+// scheduler reads every manager with one pass.
+@(private)
+scheduler_tally_manager :: proc(
+	manager: ^Component_Manager,
+	build: string,
+	compiled: ^[3]int,
+	skipped: ^int,
+) -> int {
+	registry := &manager.registry
+	kind := component_kind_name(registry.kind)
+	total := 0
+
+	it := hm.dynamic_iterator_make(&registry.slots)
+	for component, _ in hm.iterate(&it) {
+		included := 0
+		for reg_sys in component.registration.systems {
+			if !system_runs_in_build(reg_sys.info.domain) {
+				skipped^ += 1
+				log.infof(
+					"[Scheduler] %s build skips '%s' from '%s' (domain=%s)",
+					build, reg_sys.name, component.id_name,
+					system_domain_name(reg_sys.info.domain),
+				)
+				continue
+			}
+			included += 1
+			compiled[int(reg_sys.info.domain)] += 1
+			log.debugf(
+				"[Scheduler] %s build runs '%s' from '%s' (domain=%s)",
+				build, reg_sys.name, component.id_name,
+				system_domain_name(reg_sys.info.domain),
+			)
+		}
+		if len(component.registration.systems) > 0 {
+			log.infof(
+				"[Scheduler] %s %s contributes %d/%d systems",
+				kind, component.id_name, included, len(component.registration.systems),
+			)
+		}
+		total += included
+	}
+	return total
+}
+
+// scheduler_collect_manager appends one manager's in-build systems to the
+// combined list the DAG is built from. `combined` and `name_index` are
+// reference types, so the caller sees the writes.
+@(private)
+scheduler_collect_manager :: proc(
+	manager: ^Component_Manager,
+	combined: [dynamic]System_Entry,
+	name_index: ^map[string]int,
+	next_id: ^u32,
+) {
+	registry := &manager.registry
+	it := hm.dynamic_iterator_make(&registry.slots)
+	for component, _ in hm.iterate(&it) {
+		for reg_sys in component.registration.systems {
+			if !system_runs_in_build(reg_sys.info.domain) do continue
+			slot := next_id^ - 1
+			combined[slot] = System_Entry {
+				name     = reg_sys.name,
+				callback = reg_sys.execute,
+				info     = reg_sys.info,
+				id       = System_ID(next_id^),
+			}
+			name_index^[reg_sys.name] = int(slot)
+			next_id^ += 1
+		}
+	}
+}
+
 scheduler_build :: proc() -> bool {
 	handle, ok := service_find(&GLOBAL_SERVICE_REGISTRY, BF_DAG_SCHEDULER_SERVICE_NAME)
 	if !ok {
@@ -520,25 +656,47 @@ scheduler_build :: proc() -> bool {
 
 	game_registry_init_if_needed()
 	game_systems := GLOBAL_GAME_SYSTEMS[:]
-	game_total := len(game_systems)
 
-	module_total := 0
-	registry := &GLOBAL_MODULE_MANAGER.registry
-	it_count := hm.dynamic_iterator_make(&registry.slots)
-	for module, _ in hm.iterate(&it_count) {
-		module_total += len(module.registration.systems)
+	// Count only the systems this build runs. Domain filtering happens here,
+	// once, so the DAG never contains a system from the other build. Every
+	// skipped system is named at the default log level: a missing tag leaves a
+	// gameplay system in .Any and it runs in the editor build, so the only
+	// signal that the tags are right is the set the filter removed.
+	build := build_domain_label()
+	compiled := [3]int{}
+	skipped := 0
+
+	game_total := 0
+	for sys in game_systems {
+		if !system_runs_in_build(sys.info.domain) {
+			skipped += 1
+			log.infof(
+				"[Scheduler] %s build skips '%s' (domain=%s)",
+				build, sys.name, system_domain_name(sys.info.domain),
+			)
+			continue
+		}
+		game_total += 1
+		compiled[int(sys.info.domain)] += 1
+		log.debugf(
+			"[Scheduler] %s build runs '%s' (domain=%s)",
+			build, sys.name, system_domain_name(sys.info.domain),
+		)
 	}
 
-	total := game_total + module_total
+	module_total := scheduler_tally_manager(&GLOBAL_MODULE_MANAGER, build, &compiled, &skipped)
+	extension_total := scheduler_tally_manager(&GLOBAL_EXTENSION_MANAGER, build, &compiled, &skipped)
+
+	total := game_total + module_total + extension_total
 	if total == 0 {
-		log.info("[Scheduler] No systems registered.")
+		log.infof("[Scheduler] %s build: no systems registered.", build)
 		return true
 	}
 
 	next_id: u32 = 1
 
-	// Combined view of every system (game + module). Both contribute
-	// to the same DAG so cross-source deps resolve by name.
+	// Combined view of the systems that run in this build. Both sources
+	// contribute to the same DAG so cross-source deps resolve by name.
 	combined := make([dynamic]System_Entry, total, context.allocator)
 	defer delete(combined)
 
@@ -548,40 +706,30 @@ scheduler_build :: proc() -> bool {
 
 	// Game systems first.
 	for &sys, _ in game_systems {
+		if !system_runs_in_build(sys.info.domain) do continue
 		sys.id = System_ID(next_id)
 		combined[next_id - 1] = sys
 		name_index[sys.name] = int(next_id - 1)
 		next_id += 1
 	}
 
-	// Module systems. Thread the module-supplied System_Info through;
-	// default the stage to .Update if the module didn't specify one.
-	it_collect := hm.dynamic_iterator_make(&registry.slots)
-	for module, _ in hm.iterate(&it_collect) {
-		for reg_sys in module.registration.systems {
-			id := System_ID(next_id)
-			info := reg_sys.info
-			entry := System_Entry {
-				name     = reg_sys.name,
-				callback = reg_sys.execute,
-				info     = info,
-				id       = id,
-			}
-			combined[next_id - 1] = entry
-			name_index[reg_sys.name] = int(next_id - 1)
-			next_id += 1
-		}
-	}
+	// Component systems. Thread the module-supplied System_Info through;
+	// default the stage to .Update if the component didn't specify one. Modules
+	// first so their names win the dep-resolution map on a collision.
+	scheduler_collect_manager(&GLOBAL_MODULE_MANAGER, combined, &name_index, &next_id)
+	scheduler_collect_manager(&GLOBAL_EXTENSION_MANAGER, combined, &name_index, &next_id)
 
 	// Game-side deps + any module-side deps registered through
 	// module dependencies array (extensions of System_Info to come).
 	deps := make([dynamic]System_Dependency, len(GLOBAL_GAME_DEPENDENCIES), context.allocator)
 	defer delete(deps)
+	dropped_deps := 0
 
 	for dep in GLOBAL_GAME_DEPENDENCIES {
 		before_idx, ok1 := name_index[dep.before_name]
 		after_idx,  ok2 := name_index[dep.after_name]
 		if !ok1 || !ok2 {
+			dropped_deps += 1
 			log.warnf(
 				"[Scheduler] dropping unresolved dependency '%s' -> '%s'",
 				dep.before_name,
@@ -613,8 +761,12 @@ scheduler_build :: proc() -> bool {
 	}
 
 	log.infof(
-		"[Scheduler] BF_DAG compiled %d systems (%d game + %d module).",
-		total, game_total, module_total,
+		"[Scheduler] %s build: compiled %d system(s) (any=%d editor=%d game=%d; registry=%d, modules=%d, extensions=%d), skipped=%d, dropped_deps=%d",
+		build, total,
+		compiled[int(System_Domain.Any)],
+		compiled[int(System_Domain.Editor)],
+		compiled[int(System_Domain.Game)],
+		game_total, module_total, extension_total, skipped, dropped_deps,
 	)
 	return true
 }

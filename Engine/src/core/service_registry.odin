@@ -112,11 +112,11 @@ service_register :: proc(
 ) {
 	if registry == nil || !registry.initialized do return INVALID_SERVICE_HANDLE, false
 	if len(registration.name) == 0 {
-		log.error("Cannot register service: service has no name.")
+		log.errorf("Cannot register service: service has no name.")
 		return INVALID_SERVICE_HANDLE, false
 	}
 	if registration.instance == nil {
-		log.error("Cannot register service '%s': instance is nil.", registration.name)
+		log.errorf("Cannot register service '%s': instance is nil.", registration.name)
 		return INVALID_SERVICE_HANDLE, false
 	}
 
@@ -146,12 +146,12 @@ service_register :: proc(
 		},
 	)
 	if alloc_err != nil {
-		log.error("Cannot register service '%s': allocator failure (%v).", registration.name, alloc_err)
+		log.errorf("Cannot register service '%s': allocator failure (%v).", registration.name, alloc_err)
 		return INVALID_SERVICE_HANDLE, false
 	}
 
 	registry.by_name[registration.name] = handle
-	log.info("Service registered: %s [%d:%d]", registration.name, handle.idx, handle.gen)
+	log.infof("Service registered: %s [%d:%d]", registration.name, handle.idx, handle.gen)
 
 	return handle, true
 }

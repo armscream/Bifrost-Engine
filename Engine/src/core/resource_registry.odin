@@ -95,11 +95,11 @@ resource_register :: proc(
 ) {
 	if registry == nil || !registry.initialized do return INVALID_RESOURCE_HANDLE, false
 	if len(registration.name) == 0 {
-		log.error("Cannot register resource: resource has no name.")
+		log.errorf("Cannot register resource: resource has no name.")
 		return INVALID_RESOURCE_HANDLE, false
 	}
 	if registration.instance == nil {
-		log.error("Cannot register resource '%s': instance is nil.", registration.name)
+		log.errorf("Cannot register resource '%s': instance is nil.", registration.name)
 		return INVALID_RESOURCE_HANDLE, false
 	}
 
@@ -126,12 +126,12 @@ resource_register :: proc(
 		},
 	)
 	if alloc_err != nil {
-		log.error("Cannot register resource '%s': allocator failure (%v).", registration.name, alloc_err)
+		log.errorf("Cannot register resource '%s': allocator failure (%v).", registration.name, alloc_err)
 		return INVALID_RESOURCE_HANDLE, false
 	}
 
 	registry.by_name[registration.name] = handle
-	log.info("Resource registered: %s [%d:%d]", registration.name, handle.idx, handle.gen)
+	log.infof("Resource registered: %s [%d:%d]", registration.name, handle.idx, handle.gen)
 
 	return handle, true
 }
