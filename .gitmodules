@@ -1,7 +1,7 @@
 [submodule "Engine/src/dependencies/meshoptimizer"]
 	path = Engine/src/dependencies/meshoptimizer
-	url = https://github.com/zeux/meshoptimizer.git
-	branch = master
+	url = https://github.com/armscream/BF_Meshopt.git
+	branch = main
 [submodule "Engine/src/dependencies/odin-vma"]
 	path = Engine/src/dependencies/odin-vma
 	url = https://github.com/Capati/odin-vma.git
