@@ -12,7 +12,7 @@ version = { major = 0, minor = 0, patch = 1 }
 name = "BF_DAG"
 enabled = true
 required = true
-version = { major = 0, minor = 0, patch = 1 }
+version = { major = 0, minor = 0, patch = 2 }
 [[modules]]
 name = "BF_ECS"
 enabled = true

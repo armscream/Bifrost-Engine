@@ -49,11 +49,21 @@ System_Domain :: enum u8 {
 	Game   = 2,
 }
 
+// System_Flag marks a system's hardware/runtime requirements. A headless build
+// (rbs profile HEADLESS / -define:BF_HEADLESS=true) drops systems carrying .GPU
+// from the DAG before it is compiled, so resource and GPU upload/present
+// systems never run on the server. See system_runs_in_build in engine.odin.
+System_Flag :: enum u8 {
+	GPU,
+}
+System_Flags :: bit_set[System_Flag; u8]
+
 System_Info :: struct {
 	read_mask:  Access_Mask,
 	write_mask: Access_Mask,
 	stage:      System_Stage,
 	domain:     System_Domain,
+	flags:      System_Flags,
 }
 
 //* SYSTEM ENTRY
@@ -149,6 +159,14 @@ Scheduler_System_Context :: struct {
 	worker_id: int,
 }
 
+//* PARALLEL FOR
+//
+// Scheduler_Parallel_For_Proc is invoked for a contiguous sub-range
+// [begin, end) of a parallel-for split. It may run concurrently on several
+// worker threads, so `user` must point at state the callback can partition
+// safely. `worker_id` identifies the worker that actually ran the chunk.
+Scheduler_Parallel_For_Proc :: proc(user: rawptr, begin, end: int, worker_id: int)
+
 //* SCHEDULER SERVICE VTABLE
 //
 // Scheduler_Service is the vtable the engine calls into once all modules
@@ -241,12 +259,44 @@ Scheduler_Service :: struct {
 		hook: Scheduler_Pre_Frame_Hook,
 		user_data: rawptr,
 	) -> bool,
+
+	// parallel_for splits [begin, end) into chunks of at least `grain`
+	// elements and runs them on the worker pool. The calling worker runs
+	// chunks too and returns only once every chunk has completed. `worker_id`
+	// is the id of the calling worker (from Scheduler_System_Context).
+	//
+	// The callback is data-parallel: it may be entered concurrently from
+	// multiple workers, and the caller must not rely on chunk order.
+	parallel_for: proc(
+		service: ^Scheduler_Service,
+		begin: int,
+		end: int,
+		grain: int,
+		fn: Scheduler_Parallel_For_Proc,
+		user: rawptr,
+		worker_id: int,
+	),
 }
 
 //* HELPERS
 scheduler_service_worker_count :: proc(service: ^Scheduler_Service) -> int {
 	if service == nil || service.worker_count == nil do return 0
 	return service.worker_count(service)
+}
+
+// scheduler_service_parallel_for is the nil-safe entry point for modules that
+// only hold a service pointer. It forwards to the vtable's parallel_for.
+scheduler_service_parallel_for :: proc(
+	service: ^Scheduler_Service,
+	begin: int,
+	end: int,
+	grain: int,
+	fn: Scheduler_Parallel_For_Proc,
+	user: rawptr,
+	worker_id: int,
+) {
+	if service == nil || service.parallel_for == nil do return
+	service.parallel_for(service, begin, end, grain, fn, user, worker_id)
 }
 
 //* ACCESS MASKS

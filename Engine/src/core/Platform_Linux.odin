@@ -2,45 +2,38 @@
 #+build linux
 package Core
 
-// TODO: Make this work in a similar way to platform_windows.odin
-// ==========================================
-// LINUX
-when ODIN_OS == .Linux {
-	foreign import libc "system:libdl.so"
-	foreign libc {
-		dlopen :: proc(filename: cstring, flag: int) -> rawptr ---
-		dlclose :: proc(handle: rawptr) -> int ---
-		dlsym :: proc(handle: rawptr, symbol: cstring) -> rawptr ---
-	}
+import "core:strings"
+import "core:sys/posix"
 
-	DL_LAZY :: 0x00001
+// dlopen/dlsym/dlerror come from core:sys/posix, which links the correct
+// system libraries per Unix. Declaring them locally collides with that
+// package's foreign block.
 
-	dynamic_library_open :: proc(path: string) -> (Dynamic_Library, bool) {
-		c_path := strings.clone_to_cstring(path)
-		handle := dlopen(c_path, DL_LAZY)
-		delete(c_path)
-		if handle == nil do return Dynamic_Library{}, false
+dynamic_library_open :: proc(path: string) -> (Dynamic_Library, bool) {
+	c_path := strings.clone_to_cstring(path)
+	defer delete(c_path)
 
-		return Dynamic_Library{handle = handle, path = path, loaded = true}, true
-	}
+	handle := posix.dlopen(c_path, posix.RTLD_Flags{.LAZY})
+	if handle == nil do return Dynamic_Library{}, false
 
-	dynamic_library_close :: proc(library: ^Dynamic_Library) {
-		if library == nil do return
-		if !library.loaded do return
-		if library.handle != nil do dlclose(library.handle)
-		library.handle = nil
-		library.path = ""
-		library.loaded = false
-	}
+	return Dynamic_Library{handle = rawptr(handle), path = path, loaded = true}, true
+}
 
-	dynamic_library_symbol :: proc(library: ^Dynamic_Library, name: string) -> rawptr {
-		if library == nil || !library.loaded do return nil
-		if library.handle == nil do return nil
-		c_name := strings.clone_to_cstring(name)
+dynamic_library_close :: proc(library: ^Dynamic_Library) {
+	if library == nil do return
+	if !library.loaded do return
+	if library.handle != nil do posix.dlclose(posix.Symbol_Table(library.handle))
+	library.handle = nil
+	library.path = ""
+	library.loaded = false
+}
 
-		symbol := dlsym(library.handle, c_name)
-		delete(c_name)
+dynamic_library_symbol :: proc(library: ^Dynamic_Library, name: string) -> rawptr {
+	if library == nil || !library.loaded do return nil
+	if library.handle == nil do return nil
 
-		return symbol
-	}
+	c_name := strings.clone_to_cstring(name)
+	defer delete(c_name)
+
+	return posix.dlsym(posix.Symbol_Table(library.handle), c_name)
 }

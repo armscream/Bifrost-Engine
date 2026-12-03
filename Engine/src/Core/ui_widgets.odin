@@ -11,7 +11,7 @@
 package Core
 
 UI_WIDGET_SERVICE_NAME    :: "BF_UI.Widgets"
-UI_WIDGET_SERVICE_VERSION :: u32(16)
+UI_WIDGET_SERVICE_VERSION :: u32(17)
 
 // UI_Asset_Kind selects the icon an asset-grid tile draws. It mirrors
 // CalcUI's Asset_Kind; the editor maps its browser kinds onto it.
@@ -562,4 +562,8 @@ UI_Widget_Service :: struct {
 	// itself.
 	set_tab_closable: proc(instance: rawptr, ctx_raw: rawptr, widget: u64, closable: bool),
 	tab_take_close: proc(instance: rawptr, ctx_raw: rawptr, container: u64) -> i32,
+
+	// rect_contains hit-tests a logical-space (x, y, w, h) rect, half-open on the
+	// right and bottom edges.
+	rect_contains: proc(instance: rawptr, rect: [^]f32, x, y: f32) -> bool,
 }

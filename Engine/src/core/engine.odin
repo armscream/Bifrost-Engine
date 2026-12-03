@@ -111,6 +111,11 @@ GLOBAL_APP_INTERFACE: ^Engine_App_Interface
 RUN_EDITOR: bool = false
 ENGINE_RUNNING: bool = false
 
+// RUN_HEADLESS is a compile-time property of the executable, set by the rbs
+// HEADLESS profile (-define:BF_HEADLESS=true). Headless builds omit .GPU
+// systems from the DAG entirely; they are never enqueued or executed.
+RUN_HEADLESS :: #config(BF_HEADLESS, false)
+
 //* LIFECYCLE INIT (defer-based rollback on partial failure)
 init :: proc(app: ^Engine_App_Interface, run_editor: bool) -> bool {
 	context.logger = log.create_console_logger()
@@ -527,26 +532,41 @@ engine_world_handle: World_Handle
 engine_self_handle: Engine_Handle
 
 // system_runs_in_build keeps only the systems this executable runs: editor
-// builds take .Editor + .Any, game builds take .Game + .Any. RUN_EDITOR is
-// the executable's build profile, not a per-frame flag.
+// builds take .Editor + .Any, game builds take .Game + .Any, and headless
+// builds additionally drop every .GPU system. RUN_EDITOR is the executable's
+// build profile, not a per-frame flag.
 @(private)
-system_runs_in_build :: proc(domain: System_Domain) -> bool {
-	switch domain {
+system_runs_in_build :: proc(info: System_Info) -> bool {
+	return system_runs_in_build_ex(info, RUN_EDITOR, RUN_HEADLESS)
+}
+
+// system_runs_in_build_ex is the pure predicate behind system_runs_in_build.
+// Splitting it out lets tests exercise the headless/editor combinations
+// without building a headless executable.
+@(private)
+system_runs_in_build_ex :: proc(info: System_Info, editor, headless: bool) -> bool {
+	if headless && .GPU in info.flags do return false
+	switch info.domain {
 	case .Any:
 		return true
 	case .Editor:
-		return RUN_EDITOR
+		return editor
 	case .Game:
-		return !RUN_EDITOR
+		return !editor
 	}
 	return false
 }
 
 // build_domain_label names the executable build for scheduler diagnostics.
-// RUN_EDITOR is set by Core.init from the host's compile-time profile.
+// RUN_EDITOR is set by Core.init from the host's compile-time profile and
+// RUN_HEADLESS comes from the compile-time define.
 @(private)
 build_domain_label :: proc() -> string {
-	return RUN_EDITOR ? "editor" : "game"
+	when RUN_HEADLESS {
+		return "headless"
+	} else {
+		return RUN_EDITOR ? "editor" : "game"
+	}
 }
 
 // system_domain_name is the log spelling of a domain.
@@ -561,6 +581,15 @@ system_domain_name :: proc(domain: System_Domain) -> string {
 		return "game"
 	}
 	return "unknown"
+}
+
+// system_skip_reason explains why scheduler_build dropped a system.
+@(private)
+system_skip_reason :: proc(info: System_Info) -> string {
+	when RUN_HEADLESS {
+		if .GPU in info.flags do return "gpu (headless)"
+	}
+	return system_domain_name(info.domain)
 }
 
 // scheduler_tally_manager counts the systems one component manager contributes
@@ -582,12 +611,12 @@ scheduler_tally_manager :: proc(
 	for component, _ in hm.iterate(&it) {
 		included := 0
 		for reg_sys in component.registration.systems {
-			if !system_runs_in_build(reg_sys.info.domain) {
+			if !system_runs_in_build(reg_sys.info) {
 				skipped^ += 1
 				log.infof(
-					"[Scheduler] %s build skips '%s' from '%s' (domain=%s)",
+					"[Scheduler] %s build skips '%s' from '%s' (reason=%s)",
 					build, reg_sys.name, component.id_name,
-					system_domain_name(reg_sys.info.domain),
+					system_skip_reason(reg_sys.info),
 				)
 				continue
 			}
@@ -624,7 +653,7 @@ scheduler_collect_manager :: proc(
 	it := hm.dynamic_iterator_make(&registry.slots)
 	for component, _ in hm.iterate(&it) {
 		for reg_sys in component.registration.systems {
-			if !system_runs_in_build(reg_sys.info.domain) do continue
+			if !system_runs_in_build(reg_sys.info) do continue
 			slot := next_id^ - 1
 			combined[slot] = System_Entry {
 				name     = reg_sys.name,
@@ -668,11 +697,11 @@ scheduler_build :: proc() -> bool {
 
 	game_total := 0
 	for sys in game_systems {
-		if !system_runs_in_build(sys.info.domain) {
+		if !system_runs_in_build(sys.info) {
 			skipped += 1
 			log.infof(
-				"[Scheduler] %s build skips '%s' (domain=%s)",
-				build, sys.name, system_domain_name(sys.info.domain),
+				"[Scheduler] %s build skips '%s' (reason=%s)",
+				build, sys.name, system_skip_reason(sys.info),
 			)
 			continue
 		}
@@ -706,7 +735,7 @@ scheduler_build :: proc() -> bool {
 
 	// Game systems first.
 	for &sys, _ in game_systems {
-		if !system_runs_in_build(sys.info.domain) do continue
+		if !system_runs_in_build(sys.info) do continue
 		sys.id = System_ID(next_id)
 		combined[next_id - 1] = sys
 		name_index[sys.name] = int(next_id - 1)

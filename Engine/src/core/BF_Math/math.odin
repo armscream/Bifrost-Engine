@@ -1,6 +1,7 @@
 package BF_Math
 
 import "core:math"
+import "core:simd"
 
 Vec2 :: [2]f32
 Vec3 :: [3]f32
@@ -8,6 +9,20 @@ Vec4 :: [4]f32
 Mat4 :: [16]f32
 
 MAT4_IDENTITY :: Mat4{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}
+
+vec2_len :: proc(v: Vec2) -> f32 {
+	return math.sqrt(v[0] * v[0] + v[1] * v[1])
+}
+
+lerp :: proc(a, b, t: f32) -> f32 {
+	return a + (b - a) * t
+}
+
+// bilinear interpolates the (a, b) top row and (c, d) bottom row along x by
+// `tx`, then between rows by `ty`.
+bilinear :: proc(a, b, c, d, tx, ty: f32) -> f32 {
+	return lerp(lerp(a, b, tx), lerp(c, d, tx), ty)
+}
 
 vec3_sub :: proc(a, b: Vec3) -> Vec3 {
 	return {a[0] - b[0], a[1] - b[1], a[2] - b[2]}
@@ -58,16 +73,123 @@ mat4_transform_point :: proc(m: Mat4, p: Vec3) -> Vec3 {
 	}
 }
 
+// mat4_compose_chain multiplies a root-to-leaf list of local matrices into a
+// world matrix.
+mat4_compose_chain :: proc(chain: []Mat4) -> Mat4 {
+	out := MAT4_IDENTITY
+	for i := len(chain) - 1; i >= 0; i -= 1 {
+		out = mat4_mul(out, chain[i])
+	}
+	return out
+}
+
+// mat4_column_scale returns the length of each basis column.
+mat4_column_scale :: proc(m: Mat4) -> Vec3 {
+	return {
+		math.sqrt(m[0] * m[0] + m[1] * m[1] + m[2] * m[2]),
+		math.sqrt(m[4] * m[4] + m[5] * m[5] + m[6] * m[6]),
+		math.sqrt(m[8] * m[8] + m[9] * m[9] + m[10] * m[10]),
+	}
+}
+
+// quat_from_basis extracts a rotation from an orthonormal 3x3 basis given in
+// row-major order (r00 r01 r02 / r10 r11 r12 / r20 r21 r22).
+quat_from_basis :: proc(
+	r00, r01, r02, r10, r11, r12, r20, r21, r22: f32,
+) -> quaternion128 {
+	trace := r00 + r11 + r22
+	if trace > 0 {
+		s := math.sqrt(trace + 1.0) * 2
+		return quaternion(
+			w = 0.25 * s,
+			x = (r21 - r12) / s,
+			y = (r02 - r20) / s,
+			z = (r10 - r01) / s,
+		)
+	}
+	if r00 > r11 && r00 > r22 {
+		s := math.sqrt(1.0 + r00 - r11 - r22) * 2
+		return quaternion(
+			w = (r21 - r12) / s,
+			x = 0.25 * s,
+			y = (r01 + r10) / s,
+			z = (r02 + r20) / s,
+		)
+	}
+	if r11 > r22 {
+		s := math.sqrt(1.0 + r11 - r00 - r22) * 2
+		return quaternion(
+			w = (r02 - r20) / s,
+			x = (r01 + r10) / s,
+			y = 0.25 * s,
+			z = (r12 + r21) / s,
+		)
+	}
+	s := math.sqrt(1.0 + r22 - r00 - r11) * 2
+	return quaternion(
+		w = (r10 - r01) / s,
+		x = (r02 + r20) / s,
+		y = (r12 + r21) / s,
+		z = 0.25 * s,
+	)
+}
+
+// mat4_decompose_trs splits an affine matrix into position, rotation and
+// column scale. Collapsed columns yield scale 1 and identity rotation.
+mat4_decompose_trs :: proc(m: Mat4) -> (position: Vec3, rotation: quaternion128, scale: Vec3) {
+	position = {m[12], m[13], m[14]}
+	rotation = quaternion(w = 1, x = 0, y = 0, z = 0)
+	scale = mat4_column_scale(m)
+	if scale.x <= 0 || scale.y <= 0 || scale.z <= 0 {
+		scale = {1, 1, 1}
+		return
+	}
+	sx, sy, sz := 1 / scale.x, 1 / scale.y, 1 / scale.z
+	rotation = quat_from_basis(
+		m[0] * sx, m[4] * sy, m[8] * sz,
+		m[1] * sx, m[5] * sy, m[9] * sz,
+		m[2] * sx, m[6] * sy, m[10] * sz,
+	)
+	return
+}
+
+// mat4_unproject_point applies `inv` to a homogeneous point and divides by w.
+// Returns zero when w is ~0 (point at infinity).
+mat4_unproject_point :: proc(inv: Mat4, v: Vec4) -> Vec3 {
+	x := inv[0] * v[0] + inv[4] * v[1] + inv[8] * v[2] + inv[12] * v[3]
+	y := inv[1] * v[0] + inv[5] * v[1] + inv[9] * v[2] + inv[13] * v[3]
+	z := inv[2] * v[0] + inv[6] * v[1] + inv[10] * v[2] + inv[14] * v[3]
+	w := inv[3] * v[0] + inv[7] * v[1] + inv[11] * v[2] + inv[15] * v[3]
+	if abs(w) <= 1e-8 do return {}
+	return {x / w, y / w, z / w}
+}
+
+@(private = "file")
+splat4 :: #force_inline proc(v: f32) -> #simd[4]f32 {
+	return simd.from_array([4]f32{v, v, v, v})
+}
+
+// mat4_mul is column-major: out column c = a * b column c, i.e.
+//   out[4c..4c+4] = sum_k a_column(k) * b[4c + k]
+// Vectorised over the four rows of a column with SIMD; core:simd lowers to
+// scalar arithmetic on targets without vector support.
 mat4_mul :: proc(a, b: Mat4) -> Mat4 {
+	a0 := simd.from_array([4]f32{a[0], a[1], a[2], a[3]})
+	a1 := simd.from_array([4]f32{a[4], a[5], a[6], a[7]})
+	a2 := simd.from_array([4]f32{a[8], a[9], a[10], a[11]})
+	a3 := simd.from_array([4]f32{a[12], a[13], a[14], a[15]})
+
 	out: Mat4
 	for c in 0 ..< 4 {
-		for r in 0 ..< 4 {
-			sum: f32 = 0
-			for k in 0 ..< 4 {
-				sum += a[k * 4 + r] * b[c * 4 + k]
-			}
-			out[c * 4 + r] = sum
-		}
+		col := a0 * splat4(b[c * 4 + 0])
+		col = col + a1 * splat4(b[c * 4 + 1])
+		col = col + a2 * splat4(b[c * 4 + 2])
+		col = col + a3 * splat4(b[c * 4 + 3])
+		values := simd.to_array(col)
+		out[c * 4 + 0] = values[0]
+		out[c * 4 + 1] = values[1]
+		out[c * 4 + 2] = values[2]
+		out[c * 4 + 3] = values[3]
 	}
 	return out
 }
