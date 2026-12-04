@@ -47,7 +47,7 @@ BMAT_MATERIAL_DEFAULT :: BMAT_Material {
 	transparent          = 0,
 	alpha_tested         = 0,
 	async_load           = 0,
-	reserved             = 0,
+	alpha_to_coverage    = 0,
 }
 
 BMAT_Error :: enum {

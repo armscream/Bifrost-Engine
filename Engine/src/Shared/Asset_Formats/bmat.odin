@@ -63,7 +63,9 @@ BMAT_Material :: struct #packed {
 	transparent:         u32,
 	alpha_tested:        u32,
 	async_load:          u32,
-	reserved:            u32,
+	// Was a reserved word; now the per-material alpha-to-coverage opt-in.
+	// Repurposed in place so existing cooked assets (0) stay valid.
+	alpha_to_coverage:   u32,
 }
 
 Bmat_View :: struct {

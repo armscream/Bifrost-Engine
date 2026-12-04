@@ -168,6 +168,7 @@ Material_Group :: struct {
 	occlusion_strength: f32,
 	double_sided:       bool,
 	alpha_mode:         int, // 0 OPAQUE, 1 MASK, 2 BLEND (glTF values)
+	alpha_to_coverage:  bool,
 }
 
 material_group_default :: proc(name: string) -> Material_Group {
@@ -180,6 +181,7 @@ material_group_default :: proc(name: string) -> Material_Group {
 		roughness_factor   = 1,
 		occlusion_strength = 1,
 		alpha_mode         = 0,
+		alpha_to_coverage  = false,
 	}
 }
 
@@ -605,6 +607,7 @@ emit_bmat :: proc(
 		// glTF alphaMode: 1 = MASK, 2 = BLEND.
 		mi.transparent        = g.alpha_mode == 2
 		mi.alpha_tested       = g.alpha_mode == 1
+		mi.alpha_to_coverage  = g.alpha_to_coverage
 		// Async-load hint: baseColor is the always-critical slot;
 		// the rest are queued.
 		async_any_slot := false
@@ -661,6 +664,7 @@ bmat_input_from_record :: proc(view: ^formats.Bmat_View, m: ^formats.BMAT_Materi
 	mi.double_sided       = m.double_sided != 0
 	mi.transparent        = m.transparent != 0
 	mi.alpha_tested       = m.alpha_tested != 0
+	mi.alpha_to_coverage  = m.alpha_to_coverage != 0
 	mi.async_load         = m.async_load != 0
 	return mi
 }

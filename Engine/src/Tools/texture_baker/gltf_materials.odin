@@ -133,6 +133,9 @@ groups_from_gltf :: proc(
 		group.occlusion_strength = 1.0
 		group.double_sided       = mat.double_sided
 		group.alpha_mode         = mat.alpha_mode
+		// Alpha-tested (MASK) materials opt in to per-sample coverage AA; the
+		// stored per-material flag lets a specific material override it.
+		group.alpha_to_coverage  = mat.alpha_mode == 1
 
 		// The glTF block is authoritative for a texture's semantic slot. The
 		// filename-suffix convention cannot express numbered variants

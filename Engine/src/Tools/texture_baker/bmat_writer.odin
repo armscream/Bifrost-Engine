@@ -33,6 +33,7 @@ BMAT_Material_Input :: struct {
 	double_sided:       bool,
 	transparent:        bool,
 	alpha_tested:       bool,
+	alpha_to_coverage:  bool,
 	async_load:         bool,
 }
 
@@ -50,6 +51,7 @@ BMAT_Material_Input_DEFAULT :: BMAT_Material_Input {
 	double_sided       = false,
 	transparent        = false,
 	alpha_tested       = false,
+	alpha_to_coverage  = false,
 	async_load         = false,
 }
 
@@ -204,7 +206,7 @@ bmat_input_to_record :: proc(input: BMAT_Material_Input, name_off: u32, tex_offs
 	rec.transparent        = input.transparent        ? 1 : 0
 	rec.alpha_tested       = input.alpha_tested       ? 1 : 0
 	rec.async_load         = input.async_load         ? 1 : 0
-	rec.reserved           = 0
+	rec.alpha_to_coverage  = input.alpha_to_coverage  ? 1 : 0
 	return rec
 }
 
