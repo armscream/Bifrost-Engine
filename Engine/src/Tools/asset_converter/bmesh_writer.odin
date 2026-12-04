@@ -655,11 +655,23 @@ convert_primitive :: proc(
 	}
 
 	// LOD chain generation. lod_indices[0] = optimized LOD 0 mesh.
+	// The attribute-aware simplifier corrupts the heap on seam-heavy meshes
+	// (reproduced with several Sponza primitives). A reduced vertex stream
+	// repeats positions at attribute seams; fall back to position-only
+	// simplification for those primitives. Positions-only LODs are stable.
+	lod_opts := opt
+	if lod_opts.simplify_attributes {
+		unique_pos := make(map[[3]f32]bool, context.temp_allocator)
+		for r in opt_records do unique_pos[r.position] = true
+		dup_pos := len(opt_records) - len(unique_pos)
+		delete(unique_pos)
+		if dup_pos > 0 do lod_opts.simplify_attributes = false
+	}
 	lod_indices, lod_errors, lod_ok := generate_lod_chain(
 		opt_indices,
 		opt_records,
 		lods,
-		opt,
+		lod_opts,
 	)
 	defer {
 		for li in lod_indices do delete(li)
