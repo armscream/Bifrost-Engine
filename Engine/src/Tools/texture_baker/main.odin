@@ -48,11 +48,14 @@
 
 package main
 
+import "core:c"
 import "core:fmt"
 import "core:log"
+import "core:mem"
 import "core:os"
 import "core:path/filepath"
 import "core:strings"
+import stbi "vendor:stb/image"
 
 import Core       "../../Core"
 import formats    "../../Shared/Asset_Formats"
@@ -212,9 +215,9 @@ group_textures :: proc(dir: string, allocator := context.allocator) -> ([]Materi
 	for e in entries {
 		if e.type != .Regular do continue
 		ext := strings.to_lower(filepath.ext(e.name))
-		if ext != ".png" do continue
+		if ext != ".png" && ext != ".jpg" && ext != ".jpeg" do continue
 
-		stem := strings.trim_suffix(e.name, ".png")
+		stem := e.name[:len(e.name) - len(ext)]
 		full, _ := filepath.join({dir, e.name}, allocator)
 		slot, prefix, matched := match_slot_suffix(stem)
 
@@ -360,18 +363,46 @@ flip_normal_green :: proc(rgba: []u8) {
 	}
 }
 
-// bake_png_to_btex reads `png_path`, decodes to RGBA8, clamps to
+// bake_png_to_btex reads `image_path`, decodes to RGBA8, clamps to
 // max_texture_size, generates the mip chain, and writes
 // `<out_dir>/textures/<name>.btex`. `slot` selects the intended
 // encoding (BC5 for normals, BC7 for everything else); the runtime
 // format is derived from the file header.
+//
+// PNG uses the in-tree decoder; JPEG goes through stb_image so a glTF
+// scene that ships JPEG textures cooks without an external conversion.
+decode_image_rgba8 :: proc(
+	image_path: string,
+	allocator := context.allocator,
+) -> (pixels: [dynamic]u8, width, height: u32, result: PNG_Result) {
+	ext := strings.to_lower(filepath.ext(image_path))
+	if ext == ".jpg" || ext == ".jpeg" {
+		cpath := strings.clone_to_cstring(image_path, context.temp_allocator)
+		w, h, channels: c.int
+		data := stbi.load(cpath, &w, &h, &channels, 4)
+		if data == nil || w <= 0 || h <= 0 {
+			result.error = .IO_Error
+			result.message = fmt.tprintf("stbi load %q failed", image_path)
+			return
+		}
+		defer stbi.image_free(data)
+		width = u32(w)
+		height = u32(h)
+		count := int(width) * int(height) * 4
+		pixels = make([dynamic]u8, count, count, allocator)
+		mem.copy(raw_data(pixels), data, count)
+		return
+	}
+	return png_decode_rgba8(image_path, allocator)
+}
+
 bake_png_to_btex :: proc(
 	png_path, name: string,
 	slot: int,
 	ap: ^Core.Asset_Pipeline_Settings,
 	out_dir: string,
 ) -> Bake_Texture_Result {
-	pixels, width, height, res := png_decode_rgba8(png_path, context.allocator)
+	pixels, width, height, res := decode_image_rgba8(png_path, context.allocator)
 	defer delete(pixels)
 	if res.error != .None {
 		fmt.eprintf("texture_baker: %s: %v\n", png_path, res.message)
@@ -762,9 +793,9 @@ main :: proc() {
 	if baked_failed > 0 do os.exit(1)
 }
 
-// bake_textures_dir bakes every PNG in `dir`. Each PNG takes its slot from
-// the glTF material block when available, otherwise from the filename suffix;
-// unmatched PNGs bake as base colour so nothing is skipped.
+// bake_textures_dir bakes every PNG/JPEG in `dir`. Each image takes its slot
+// from the glTF material block when available, otherwise from the filename
+// suffix; unmatched images bake as base colour so nothing is skipped.
 bake_textures_dir :: proc(
 	dir, out_dir: string,
 	ap: ^Core.Asset_Pipeline_Settings,
@@ -782,13 +813,14 @@ bake_textures_dir :: proc(
 
 	for e in entries {
 		if e.type != .Regular do continue
-		if strings.to_lower(filepath.ext(e.name)) != ".png" do continue
+		ext := strings.to_lower(filepath.ext(e.name))
+		if ext != ".png" && ext != ".jpg" && ext != ".jpeg" do continue
 
 		full, join_err := filepath.join({dir, e.name}, context.allocator)
 		if join_err != nil do continue
 		defer delete(full)
 
-		stem := strings.trim_suffix(e.name, ".png")
+		stem := e.name[:len(e.name) - len(ext)]
 		slot, _, matched := match_slot_suffix(stem)
 		if !matched do slot = int(Texture_Slot.Base_Color)
 		if from_gltf, has := gltf_slots[stem]; has do slot = from_gltf

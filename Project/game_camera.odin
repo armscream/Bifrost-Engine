@@ -81,6 +81,10 @@ create_camera_from_scene_bounds :: proc() {
 	if CAMERA_READY && stats.models == CAMERA_FRAME_MODELS do return
 	lo, hi: [3]f32
 	if !Engine.engine_scene_bounds(&lo, &hi) do return
+	// Wait for real model bounds. A degenerate box means the model has not
+	// resolved yet; framing it would lock the camera to the origin forever
+	// (the model-count guard below then prevents a second attempt).
+	if mth.vec3_len(mth.vec3_sub(hi, lo)) < 1e-4 do return
 	center, radius := mth.aabb_center_radius(lo, hi)
 
 	// Fit the bounding sphere at the vertical FOV, sitting on +Z (the glTF
@@ -89,7 +93,7 @@ create_camera_from_scene_bounds :: proc() {
 	dist := radius / f32(math.tan(f64(fov_y) * 0.5)) * 1.2
 
 	if bench_cam_requested() do dist *= BENCH_CAM_DIST_FACTOR
-	position := center + mth.vec3_norm([3]f32{0.0, 0.22, 1.0}) * dist
+	position := center + mth.vec3_norm([3]f32{0.0, 0.0, 1.0}) * dist + mth.Vec3{0.0, radius * 0.02, 0.0}
 
 	desc := Engine.Camera_Desc {
 		position    = position,
