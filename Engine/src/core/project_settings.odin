@@ -138,6 +138,25 @@ Renderer_Settings :: struct {
 	gtao_slices:    u32,
 	gtao_steps:     u32,
 	aa:             Anti_Aliasing_Mode,
+
+	// --- HEIGHT FOG / AERIAL PERSPECTIVE ---
+	// Analytic exponential height fog. Density 0 disables the term, so the
+	// default project renders byte-identically to the pre-fog baseline.
+	fog_density:      f32,
+	fog_falloff:      f32,
+	fog_base_height:  f32,
+	fog_start:        f32,
+	fog_max_distance: f32,
+	fog_color:        [3]f32,
+	fog_sun_scatter:  f32,
+	fog_anisotropy:   f32,
+
+	// --- PARTICLES ---
+	particles_enabled: bool,
+	// Total live instances across both blend buckets, per frame.
+	particle_budget:   u32,
+	// 0 = 50% of the authored per-emitter cap, 1 = 75%, 2 = 100%.
+	particle_quality:  u32,
 }
 
 Spatial_Settings :: struct {
@@ -312,6 +331,17 @@ DEFAULT_RENDERER_SETTINGS := Renderer_Settings {
 	gtao_slices    = 4,
 	gtao_steps     = 7,
 	aa             = .Off,
+	fog_density      = 0.0,
+	fog_falloff      = 0.02,
+	fog_base_height  = 0.0,
+	fog_start        = 0.0,
+	fog_max_distance = 500.0,
+	fog_color        = {0.55, 0.65, 0.82},
+	fog_sun_scatter  = 1.0,
+	fog_anisotropy   = 0.6,
+	particles_enabled = true,
+	particle_budget   = 4096,
+	particle_quality  = 1,
 }
 
 // DEFAULT_ASSET_ROOT is relative to the project root (the directory that
@@ -809,6 +839,22 @@ renderer_settings_inline_into :: proc(doc: ^ts.Document, r: Renderer_Settings) {
 	ts.it_add_int(&t, "gtao_slices", int(r.gtao_slices))
 	ts.it_add_int(&t, "gtao_steps", int(r.gtao_steps))
 	ts.it_add_string(&t, "aa", anti_aliasing_mode_name(r.aa))
+	ts.it_add_float(&t, "fog_density", f64(r.fog_density))
+	ts.it_add_float(&t, "fog_falloff", f64(r.fog_falloff))
+	ts.it_add_float(&t, "fog_base_height", f64(r.fog_base_height))
+	ts.it_add_float(&t, "fog_start", f64(r.fog_start))
+	ts.it_add_float(&t, "fog_max_distance", f64(r.fog_max_distance))
+	{
+		color: ts.Array
+		ts.array_init(&color)
+		for channel in r.fog_color do append(&color, ts.Value(f64(channel)))
+		append(&t, ts.Key_Value{key = "fog_color", value = color})
+	}
+	ts.it_add_float(&t, "fog_sun_scatter", f64(r.fog_sun_scatter))
+	ts.it_add_float(&t, "fog_anisotropy", f64(r.fog_anisotropy))
+	ts.it_add_bool(&t, "particles_enabled", r.particles_enabled)
+	ts.it_add_int(&t, "particle_budget", int(r.particle_budget))
+	ts.it_add_int(&t, "particle_quality", int(r.particle_quality))
 
 	append(&doc.entries, ts.Key_Value{key = "renderer_settings", value = t})
 }

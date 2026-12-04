@@ -812,6 +812,31 @@ Light_Desc :: struct {
 	casts_shadow: bool,
 }
 
+Particle_Blend :: enum u8 {
+	Additive,
+	Alpha,
+}
+
+// Particle_Desc authors one emitter entity. `spread` is the half-angle of the
+// emission cone around +Y in radians; `seed` makes the per-slot spawn sequence
+// deterministic.
+Particle_Desc :: struct {
+	position:      [3]f32,
+	seed:          u64,
+	enabled:       bool,
+	rate:          f32,
+	lifetime:      f32,
+	max_particles: u32,
+	speed:         f32,
+	spread:        f32,
+	size:          f32,
+	color:         [3]f32,
+	gravity:       [3]f32,
+	drag:          f32,
+	atlas_index:   u32,
+	blend:         Particle_Blend,
+}
+
 Renderer_Stats :: struct {
 	models:            u32,
 	meshes:            u32,
@@ -916,6 +941,18 @@ Renderer_Post_Settings :: struct {
 	gtao_slices:    u32,
 	gtao_steps:     u32,
 	aa:             Anti_Aliasing_Mode,
+
+	// --- HEIGHT FOG / AERIAL PERSPECTIVE (Stage 21) ---
+	// Analytic exponential height fog integrated along the view ray in the
+	// composite. Density 0 is a byte-identical no-op.
+	fog_density:      f32,
+	fog_falloff:      f32,
+	fog_base_height:  f32,
+	fog_start:        f32,
+	fog_max_distance: f32,
+	fog_color:        [3]f32,
+	fog_sun_scatter:  f32,
+	fog_anisotropy:   f32,
 }
 
 // Vsync_Mode selects the swapchain present mode. Changing it recreates the
@@ -999,6 +1036,23 @@ Graphics_Settings :: struct {
 	tonemap:              Tonemap_Mode,
 	exposure_mode:        Exposure_Mode,
 	exposure_ev:          f32,
+
+	// --- FOG ---
+	fog_density:          f32,
+	fog_falloff:          f32,
+	fog_base_height:      f32,
+	fog_start:            f32,
+	fog_max_distance:     f32,
+	fog_color:            [3]f32,
+	fog_sun_scatter:      f32,
+	fog_anisotropy:       f32,
+
+	// --- PARTICLES ---
+	particles_enabled:    bool,
+	// Total live instances across both blend buckets, per frame.
+	particle_budget:      u32,
+	// 0 = 50% of the authored per-emitter cap, 1 = 75%, 2 = 100%.
+	particle_quality:     u32,
 
 	// --- CULLING (applied live) ---
 	hiz_occlusion:        bool,
@@ -1115,6 +1169,10 @@ Renderer_Service_ABI :: struct {
 	// in DEBUG builds. A zero count clears.
 	overlay_lines_set:   proc(vertices: [^]Overlay_Line_Vertex, count: u32) -> bool,
 	overlay_lines_clear: proc(),
+	// Particle emitter authoring, appended so the ABI is never reordered.
+	particle_create:   proc(desc: ^Particle_Desc) -> Entity_Handle,
+	particle_destroy:  proc(entity: Entity_Handle) -> bool,
+	particle_update:   proc(entity: Entity_Handle, desc: ^Particle_Desc) -> bool,
 }
 
 @(private)
@@ -1207,6 +1265,24 @@ engine_light_update :: proc(entity: Entity_Handle, desc: ^Light_Desc) -> bool {
 	svc := renderer_service()
 	if svc == nil do return false
 	return svc.light_update(entity, desc)
+}
+
+engine_particle_create :: proc(desc: ^Particle_Desc) -> Entity_Handle {
+	svc := renderer_service()
+	if svc == nil || svc.particle_create == nil do return ENTITY_HANDLE_INVALID
+	return svc.particle_create(desc)
+}
+
+engine_particle_destroy :: proc(entity: Entity_Handle) -> bool {
+	svc := renderer_service()
+	if svc == nil || svc.particle_destroy == nil do return false
+	return svc.particle_destroy(entity)
+}
+
+engine_particle_update :: proc(entity: Entity_Handle, desc: ^Particle_Desc) -> bool {
+	svc := renderer_service()
+	if svc == nil || svc.particle_update == nil do return false
+	return svc.particle_update(entity, desc)
 }
 
 engine_renderer_set_viewport :: proc(w, h: f32) {

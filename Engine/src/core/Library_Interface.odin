@@ -261,7 +261,7 @@ EVENT_REGISTRY_API_VERSION         :: u32(1)
 // Bump it whenever the layout of Project_Settings or Renderer_Settings
 // changes: a DLL built against an older layout would read the wrong
 // offsets and silently consume garbage.
-PROJECT_SETTINGS_API_VERSION       :: u32(4)
+PROJECT_SETTINGS_API_VERSION       :: u32(6)
 ENGINE_STATE_API_VERSION           :: u32(1)
 ASSET_DB_API_VERSION               :: u32(1)
 

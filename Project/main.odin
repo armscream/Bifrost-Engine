@@ -229,6 +229,44 @@ spawn_demo_lights_if_requested :: proc() {
 	fmt.println("[App] spawned demo point+spot lights (BF_LIGHTS)")
 }
 
+// BF_PARTICLES=1 spawns an additive emitter above the scene for the GPU
+// particle path. Spawning waits for streaming to settle so the scene bounds
+// (and therefore the emitter anchor) are stable.
+PARTICLES_SPAWNED: bool
+
+spawn_demo_particles_if_requested :: proc(frame_index: u64) {
+	if PARTICLES_SPAWNED do return
+	if frame_index < 45 do return
+	if !env_enabled("BF_PARTICLES") do return
+
+	stats: Engine.Renderer_Stats
+	if !Engine.engine_renderer_stats(&stats) || stats.models == 0 do return
+	lo, hi: [3]f32
+	if !Engine.engine_scene_bounds(&lo, &hi) do return
+	_, radius := mth.aabb_center_radius(lo, hi)
+
+	desc := Engine.Particle_Desc {
+		position      = {0.0, 1.0, 0.0},
+		seed          = 0x5EED_1234,
+		enabled       = true,
+		rate          = 220.0,
+		lifetime      = 2.5,
+		max_particles = 640,
+		speed         = radius * 0.35,
+		spread        = 0.55,
+		size          = radius * 0.035,
+		color         = {1.0, 0.55, 0.18},
+		gravity       = {0.0, -1.2, 0.0},
+		drag          = 0.35,
+		atlas_index   = 0,
+		blend         = .Additive,
+	}
+	_ = Engine.engine_particle_create(&desc)
+
+	PARTICLES_SPAWNED = true
+	fmt.println("[App] spawned demo particle emitter (BF_PARTICLES)")
+}
+
 on_pre_tick :: proc(dt: f32, frame_index: u64) {
 	LAST_DT = dt
 	LAST_FRAME_INDEX = frame_index
@@ -240,6 +278,7 @@ on_pre_tick :: proc(dt: f32, frame_index: u64) {
 		update_bench_cam_spin()
 	}
 	spawn_demo_lights_if_requested()
+	spawn_demo_particles_if_requested(frame_index)
 }
 
 on_present :: proc(dt: f32, frame_index: u64) {
