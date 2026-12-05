@@ -102,6 +102,11 @@ gltf_document_init :: proc(doc: ^GLTF_Document, allocator := context.allocator) 
 		delete(a.name)
 	}
 	delete(doc.animations)
+	for &s in doc.skins {
+		delete(s.joints)
+		delete(s.name)
+	}
+	delete(doc.skins)
 	if doc.cgltf_data != nil {
 		cgltf.free(doc.cgltf_data)
 		doc.cgltf_data = nil
@@ -445,6 +450,7 @@ gltf_translate :: proc(parsed: ^cgltf.data, doc: ^GLTF_Document) -> GLTF_Parse_R
 		nrec := GLTF_Node {
 			name    = own_string(n.name),
 			mesh    = n.mesh != nil ? int(cgltf.mesh_index(parsed, n.mesh)) : -1,
+			skin    = n.skin != nil ? int(cgltf.skin_index(parsed, n.skin)) : -1,
 			scale   = {1, 1, 1},
 			rotation = {0, 0, 0, 1},
 		}
@@ -519,6 +525,19 @@ gltf_translate :: proc(parsed: ^cgltf.data, doc: ^GLTF_Document) -> GLTF_Parse_R
 			}
 		}
 		append(&doc.animations, arec)
+	}
+
+	//* skins (used by asset_converter for .bSK cooking)
+	for &s in parsed.skins {
+		srec := GLTF_Skin {
+			name = own_string(s.name),
+			skeleton = s.skeleton != nil ? int(cgltf.node_index(parsed, s.skeleton)) : -1,
+			inverse_bind_matrices = s.inverse_bind_matrices != nil ? int(cgltf.accessor_index(parsed, s.inverse_bind_matrices)) : -1,
+		}
+		for &j in s.joints {
+			append(&srec.joints, j != nil ? int(cgltf.node_index(parsed, j)) : -1)
+		}
+		append(&doc.skins, srec)
 	}
 
 	return result

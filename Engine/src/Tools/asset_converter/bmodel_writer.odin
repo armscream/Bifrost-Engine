@@ -23,12 +23,14 @@ BMODEL_SECTION_STRINGS     :: formats.BMODEL_SECTION_STRINGS
 BMODEL_SECTION_HEADER      :: formats.BMODEL_SECTION_HEADER
 BMODEL_SECTION_MODELS      :: formats.BMODEL_SECTION_MODELS
 BMODEL_SECTION_MESHES      :: formats.BMODEL_SECTION_MESHES
+BMODEL_SECTION_SKELETONS   :: formats.BMODEL_SECTION_SKELETONS
 BMODEL_FLAG_STATIC         :: formats.BMODEL_FLAG_STATIC
 BMODEL_FLAG_SKINNED        :: formats.BMODEL_FLAG_SKINNED
 BMODEL_FLAG_LITTLE_ENDIAN  :: formats.BMODEL_FLAG_LITTLE_ENDIAN
 BMODEL_Header              :: formats.BMODEL_Header
 BMODEL_Model               :: formats.BMODEL_Model
 BMODEL_Mesh                :: formats.BMODEL_Mesh
+BMODEL_Skeleton            :: formats.BMODEL_Skeleton
 BMODEL_Section_Header      :: formats.BMODEL_Section_Header
 BMODEL_File_Header         :: formats.BMODEL_File_Header
 
@@ -89,6 +91,7 @@ write_bmodel :: proc(
 	model_name: string,
 	model_bounds_min, model_bounds_max: [3]f32,
 	meshes: []Model_Mesh_Input,
+	skeleton_source: string = "",
 ) -> (ok: bool, message: string) {
 	if len(meshes) == 0 do return false, "empty model"
 
@@ -106,6 +109,13 @@ write_bmodel :: proc(
 		if len(mesh.material_source) > 0 {
 			mat_offs[i] = string_table_add(&strings, mesh.material_source)
 		}
+	}
+	skeleton_records := make([dynamic]BMODEL_Skeleton, 0, 1, context.allocator)
+	defer delete(skeleton_records)
+	if len(skeleton_source) > 0 {
+		append(&skeleton_records, BMODEL_Skeleton {
+			source_offset = string_table_add(&strings, skeleton_source),
+		})
 	}
 
 	flags := BMODEL_FLAG_LITTLE_ENDIAN
@@ -146,18 +156,26 @@ write_bmodel :: proc(
 	}
 
 	// Section table, then payloads in table order.
-	table := [4]BMODEL_Section_Header {
-		{id = BMODEL_SECTION_STRINGS, length = u32(len(strings.bytes))},
-		{id = BMODEL_SECTION_HEADER,  length = u32(size_of(BMODEL_Header))},
-		{id = BMODEL_SECTION_MODELS,  length = u32(size_of(BMODEL_Model))},
-		{id = BMODEL_SECTION_MESHES,  length = u32(len(mesh_records) * size_of(BMODEL_Mesh))},
+	table := make([dynamic]BMODEL_Section_Header, 0, 5, context.allocator)
+	defer delete(table)
+	append(&table,
+		BMODEL_Section_Header{id = BMODEL_SECTION_STRINGS, length = u32(len(strings.bytes))},
+		BMODEL_Section_Header{id = BMODEL_SECTION_HEADER,  length = u32(size_of(BMODEL_Header))},
+		BMODEL_Section_Header{id = BMODEL_SECTION_MODELS,  length = u32(size_of(BMODEL_Model))},
+		BMODEL_Section_Header{id = BMODEL_SECTION_MESHES,  length = u32(len(mesh_records) * size_of(BMODEL_Mesh))},
+	)
+	if len(skeleton_records) > 0 {
+		append(&table, BMODEL_Section_Header{
+			id = BMODEL_SECTION_SKELETONS,
+			length = u32(len(skeleton_records) * size_of(BMODEL_Skeleton)),
+		})
 	}
 
 	file_header := BMODEL_File_Header {
 		magic         = BMODEL_MAGIC,
 		version       = BMODEL_VERSION,
 		flags         = flags,
-		section_count = 4,
+		section_count = u16(len(table)),
 	}
 
 	buf := make([dynamic]u8, 0, 4096, context.allocator)
@@ -169,6 +187,7 @@ write_bmodel :: proc(
 	append_struct(&buf, hinfo)
 	for model in models do append_struct(&buf, model)
 	for record in mesh_records do append_struct(&buf, record)
+	for record in skeleton_records do append_struct(&buf, record)
 
 	// Truncate through deletion so a shorter manifest cannot leave stale
 	// bytes from a previous cook behind the section table.

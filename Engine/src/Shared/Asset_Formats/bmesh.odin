@@ -45,8 +45,8 @@ import "base:runtime"
 
 BMESH_MAGIC :: [4]u8{'B', 'M', 'S', 'H'}
 
-BMESH_VERSION_MAJOR :: u32(1)
-BMESH_VERSION_MINOR :: u32(3)
+BMESH_VERSION_MAJOR :: u32(2)
+BMESH_VERSION_MINOR :: u32(0)
 BMESH_VERSION_PATCH :: u32(0)
 
 BMESH_VERSION :: u32(
@@ -98,10 +98,18 @@ BMESH_LOD_Entry :: struct #packed {
 	target_error: f32,
 }
 
+// BMESH_Submesh_Header describes one primitive inside the shared vertex /
+// index arrays. `index_offset` / `index_count` are the LOD0 range (bytes into
+// the INDICES section); `lod_offset` / `lod_count` select the submesh's entries
+// in the shared LOD_CHAIN section.
 BMESH_Submesh_Header :: struct #packed {
 	material_name_offset: u32,
 	index_offset:         u32,
 	index_count:          u32,
+	vertex_offset:        u32,
+	vertex_count:         u32,
+	lod_offset:           u32,
+	lod_count:            u32,
 }
 
 // GPU-ready payload mirrors. Layouts match the GLSL structs in
@@ -163,6 +171,16 @@ Gpu_LOD_Descriptor :: struct {
 	target_error:   f32,
 }
 
+// Per-vertex skin binding, one entry per vertex in the shared vertex order.
+// These match the GPU skin struct the vertex shader reads.
+Skin_Joint_Indices :: struct #packed {
+	indices: [4]u32,
+}
+
+Skin_Weights :: struct #packed {
+	weights: [4]f32,
+}
+
 // Bmesh_View is a borrowed, read-only view of a parsed .bmesh file.
 // Element slices point into `container` payloads; submeshes / lods are
 // copied into allocated arrays so callers can index them without
@@ -177,6 +195,14 @@ Bmesh_View :: struct {
 	gpu_attributes: []u8,
 	mesh_collider:  []u8,
 	gpu_lods:       []u8,
+	// Borrowed skin sections (empty unless BMESH_FLAG_HAS_SKIN is set).
+	joint_indices:  []u8,
+	skin_weights:   []u8,
+	// Per-submesh metadata, indexed by BMESH_Submesh_Header order. The
+	// concatenated GPU arrays carry one dequant / collider per submesh.
+	dequants:       []Gpu_Mesh_Dequant,
+	colliders:      []Gpu_Mesh_Collider,
+	// First submesh's dequant, kept for the common single-submesh file.
 	dequant:        Gpu_Mesh_Dequant,
 	has_dequant:    bool,
 	submeshes:      []BMESH_Submesh_Header,
@@ -211,12 +237,26 @@ bmesh_view_parse :: proc(
 	view.gpu_attributes = container_section(&container, BMESH_SECTION_GPU_ATTRIBUTES)
 	view.mesh_collider = container_section(&container, BMESH_SECTION_MESH_COLLIDER)
 	view.gpu_lods = container_section(&container, BMESH_SECTION_LOD_DESCRIPTORS)
+	view.joint_indices = container_section(&container, BMESH_SECTION_JOINT_INDICES)
+	view.skin_weights = container_section(&container, BMESH_SECTION_WEIGHTS)
 
 	// The DEQUANT section marks the compact vertex layout. Its absence
-	// means the file carries the legacy full-float GPU records.
+	// means the file carries the legacy full-float GPU records. A file may
+	// carry one entry per submesh.
 	dequant_bytes := container_section(&container, BMESH_SECTION_DEQUANT)
 	if len(dequant_bytes) >= size_of(Gpu_Mesh_Dequant) {
-		view.has_dequant = read_struct_at(dequant_bytes, &view.dequant)
+		count := len(dequant_bytes) / size_of(Gpu_Mesh_Dequant)
+		view.dequants = make([]Gpu_Mesh_Dequant, count, allocator)
+		runtime.mem_copy(raw_data(view.dequants), raw_data(dequant_bytes), count * size_of(Gpu_Mesh_Dequant))
+		view.dequant = view.dequants[0]
+		view.has_dequant = true
+	}
+
+	if collider_bytes := container_section(&container, BMESH_SECTION_MESH_COLLIDER);
+	   len(collider_bytes) >= size_of(Gpu_Mesh_Collider) {
+		count := len(collider_bytes) / size_of(Gpu_Mesh_Collider)
+		view.colliders = make([]Gpu_Mesh_Collider, count, allocator)
+		runtime.mem_copy(raw_data(view.colliders), raw_data(collider_bytes), count * size_of(Gpu_Mesh_Collider))
 	}
 
 	if sub := container_section(&container, BMESH_SECTION_SUBMESHES); len(sub) > 0 {
@@ -250,6 +290,8 @@ bmesh_view_parse :: proc(
 
 bmesh_view_destroy :: proc(view: ^Bmesh_View) {
 	if view == nil do return
+	if view.dequants != nil do delete(view.dequants, view.allocator)
+	if view.colliders != nil do delete(view.colliders, view.allocator)
 	if view.submeshes != nil do delete(view.submeshes, view.allocator)
 	if view.lods != nil do delete(view.lods, view.allocator)
 	container_destroy(&view.container, view.allocator)
@@ -262,4 +304,21 @@ bmesh_string :: #force_inline proc(view: ^Bmesh_View, offset: u32) -> string {
 
 bmesh_index_stride :: #force_inline proc(view: ^Bmesh_View) -> u32 {
 	return view.info.index_format == 0 ? 2 : 4
+}
+
+bmesh_has_skin :: #force_inline proc(view: ^Bmesh_View) -> bool {
+	return (view.container.header.flags & BMESH_FLAG_HAS_SKIN) != 0 &&
+	       len(view.joint_indices) > 0 && len(view.skin_weights) > 0
+}
+
+bmesh_skin_indices :: #force_inline proc(view: ^Bmesh_View) -> []Skin_Joint_Indices {
+	if len(view.joint_indices) < size_of(Skin_Joint_Indices) do return nil
+	count := len(view.joint_indices) / size_of(Skin_Joint_Indices)
+	return ([^]Skin_Joint_Indices)(raw_data(view.joint_indices))[:count]
+}
+
+bmesh_skin_weights :: #force_inline proc(view: ^Bmesh_View) -> []Skin_Weights {
+	if len(view.skin_weights) < size_of(Skin_Weights) do return nil
+	count := len(view.skin_weights) / size_of(Skin_Weights)
+	return ([^]Skin_Weights)(raw_data(view.skin_weights))[:count]
 }

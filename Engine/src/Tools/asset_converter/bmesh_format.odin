@@ -46,3 +46,5 @@ Gpu_Vertex_Attributes        :: formats.Gpu_Vertex_Attributes
 Gpu_Mesh_Dequant             :: formats.Gpu_Mesh_Dequant
 Gpu_Mesh_Collider            :: formats.Gpu_Mesh_Collider
 Gpu_LOD_Descriptor           :: formats.Gpu_LOD_Descriptor
+Skin_Joint_Indices           :: formats.Skin_Joint_Indices
+Skin_Weights                 :: formats.Skin_Weights

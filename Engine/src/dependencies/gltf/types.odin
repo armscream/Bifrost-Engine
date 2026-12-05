@@ -159,6 +159,7 @@ GLTF_Mesh :: struct {
 GLTF_Node :: struct {
 	name:           string,
 	mesh:           int, // -1 if none
+	skin:           int, // -1 if none
 	children:       [dynamic]int,
 	translation:    [3]f32,
 	rotation:       [4]f32, // quaternion (x, y, z, w)
@@ -218,6 +219,17 @@ GLTF_Animation :: struct {
 }
 
 // ============================================================================
+// Skin (skeleton binding; used by asset_converter for .bSK cooking)
+// ============================================================================
+
+GLTF_Skin :: struct {
+	name:                  string,
+	joints:                [dynamic]int, // node indices, in skin order
+	skeleton:              int,           // root node index, -1 if absent
+	inverse_bind_matrices: int,           // accessor index (MAT4), -1 if absent
+}
+
+// ============================================================================
 // Top-level document
 // ============================================================================
 
@@ -239,6 +251,7 @@ GLTF_Document :: struct {
 	buffer_views:  [dynamic]GLTF_Buffer_View,
 	buffers:       [dynamic]GLTF_Buffer,
 	animations:    [dynamic]GLTF_Animation,
+	skins:         [dynamic]GLTF_Skin,
 	// Owned cgltf parse tree; freed by gltf_document_destroy via cgltf.free.
 	// Held only as a handle for callers that need full access (rare).
 	cgltf_data: ^cgltf.data,

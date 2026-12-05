@@ -53,6 +53,10 @@ Vertex_Record :: struct #packed {
 	normal:   [3]f32,
 	uv:       [2]f32,
 	tangent:  [4]f32,
+	// Skin binding stays in the same stream so meshopt's remap / reorder keeps
+	// each vertex's joints and weights attached. Zero for static meshes.
+	joints:   [4]u8,
+	weights:  [4]f32,
 }
 
 VERTEX_RECORD_STRIDE :: int(size_of(Vertex_Record))

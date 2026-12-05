@@ -42,6 +42,9 @@ BMODEL_SECTION_STRINGS   :: u32(1)
 BMODEL_SECTION_HEADER    :: u32(2)
 BMODEL_SECTION_MODELS    :: u32(3)
 BMODEL_SECTION_MESHES    :: u32(4)
+// SKELETONS is additive: one entry per model referencing its .bSK. Readers
+// skip it when absent, so old .bmodel files stay valid.
+BMODEL_SECTION_SKELETONS :: u32(5)
 
 BMODEL_File_Header :: File_Header
 BMODEL_Section_Header :: Section_Header
@@ -59,6 +62,10 @@ BMODEL_Model :: struct #packed {
 	flags:       u32,
 	bounds_min:  [3]f32,
 	bounds_max:  [3]f32,
+}
+
+BMODEL_Skeleton :: struct #packed {
+	source_offset: u32,
 }
 
 BMODEL_Mesh :: struct #packed {
@@ -82,6 +89,7 @@ Bmodel_View :: struct {
 	strings:   []u8,
 	models:    []BMODEL_Model,
 	meshes:    []BMODEL_Mesh,
+	skeletons: []BMODEL_Skeleton,
 	allocator: runtime.Allocator,
 }
 
@@ -126,6 +134,17 @@ bmodel_view_parse :: proc(
 		runtime.mem_copy(raw_data(view.meshes), raw_data(mesh_bytes), len(mesh_bytes))
 	}
 
+	skeleton_bytes := container_section(&container, BMODEL_SECTION_SKELETONS)
+	if len(skeleton_bytes) > 0 {
+		if len(skeleton_bytes) % size_of(BMODEL_Skeleton) != 0 {
+			bmodel_view_destroy(&view)
+			return {}, false
+		}
+		skeleton_count := len(skeleton_bytes) / size_of(BMODEL_Skeleton)
+		view.skeletons = make([]BMODEL_Skeleton, skeleton_count, allocator)
+		runtime.mem_copy(raw_data(view.skeletons), raw_data(skeleton_bytes), len(skeleton_bytes))
+	}
+
 	view.strings = container_section(&container, BMODEL_SECTION_STRINGS)
 
 	// Validate every model's mesh range exactly once.
@@ -142,6 +161,7 @@ bmodel_view_destroy :: proc(view: ^Bmodel_View) {
 	if view == nil do return
 	if view.models != nil do delete(view.models, view.allocator)
 	if view.meshes != nil do delete(view.meshes, view.allocator)
+	if view.skeletons != nil do delete(view.skeletons, view.allocator)
 	container_destroy(&view.container, view.allocator)
 	view^ = {}
 }
@@ -156,4 +176,11 @@ bmodel_mesh_source :: #force_inline proc(view: ^Bmodel_View, mesh: BMODEL_Mesh) 
 
 bmodel_material_source :: #force_inline proc(view: ^Bmodel_View, mesh: BMODEL_Mesh) -> string {
 	return string_at(view.strings, mesh.material_source_offset)
+}
+
+// bmodel_skeleton_source returns the model's .bSK source, or "" when the file
+// has no SKELETONS section (static model).
+bmodel_skeleton_source :: proc(view: ^Bmodel_View, model_index: int) -> string {
+	if view == nil || model_index < 0 || model_index >= len(view.skeletons) do return ""
+	return string_at(view.strings, view.skeletons[model_index].source_offset)
 }
