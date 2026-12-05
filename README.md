@@ -13,12 +13,16 @@ this builds the rune.exe which you will need to build the engine and all modules
 
 - ./rune run EDITOR - runs engine with "-vet -debug -define:RUN_EDITOR=true" and will also build the editor module
 - ./rune run DEBUG - runs engine with "-vet -debug" - will not build the editor module
-- ./rune run RELEASE - runs engine with "-vet -release" - will not build the editor module
-- ./rune build <EDITOR|DEBUG|RELEASE> will build but not run
+- ./rune run RELEASE - runs engine with "-vet -o:speed" - will not build the editor module
+- ./rune run HEADLESS - headless build on the current host ("-define:BF_HEADLESS=true"); the GPU/UI/Editor DLLs are not built and systems flagged `.GPU` are omitted from the DAG
+- ./rune build HEADLESS_LINUX - future headless server target (linux_amd64 + BF_HEADLESS=true); build it on a Linux host or CI runner
+- ./rune build <EDITOR|DEBUG|RELEASE|HEADLESS|HEADLESS_LINUX> will build but not run
+- ./rune test - runs the Odin test suites (BF_DAG scheduler + Core) and exits non-zero on failure; suitable as a CI step
 - ./rune manifest produces .toml manifest files for all components (modules/extensions/plugins)
 - ./rune manifest --check exits 1 on a stale manifest
 - ./rune build ASSET_CONVERTER to build the asset converter tool
 - This will build all dependencies listed in project.toml for the configuration you are running, as well as the executable into the bin directory. It also copies the assets, config, and scripts folders into the bin directory. It is recommended to only have .odin files directly under /Project.
+- The HEADLESS profiles do not build `BF_GPU`, `BF_UI` or `BF_Editor` (nor editor-only extensions) and rewrite the copied `config/project.toml` to disable them, so the server never loads a GPU/UI DLL and Core's scheduler additionally drops any system carrying the `.GPU` flag before the DAG is compiled.
 
 ## Asset conversion (offline tool)
 
