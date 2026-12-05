@@ -118,7 +118,7 @@ run_cli :: proc(source, output, project_path: string, merge: bool) {
 		output_path = output,
 		opt  = build_mesh_opt_options(ap),
 		lods = build_lod_config(ap),
-		emit_skin = false,
+		emit_skin = ap.emit_skinning,
 		merge_meshes = merge,
 	}
 

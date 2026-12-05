@@ -75,7 +75,10 @@ bench_cam_requested :: proc() -> bool {
 
 create_camera_from_scene_bounds :: proc() {
 	stats: Engine.Renderer_Stats
-	if !Engine.engine_renderer_stats(&stats) || stats.models == 0 do return
+	// The model asset count is populated by the renderer's upload step, so it is
+	// still zero in the frame-start hook that runs the camera. Instances prove a
+	// live scene just as well and are available before the first upload.
+	if !Engine.engine_renderer_stats(&stats) || (stats.models == 0 && stats.instances == 0) do return
 	// Readback parity needs the first framed camera so both paths see the same bounds.
 	if CAMERA_READY && readback_cam_lock() do return
 	if CAMERA_READY && stats.models == CAMERA_FRAME_MODELS do return
