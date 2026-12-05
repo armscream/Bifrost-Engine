@@ -5,6 +5,7 @@ import "core:crypto/hash"
 import "core:os"
 import "core:path/filepath"
 import "core:strings"
+import "core:time"
 
 @(private="file")
 CACHE_DIR :: ".rcp-cache"
@@ -17,14 +18,22 @@ CACHE_DIR :: ".rcp-cache"
 // to a shared include (Mesh.glsl, Core.glsl, ...) silently leaves the
 // dependent shaders stale - the build reports them as cached and the
 // runtime keeps executing the old SPIR-V.
+//
+// The key also includes `output`. Every profile compiles the same source
+// to a different .spv; keying by source alone let the first profile to
+// compile refresh the shared entry and the other profile keep its stale
+// SPIR-V forever.
 check_cache :: proc(path: string, output: string) -> (is_cached: bool) {
-    // create cache dir
+    // Create the cache dir. Shader compile runs on several workers, so
+    // another worker may win the race; an already-existing directory is fine.
     if !os.exists(CACHE_DIR) {
-        assert(os.make_directory(CACHE_DIR) == nil, "Failed to create rcp cache directory")
+        _ = os.make_directory(CACHE_DIR)
     }
 
-    // hash the path
-    path_hash := hash.hash_string(.Insecure_MD5, path)
+    // hash the path + output
+    key := fmt.aprintf("%s|%s", path, output)
+    defer delete(key)
+    path_hash := hash.hash_string(.Insecure_MD5, key)
     defer delete(path_hash)
     s_hash := fmt.aprintf("%x", string(path_hash))
     defer delete(s_hash)
@@ -35,14 +44,13 @@ check_cache :: proc(path: string, output: string) -> (is_cached: bool) {
     }
     defer delete(full_hash_path)
 
-    file: ^os.File
+    file, open_err := os.open(full_hash_path, {.Read, .Write, .Create})
+    if open_err != nil do return false
     defer os.close(file)
-    if !os.exists(full_hash_path) do file, _ = os.create(full_hash_path)
-    else do file, _ = os.open(full_hash_path)
 
-    cached_content, some_err := os.read_entire_file_from_file(file, context.allocator)
+    cached_content, read_err := os.read_entire_file_from_file(file, context.allocator)
     defer delete(cached_content)
-    assert(some_err == nil, "Failed to load cached content")
+    if read_err != nil do return false
 
     path_content_hash := hash_source_with_includes(path)
     defer delete(path_content_hash)
@@ -51,13 +59,50 @@ check_cache :: proc(path: string, output: string) -> (is_cached: bool) {
     same_content := len(cached_content) == len(path_content_hash) &&
                      strings.compare(cast(string)cached_content, cast(string)path_content_hash) == 0
 
-    if same_content && os.exists(output) {
+    if same_content && os.exists(output) && !source_newer_than_output(path, output) {
         return true
     }
 
     write_err := os.write_entire_file(full_hash_path, path_content_hash)
     _ = write_err
 
+    return false
+}
+
+// source_newer_than_output reports whether the output is missing or older
+// than any file in the shader's include graph. The content hash alone
+// cannot catch an .spv that was replaced by hand (or restored from an
+// older build), so the build also compares modification times.
+@(private="file")
+source_newer_than_output :: proc(path, output: string) -> bool {
+    out_info, out_err := os.stat(output, context.allocator)
+    if out_err != nil do return true
+    defer os.file_info_delete(out_info, context.allocator)
+    out_mtime := time.time_to_unix_nano(out_info.modification_time)
+
+    visited: map[string]bool
+    defer delete(visited)
+    return any_dependency_newer(path, out_mtime, &visited)
+}
+
+@(private="file")
+any_dependency_newer :: proc(path: string, out_mtime: i64, visited: ^map[string]bool) -> bool {
+    if len(path) == 0 do return false
+    if visited[path] do return false
+    visited[path] = true
+
+    info, stat_err := os.stat(path, context.allocator)
+    if stat_err != nil do return false
+    defer os.file_info_delete(info, context.allocator)
+    if time.time_to_unix_nano(info.modification_time) > out_mtime do return true
+
+    content, read_err := os.read_entire_file_from_path(path, context.allocator)
+    if read_err != nil do return false
+    defer delete(content)
+
+    for include_path in collect_includes(path, content) {
+        if any_dependency_newer(include_path, out_mtime, visited) do return true
+    }
     return false
 }
 

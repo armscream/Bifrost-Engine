@@ -70,6 +70,8 @@ PROJECT_PLUGINS_PATH   :: "../plugins"
 DEBUG_OUTPUT_PATH   :: "../bin/Debug"
 EDITOR_OUTPUT_PATH  :: "../bin/Editor"
 RELEASE_OUTPUT_PATH :: "../bin/Release"
+HEADLESS_OUTPUT_PATH       :: "../bin/Headless"
+HEADLESS_LINUX_OUTPUT_PATH :: "../bin/HeadlessLinux"
 ASSET_CONVERTER_OUTPUT_PATH :: "../bin/Tools"
 
 // Stable, filename-safe identifiers used for profile-aware switches below.
@@ -428,12 +430,11 @@ build_component :: proc(
 	}
 	component_flags := fmt.tprintf("%s -define:BUILDING_%s_DLL=true", mode_flag, strings.to_upper(name))
 
-	// Propagate BF_GPU_ENABLE_VALIDATION to component DLLs in DEBUG/EDITOR so
-	// BF_GPU_DIAG_ENABLE_VALIDATION (#config(BF_GPU_ENABLE_VALIDATION, false))
-	// resolves to true when BF_GPU is compiled. RELEASE builds never enable
-	// validation.
-	if (profile.output == DEBUG_OUTPUT_PATH || profile.output == EDITOR_OUTPUT_PATH) &&
-	   os.get_env_alloc("BF_GPU_VALIDATION", context.temp_allocator) == "1" {
+	// Debug builds always carry GPU validation so BF_GPU_DIAG_ENABLE_VALIDATION
+	// (#config(BF_GPU_ENABLE_VALIDATION, false)) resolves to true. EDITOR builds
+	// leave it off: validation is the wrong trade on the weak GPUs the editor
+	// targets, and RELEASE never enables it.
+	if profile.output == DEBUG_OUTPUT_PATH {
 		component_flags = fmt.tprintf("%s -define:BF_GPU_ENABLE_VALIDATION=true", component_flags)
 	}
 
@@ -528,14 +529,49 @@ EDITOR_MODULE_NAME :: "BF_Editor"
 
 
 // ============================================================================
-// SHOULD BUILD MODULE
+// HEADLESS GATING
+// ============================================================================
+//
+// A headless build is a server binary: it has no GPU or editing surface, so
+// RBS does not compile BF_GPU/BF_UI/BF_Editor nor the editor-only extensions,
+// and the copied project.toml disables them. Keeping explicit names here (as
+// opposed to a manifest flag) avoids churning every component's .toml while
+// the headless target is being brought up.
+HEADLESS_SKIP_MODULES      :: []string{"BF_GPU", "BF_UI", EDITOR_MODULE_NAME}
+HEADLESS_SKIP_EXTENSIONS   :: []string{"BF_Editor_Level"}
+
+profile_is_headless :: proc(profile_output: string) -> bool {
+	return profile_output == HEADLESS_OUTPUT_PATH || profile_output == HEADLESS_LINUX_OUTPUT_PATH
+}
+
+@(private)
+contains_name :: proc(list: []string, name: string) -> bool {
+	for item in list do if item == name do return true
+	return false
+}
+
+
+// ============================================================================
+// SHOULD BUILD MODULE / EXTENSION
 // ============================================================================
 //
 // should_build_module is the profile gating policy for an enabled module.
 // Editor_Only builds only for the editor profile, Game_Only for every other
 // profile. The runtime enforces the same rule in component_build_scope_allows.
+// Headless additionally drops the GPU/UI/Editor components entirely.
 should_build_module :: proc(name, profile_output, source_dir: string) -> bool {
+	if profile_is_headless(profile_output) && contains_name(HEADLESS_SKIP_MODULES, name) do return false
 	if name == EDITOR_MODULE_NAME && profile_output != EDITOR_OUTPUT_PATH do return false
+	if module_manifest_flag(source_dir, name, "Editor_Only") do return profile_output == EDITOR_OUTPUT_PATH
+	if module_manifest_flag(source_dir, name, "Game_Only") do return profile_output != EDITOR_OUTPUT_PATH
+	return true
+}
+
+// should_build_extension mirrors should_build_module for extensions. It is the
+// policy used by both job collection and the staleness check so the two never
+// disagree about which DLLs this profile is supposed to produce.
+should_build_extension :: proc(name, profile_output, source_dir: string) -> bool {
+	if profile_is_headless(profile_output) && contains_name(HEADLESS_SKIP_EXTENSIONS, name) do return false
 	if module_manifest_flag(source_dir, name, "Editor_Only") do return profile_output == EDITOR_OUTPUT_PATH
 	if module_manifest_flag(source_dir, name, "Game_Only") do return profile_output != EDITOR_OUTPUT_PATH
 	return true
@@ -757,6 +793,7 @@ collect_build_jobs :: proc(settings: ^Core.Project_Settings, profile: rbs.Profil
 	for e in settings.extensions {
 		if !e.enabled do continue
 		src := resolve_extension_source(e.name)
+		if !should_build_extension(e.name, profile.output, src) do continue
 		append(&jobs, Build_Job{e.name, "extension", profile, src})
 	}
 	for p in settings.plugins {
@@ -983,6 +1020,7 @@ exec_odin_cmd_cached :: proc(ctx: rbs.Context, cmd: rbs.Odin_Command, profile: r
 		fmt.printfln("  [cached] %s (no project or DLL changes)", exe_path)
 		cleanup_bin(profile)
 		copy_project_assets(profile)
+		prepare_headless_output(profile)
 		return nil
 	}
 	return rbs.exec_odin_cmd(ctx, cmd, profile)
@@ -1000,6 +1038,7 @@ components_need_rebuild :: proc(profile: rbs.Profile) -> bool {
 		if !m.enabled do continue
 		src := resolve_module_source(m.name)
 		if src == "" do continue
+		if !should_build_module(m.name, profile.output, src) do continue
 		dll_path := join_project_path(profile.output, fmt.tprintf("%s.dll", m.name))
 		if needs_rebuild(src, dll_path) do return true
 	}
@@ -1007,6 +1046,7 @@ components_need_rebuild :: proc(profile: rbs.Profile) -> bool {
 		if !e.enabled do continue
 		src := resolve_extension_source(e.name)
 		if src == "" do continue
+		if !should_build_extension(e.name, profile.output, src) do continue
 		dll_path := join_project_path(profile.output, fmt.tprintf("%s.dll", e.name))
 		if needs_rebuild(src, dll_path) do return true
 	}
@@ -1148,6 +1188,114 @@ copy_project_config :: proc(profile: rbs.Profile) {
 	}
 
 	fmt.printfln("  ../config -> %s/config", profile.output)
+
+	if profile_is_headless(profile.output) {
+		prepare_headless_output(profile)
+	}
+}
+
+// prepare_headless_output keeps the headless output dir consistent with the
+// profile: the copied project.toml disables components that are not built, and
+// stale DLLs from an older build are removed. Called from both the full
+// pre-build path (via copy_project_config) and the cached build path.
+prepare_headless_output :: proc(profile: rbs.Profile) {
+	if !profile_is_headless(profile.output) do return
+	write_headless_project_config(profile)
+	prune_headless_component_dlls(profile)
+	// No GPU module is built, so compiled shaders are dead weight in the
+	// server distribution. A fresh headless build never creates them; this
+	// clears any left behind by an older build.
+	remove_optional_dir(profile.output, "shaders")
+}
+
+// write_headless_project_config rewrites the copied project.toml so it matches
+// the DLLs RBS just built: GPU/UI/Editor modules and editor-only extensions are
+// disabled, and `required` is cleared alongside `enabled` because the runtime's
+// validate_entry_list rejects a required-but-disabled entry. Without this the
+// headless exe would abort at load on the missing required DLLs.
+write_headless_project_config :: proc(profile: rbs.Profile) {
+	filtered := project_config
+
+	filtered.modules = make([dynamic]Core.Component_Project_Entry, len(project_config.modules))
+	defer delete(filtered.modules)
+	for entry, i in project_config.modules {
+		filtered.modules[i] = entry
+		if contains_name(HEADLESS_SKIP_MODULES, entry.name) {
+			filtered.modules[i].enabled = false
+			filtered.modules[i].required = false
+		}
+	}
+
+	filtered.extensions = make([dynamic]Core.Component_Project_Entry, len(project_config.extensions))
+	defer delete(filtered.extensions)
+	for entry, i in project_config.extensions {
+		filtered.extensions[i] = entry
+		src := resolve_extension_source(entry.name)
+		if should_build_extension(entry.name, profile.output, src) do continue
+		filtered.extensions[i].enabled = false
+		filtered.extensions[i].required = false
+	}
+
+	text := Core.render_project_settings_toml(filtered)
+	defer delete(text)
+
+	config_dir := join_project_path(profile.output, "config")
+	defer delete(config_dir)
+	if mkdir_err := os.make_directory_all(config_dir); mkdir_err != nil {
+		fatal(fmt.aprintf("ERROR: Failed to create headless config dir:\n\n  %s\n  %v", config_dir, mkdir_err))
+	}
+
+	path := join_project_path(profile.output, "config/project.toml")
+	defer delete(path)
+	if write_err := os.write_entire_file(path, transmute([]byte)text); write_err != nil {
+		fatal(fmt.aprintf("ERROR: Failed to write headless config:\n\n  %s\n  %v", path, write_err))
+	}
+	fmt.printfln("  headless config: disabled GPU/UI/Editor entries in %s", path)
+}
+
+// prune_headless_component_dlls removes DLLs that a previous build left in
+// the headless output dir for components this profile no longer builds. The
+// runtime already ignores them (project.toml disables them), but a server
+// distribution should not ship GPU/UI/Editor binaries to begin with.
+prune_headless_component_dlls :: proc(profile: rbs.Profile) {
+	for m in project_config.modules {
+		if !m.enabled do continue
+		src := resolve_module_source(m.name)
+		if src == "" do continue
+		if should_build_module(m.name, profile.output, src) do continue
+		remove_optional_dll(profile.output, m.name)
+	}
+	for e in project_config.extensions {
+		if !e.enabled do continue
+		src := resolve_extension_source(e.name)
+		if src == "" do continue
+		if should_build_extension(e.name, profile.output, src) do continue
+		remove_optional_dll(profile.output, e.name)
+	}
+}
+
+@(private)
+remove_optional_dll :: proc(output, name: string) {
+	path := join_project_path(output, fmt.tprintf("%s.dll", name))
+	defer delete(path)
+	if !os.exists(path) do return
+	if rm_err := os.remove(path); rm_err != nil {
+		fmt.eprintfln("  [warn] could not remove stale %s: %v", path, rm_err)
+		return
+	}
+	fmt.printfln("  [remove] stale %s (not part of headless build)", path)
+}
+
+@(private)
+remove_optional_dir :: proc(output, name: string) {
+	path := join_project_path(output, name)
+	defer delete(path)
+	if !os.exists(path) do return
+	if rm_err := os.remove_all(path); rm_err != nil {
+		fmt.eprintfln("  [warn] could not remove stale %s: %v", path, rm_err)
+		return
+	}
+	fmt.printfln("  [remove] stale %s (not part of headless build)", path)
 }
 
 copy_project_scripts :: proc(profile: rbs.Profile) {
@@ -1591,7 +1739,11 @@ pre_build_release :: proc(ctx: rbs.Context, profile: rbs.Profile) {
 	// no-ops for source compatibility.
 	build_modules(&project_config, profile)
 
- 	compile_shaders(profile)
+	// Headless has no GPU module, so shader compilation is dead work on the
+	// server target.
+	if !profile_is_headless(profile.output) {
+		compile_shaders(profile)
+	}
 
 	copy_project_config(profile)
 
@@ -1614,6 +1766,11 @@ pre_build :: proc(ctx: rbs.Context, profile: rbs.Profile) {
 		pre_build_editor(ctx, profile)
 
 	case RELEASE_OUTPUT_PATH:
+		pre_build_release(ctx, profile)
+
+	case HEADLESS_OUTPUT_PATH, HEADLESS_LINUX_OUTPUT_PATH:
+		// Headless reuses the release pipeline (game modules, no editor).
+		// The scheduler additionally drops .GPU systems via BF_HEADLESS.
 		pre_build_release(ctx, profile)
 
 	case ASSET_CONVERTER_OUTPUT_PATH:
@@ -1785,6 +1942,58 @@ main :: proc() {
 	)
 
 	// ========================================================================
+	// HEADLESS PROFILE (host)
+	// ========================================================================
+	//
+	// Same executable with -define:BF_HEADLESS=true. Core's scheduler drops every
+	// system flagged .GPU (BF_GPU.SceneExtract.*, Render_Upload, Render_Submit,
+	// FramePresent) from the DAG before it is compiled. Builds/runs on the host so
+	// the headless path can be exercised on a workstation.
+	//
+	// Usage: rune run HEADLESS
+	//
+	rbs.add_profile(
+		&ctx,
+		"HEADLESS",
+		{
+			entry = "..",
+			flags = "-vet -o:speed -define:BF_HEADLESS=true",
+			mode = .Executable,
+			// Keep the output name free of spaces: rbs joins argv through bash on
+			// Linux, where an embedded space would split the -out: argument.
+			name = "Headless",
+			output = HEADLESS_OUTPUT_PATH,
+			arch = ODIN_ARCH,
+			os = ODIN_OS,
+		},
+	)
+
+	// ========================================================================
+	// HEADLESS_LINUX PROFILE (future server target)
+	// ========================================================================
+	//
+	// The deployable headless server: -target:linux_amd64 with the same
+	// -define:BF_HEADLESS=true, so GPU systems are compiled out of the DAG.
+	// Odin cannot cross-link to Linux from Windows; build this on a Linux host
+	// (or CI runner).
+	//
+	// Usage: rune build HEADLESS_LINUX
+	//
+	rbs.add_profile(
+		&ctx,
+		"HEADLESS_LINUX",
+		{
+			entry = "..",
+			flags = "-vet -o:speed -define:BF_HEADLESS=true",
+			mode = .Executable,
+			name = "BFServer",
+			output = HEADLESS_LINUX_OUTPUT_PATH,
+			arch = .amd64,
+			os = .Linux,
+		},
+	)
+
+	// ========================================================================
 	// ASSET_CONVERTER PROFILE
 	// ========================================================================
 	//
@@ -1926,6 +2135,22 @@ main :: proc() {
 
 	rbs.add_command(&ctx, "build", proc(ctx: rbs.Context, profile: rbs.Profile) {
 		exec_odin_cmd_cached(ctx, rbs.Odin_Command.Build, profile)
+	})
+
+	// ========================================================================
+	// TEST COMMAND (CI hook)
+	// ========================================================================
+	//
+	// `rune test` runs every package listed in test_runner.odin through
+	// `odin test` and exits non-zero if any package fails. It deliberately skips
+	// the module/DLL pre-build: the test packages compile directly.
+	//
+	// Usage: rune test
+	//
+	rbs.add_command(&ctx, "test", proc(ctx: rbs.Context, profile: rbs.Profile) {
+		_ = ctx
+		_ = profile
+		if !run_tests() do os.exit(1)
 	})
 
 // ========================================================================
