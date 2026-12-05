@@ -259,7 +259,7 @@ spawn_dense_lights_if_requested :: proc(frame_index: u64) {
 	center, radius := mth.aabb_center_radius(lo, hi)
 	scale := radius * radius
 
-	for i in 0 ..< count {
+	for _ in 0 ..< count {
 		// Uniform colour keeps the additive sum independent of pool order, so
 		// the parity capture is byte-stable.
 		desc := Engine.Light_Desc {
