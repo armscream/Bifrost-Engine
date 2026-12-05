@@ -403,17 +403,22 @@ bake_png_to_btex :: proc(
 	out_dir: string,
 ) -> Bake_Texture_Result {
 	pixels, width, height, res := decode_image_rgba8(png_path, context.allocator)
-	defer delete(pixels)
 	if res.error != .None {
+		delete(pixels)
 		fmt.eprintf("texture_baker: %s: %v\n", png_path, res.message)
 		return .Failed
 	}
 	if width == 0 || height == 0 {
+		delete(pixels)
 		fmt.eprintf("texture_baker: %s: decoder returned no pixels\n", png_path)
 		return .Failed
 	}
 
-	// Clamp dimensions.
+	// Clamp dimensions. When a clamp happens we free the decode buffer and take
+	// ownership of the downsampled copy; the single defer below then frees
+	// whichever buffer `pixels` ends up owning. (An earlier `defer delete`
+	// inside this block freed the clamped buffer while the mip chain still read
+	// it, which faulted on any texture larger than max_texture_size.)
 	max_size := max(ap.max_texture_size, 1)
 	if width > max_size || height > max_size {
 		fmt.printf("texture_baker: %s exceeds max_texture_size=%d; clamping\n", name, max_size)
@@ -425,9 +430,11 @@ bake_png_to_btex :: proc(
 			clamped_h = max_size
 			clamped_w = max(u32(width) * max_size / max(u32(height), 1), 1)
 		}
-		pixels, width, height = clamp_rgba8(pixels, width, height, clamped_w, clamped_h)
-		defer delete(pixels)
+		clamped, cw, ch := clamp_rgba8(pixels, width, height, clamped_w, clamped_h)
+		delete(pixels)
+		pixels, width, height = clamped, cw, ch
 	}
+	defer delete(pixels)
 
 	// Normal map convention. glTF stores the tangent space with +Y up in
 	// the green channel; some authoring tools ship the opposite. The
