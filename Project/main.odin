@@ -3,6 +3,7 @@ package Project
 import "core:fmt"
 import "core:os"
 import "core:path/filepath"
+import "core:strconv"
 import Engine "../Engine/src/Core"
 import mth "../Engine/src/Core/BF_Math"
 
@@ -192,9 +193,12 @@ load_default_map_if_present :: proc() {
 // BF_LIGHTS=1 spawns a point and spot light framed to the scene bounds.
 LIGHTS_SPAWNED: bool
 
-spawn_demo_lights_if_requested :: proc() {
+spawn_demo_lights_if_requested :: proc(frame_index: u64) {
 	if LIGHTS_SPAWNED do return
 	if !env_enabled("BF_LIGHTS") do return
+	// Anchor the lights to the fully streamed bounds: sizing them from a
+	// partially loaded scene made the demo image differ between runs.
+	if frame_index < 45 do return
 
 	stats: Engine.Renderer_Stats
 	if !Engine.engine_renderer_stats(&stats) || stats.models == 0 do return
@@ -226,7 +230,55 @@ spawn_demo_lights_if_requested :: proc() {
 	_ = Engine.engine_light_create(&spot)
 
 	LIGHTS_SPAWNED = true
-	fmt.println("[App] spawned demo point+spot lights (BF_LIGHTS)")
+	fmt.printfln(
+		"[App] spawned demo point+spot lights (BF_LIGHTS) center=%v radius=%f",
+		center, radius,
+	)
+}
+
+// BF_LIGHTS_DENSE=<n> spawns a tight cluster of point lights so one Forward+
+// tile column definitely overflows its admitted-light list. Every light sits
+// at the scene centre with a scene-sized range, so the columns that see the
+// scene admit all of them; the image must then match the full-scan fallback.
+DENSE_LIGHTS_SPAWNED: bool
+
+spawn_dense_lights_if_requested :: proc(frame_index: u64) {
+	if DENSE_LIGHTS_SPAWNED do return
+	// Wait for streaming to settle: the cluster is anchored to the scene
+	// bounds, and a partially loaded scene would move the lights between runs.
+	if frame_index < 45 do return
+	raw := os.get_env("BF_LIGHTS_DENSE", context.temp_allocator)
+	if len(raw) == 0 || raw == "0" do return
+	count, ok := strconv.parse_int(raw, 10)
+	if !ok || count <= 0 do return
+
+	stats: Engine.Renderer_Stats
+	if !Engine.engine_renderer_stats(&stats) || stats.models == 0 do return
+	lo, hi: [3]f32
+	if !Engine.engine_scene_bounds(&lo, &hi) do return
+	center, radius := mth.aabb_center_radius(lo, hi)
+	scale := radius * radius
+
+	for i in 0 ..< count {
+		// Uniform colour keeps the additive sum independent of pool order, so
+		// the parity capture is byte-stable.
+		desc := Engine.Light_Desc {
+			kind      = .Point,
+			position  = {center[0], center[1] + radius * 0.6, center[2]},
+			color     = {1.0, 0.86, 0.70},
+			// Keep the aggregate close to one demo point light so the capture
+			// does not saturate.
+			intensity = scale * 4.0 / f32(count),
+			range     = radius * 1.5,
+		}
+		_ = Engine.engine_light_create(&desc)
+	}
+
+	DENSE_LIGHTS_SPAWNED = true
+	fmt.printfln(
+		"[App] spawned %d dense point lights (BF_LIGHTS_DENSE) center=%v radius=%f",
+		count, center, radius,
+	)
 }
 
 // BF_PARTICLES=1 spawns an additive emitter above the scene for the GPU
@@ -277,7 +329,8 @@ on_pre_tick :: proc(dt: f32, frame_index: u64) {
 		update_camera_editor_look()
 		update_bench_cam_spin()
 	}
-	spawn_demo_lights_if_requested()
+	spawn_demo_lights_if_requested(frame_index)
+	spawn_dense_lights_if_requested(frame_index)
 	spawn_demo_particles_if_requested(frame_index)
 }
 
