@@ -12,7 +12,7 @@
 package Core
 
 EDITOR_EXTENSION_POINT_SERVICE_NAME :: "BF_Editor.ExtensionPoint"
-EDITOR_EXTENSION_POINT_VERSION      :: u32(7)
+EDITOR_EXTENSION_POINT_VERSION      :: u32(8)
 
 // Editor_Dock mirrors BF_Editor's DOCK enum. `Default` asks the editor to use
 // the tool's natural cell (Top for extension tools). `Center` docks the panel
@@ -80,6 +80,20 @@ Editor_Gizmo_Object_Update :: proc "c" (user: rawptr, state: ^UI_Gizmo3D_State)
 
 // Editor_Gizmo_Object_End is called when a drag of the shared gizmo ends.
 Editor_Gizmo_Object_End :: proc "c" (user: rawptr)
+
+// Editor_Pick_Provider lets an extension supply the viewport pick for objects
+// that have no pickable render mesh. The editor calls it with the unprojected
+// pointer ray after its own mesh pick misses; returning true selects the entity
+// written to `out_entity_index` exactly as if the user had clicked a MapDB
+// entity, so the Inspector, undo and the shared gizmo all apply. The level
+// extension uses it to make the heightfield terrain a normal selection.
+Editor_Pick_Provider :: proc "c" (
+	user: rawptr,
+	origin: [3]f32,
+	direction: [3]f32,
+	max_distance: f32,
+	out_entity_index: ^u32,
+) -> bool
 
 // Editor_Extension_Point is the service BF_Editor exposes. Procs take
 // `instance` so the editor can keep its state out of Core.
@@ -154,4 +168,12 @@ Editor_Extension_Point :: struct {
 	// viewport cell. It is false while a graph editor (or any other tab) covers
 	// the cell, so app-level camera movement never drives a hidden viewport.
 	viewport_active: proc "c" (instance: rawptr) -> bool,
+
+	// set_pick_provider installs (or clears, with `pick == nil`) the viewport
+	// pick provider. It returns false before the editor owns a selection.
+	set_pick_provider: proc "c" (
+		instance: rawptr,
+		user: rawptr,
+		pick: Editor_Pick_Provider,
+	) -> bool,
 }

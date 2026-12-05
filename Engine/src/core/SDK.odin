@@ -1173,6 +1173,20 @@ Renderer_Service_ABI :: struct {
 	particle_create:   proc(desc: ^Particle_Desc) -> Entity_Handle,
 	particle_destroy:  proc(entity: Entity_Handle) -> bool,
 	particle_update:   proc(entity: Entity_Handle, desc: ^Particle_Desc) -> bool,
+	// Solid editor overlay mesh: a world-space triangle list with the same
+	// vertex layout as the overlay lines, drawn depth-tested over the scene.
+	// Used for the authored terrain surface. A zero count clears.
+	overlay_mesh_set:   proc(vertices: [^]Overlay_Line_Vertex, count: u32) -> bool,
+	overlay_mesh_clear: proc(),
+	// Scene clip rect in normalized window space (0..1, top-left origin): the
+	// editor sets it to the viewport cell so world-space overlays cannot draw
+	// over the docked panels. A zero size means the whole window.
+	set_scene_clip:     proc(rect: [4]f32),
+	// Terrain surface material, appended so the ABI is never reordered. The
+	// terrain pipeline shades the authored heightfield with it: linear base
+	// colour, prototype world-aligned grid spacing in metres, and grid strength
+	// (0..1). This replaces the baked vertex-colour debug surface.
+	set_terrain_material: proc(base_color: [3]f32, grid_spacing: f32, grid_strength: f32),
 }
 
 @(private)

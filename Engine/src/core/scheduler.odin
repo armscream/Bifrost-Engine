@@ -308,6 +308,13 @@ Access_Mask :: struct {
 	words: [ACCESS_MASK_WORD_COUNT]u64,
 }
 
+// EDITOR_ACCESS_LEVEL_TERRAIN serialises two same-stage editor systems: the
+// level extension writes it when it mutates the heightfield, and BF_Editor's
+// UiStep reads it because its viewport pick calls the extension's terrain pick
+// provider. Without the edge the two could run concurrently and read the
+// heightfield while it is being sculpted or moved.
+EDITOR_ACCESS_LEVEL_TERRAIN :: u32(240)
+
 access_mask_empty :: #force_inline proc() -> Access_Mask {
 	return {}
 }
