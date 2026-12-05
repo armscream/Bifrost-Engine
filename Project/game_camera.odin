@@ -16,7 +16,15 @@ CAMERA_HANDLE:   Engine.Entity_Handle
 CAMERA_READY:    bool
 CAMERA_DESC:     Engine.Camera_Desc
 CAMERA_SPEED:    f32 = 12.0
-CAMERA_FRAME_MODELS: u32
+// Bounds the camera was last framed to. Reframing is driven by the scene AABB
+// changing, not by the model count: a skinned model can resolve against a store
+// whose count already includes it, so a count guard latches the first fit.
+CAMERA_FRAME_MIN: [3]f32
+CAMERA_FRAME_MAX: [3]f32
+CAMERA_HAS_FRAME: bool
+// Frames spent waiting for the streaming queue before framing anyway.
+CAMERA_SETTLE_FRAMES: u32
+CAMERA_SETTLE_MAX_FRAMES :: u32(240)
 
 // RMB captures the pointer and feeds relative motion into yaw/pitch; the
 // target is reconstructed from the angles so the view distance stays constant.
@@ -81,13 +89,22 @@ create_camera_from_scene_bounds :: proc() {
 	if !Engine.engine_renderer_stats(&stats) || (stats.models == 0 && stats.instances == 0) do return
 	// Readback parity needs the first framed camera so both paths see the same bounds.
 	if CAMERA_READY && readback_cam_lock() do return
-	if CAMERA_READY && stats.models == CAMERA_FRAME_MODELS do return
 	lo, hi: [3]f32
 	if !Engine.engine_scene_bounds(&lo, &hi) do return
 	// Wait for real model bounds. A degenerate box means the model has not
-	// resolved yet; framing it would lock the camera to the origin forever
-	// (the model-count guard below then prevents a second attempt).
+	// resolved yet; framing it would lock the camera to the origin.
 	if mth.vec3_len(mth.vec3_sub(hi, lo)) < 1e-4 do return
+	// The first fit waits for the streaming queue to settle: fitting a partially
+	// resident scene leaves the camera on a subset of it. Bounded so a stuck
+	// asset cannot suppress framing forever, and skipped under readback where
+	// both visibility arms must freeze the same frame.
+	if !CAMERA_READY && stats.pending_assets > 0 && !readback_cam_lock() {
+		if CAMERA_SETTLE_FRAMES < CAMERA_SETTLE_MAX_FRAMES {
+			CAMERA_SETTLE_FRAMES += 1
+			return
+		}
+	}
+	if CAMERA_READY && camera_bounds_close(lo, hi) do return
 	center, radius := mth.aabb_center_radius(lo, hi)
 
 	// Fit the bounding sphere at the vertical FOV, sitting on +Z (the glTF
@@ -117,13 +134,28 @@ create_camera_from_scene_bounds :: proc() {
 	}
 	if CAMERA_READY {
 		CAMERA_DESC = desc
-		CAMERA_FRAME_MODELS = stats.models
+		CAMERA_FRAME_MIN = lo
+		CAMERA_FRAME_MAX = hi
+		CAMERA_HAS_FRAME = true
+		CAMERA_SETTLE_FRAMES = 0
 		camera_sync_angles_from_desc()
 		fmt.println(
 			"[App] camera framed ", stats.models, " model(s): pos=", desc.position,
 			" target=", desc.target,
 		)
 	}
+}
+
+// camera_bounds_close ignores sub-5%-of-radius drift so a walking character does
+// not re-fit the camera every frame, while a streamed level (which changes the
+// extent materially) still triggers a reframe.
+camera_bounds_close :: proc(lo, hi: [3]f32) -> bool {
+	if !CAMERA_HAS_FRAME do return false
+	center0, radius0 := mth.aabb_center_radius(CAMERA_FRAME_MIN, CAMERA_FRAME_MAX)
+	center1, radius1 := mth.aabb_center_radius(lo, hi)
+	tolerance := max(radius0, f32(1e-3)) * 0.05
+	return mth.vec3_len(mth.vec3_sub(center0, center1)) <= tolerance &&
+	       abs(radius1 - radius0) <= tolerance
 }
 
 camera_sync_angles_from_desc :: proc() {
