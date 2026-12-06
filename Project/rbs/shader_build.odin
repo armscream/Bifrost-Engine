@@ -32,6 +32,7 @@ import "core:path/filepath"
 import "core:strconv"
 import "core:strings"
 import "core:sync"
+import sysinfo "core:sys/info"
 import "core:thread"
 
 import "../../Engine/src/Tools/rbs"
@@ -294,74 +295,98 @@ Glslang_Probe :: enum {
 }
 GLSLANG_PROBE_VALUE := Glslang_Probe.Unknown
 
-// glslang_validator_available probes PATH + VULKAN_SDK for the
-// glslangValidator executable. Cached after the first probe per
-// build session.
+// GLSLANG_EXECUTABLE holds the absolute path resolved by the probe so the
+// compiler can be invoked directly. Using the resolved path also covers the
+// case where glslangValidator lives in VULKAN_SDK/Bin but is not on PATH - the
+// old code always invoked the bare name and would have failed there.
+GLSLANG_EXECUTABLE: string
+
+// glslang_validator_available probes VULKAN_SDK/VK_SDK_PATH first (one stat),
+// then PATH, for the glslangValidator executable. Cached after the first probe.
 glslang_validator_available :: proc() -> bool {
 	if GLSLANG_PROBE_VALUE != .Unknown {
 		return GLSLANG_PROBE_VALUE == .Available
 	}
 
-	candidates := []string{"glslangValidator", "glslangValidator.exe"}
-	for c in candidates {
-		probe_path, ok := os.lookup_env_alloc("PATH", context.allocator)
-		if !ok || len(probe_path) == 0 do continue
-		defer delete(probe_path)
-
-		for dir in strings.split(probe_path, string(os.Path_Separator_String)) {
-			full, _ := filepath.join({dir, c}, context.allocator)
-			defer delete(full)
-			if len(full) > 0 && os.exists(full) {
-				GLSLANG_PROBE_VALUE = .Available
-				return true
-			}
-		}
-	}
-
+	// The SDK installs to a known root; checking it first avoids scanning every
+	// PATH entry (each check is an antivirus-scanned stat on Windows).
 	sdk_envs := []string{"VULKAN_SDK", "VK_SDK_PATH"}
 	for env in sdk_envs {
 		sdk, ok := os.lookup_env_alloc(env, context.allocator)
-		if !ok || len(sdk) == 0 do continue
-		defer delete(sdk)
+		if !ok || len(sdk) == 0 {
+			delete(sdk)
+			continue
+		}
 
 		candidate, _ := filepath.join({sdk, "Bin", "glslangValidator.exe"}, context.allocator)
-		defer delete(candidate)
+		delete(sdk)
 		if len(candidate) > 0 && os.exists(candidate) {
+			GLSLANG_EXECUTABLE = candidate
 			GLSLANG_PROBE_VALUE = .Available
 			return true
 		}
+		delete(candidate)
+	}
+
+	candidates := []string{"glslangValidator", "glslangValidator.exe"}
+	for c in candidates {
+		probe_path, ok := os.lookup_env_alloc("PATH", context.allocator)
+		if !ok || len(probe_path) == 0 {
+			delete(probe_path)
+			continue
+		}
+
+		for dir in strings.split(probe_path, string(os.Path_Separator_String)) {
+			full, _ := filepath.join({dir, c}, context.allocator)
+			if len(full) > 0 && os.exists(full) {
+				delete(probe_path)
+				GLSLANG_EXECUTABLE = full
+				GLSLANG_PROBE_VALUE = .Available
+				return true
+			}
+			delete(full)
+		}
+		delete(probe_path)
 	}
 
 	GLSLANG_PROBE_VALUE = .Missing
 	return false
 }
 
-// output_exists checks whether the .spv output is on disk for the
-// given shader.
-output_exists :: proc(profile: rbs.Profile, s: rcp.Shader_Info) -> bool {
-	abs := strings.join({profile.output, s.output}, "/")
-	defer delete(abs)
-	return os.exists(abs)
+// glslang_executable returns the resolved compiler path, falling back to the
+// bare name (resolved through PATH) if probing was skipped.
+glslang_executable :: proc() -> string {
+	if len(GLSLANG_EXECUTABLE) > 0 do return GLSLANG_EXECUTABLE
+	return "glslangValidator"
 }
+
+// output_exists was retired: rcp.process_shader now returns an explicit
+// Cached/Compiled/Failed status, so the driver no longer needs to infer what
+// happened from the presence of the .spv.
 
 
 // ============================================================================
 // PARALLEL SHADER COMPILE
 // ============================================================================
 //
-// Each glslangValidator invocation is independent, so shader compile
-// is trivially parallelisable. Workers pull from a shared job list,
-// drive rcp.process_shader (which already does its own hash-cache
-// check + .spv write), and atomically bump the compiled/failed
-// counters. The output_exists read/write pair is guarded by a mutex
-// so the [Shader] Processing log line doesn't interleave with itself.
+// Each glslangValidator invocation is independent, so shader compile is
+// trivially parallelisable. Workers pull from a shared job list and call
+// rcp.process_shader, which does its own content-cache probe and only invokes
+// the compiler when the source/include digest changed. The returned status
+// drives the counters, so "cached" vs "compiled" reflects what actually
+// happened (the old driver inferred it from output existence, which labelled a
+// recompiled shader as cached).
 //
-// Tune with RUNE_SHADER_PARALLELISM (default 8). On a 4-core box the
-// 15-shader set drops from ~12s serial to ~3s parallel.
+// The probe is read-only and the cache entry is written after a successful
+// compile, so an interrupted build never poisons the cache.
+//
+// Workers default to the logical core count: glslangValidator is one
+// single-threaded process per shader. Override with RUNE_SHADER_PARALLELISM=N.
 
 Shader_Job :: struct {
-	profile: rbs.Profile,
-	info:    rcp.Shader_Info,
+	profile:  rbs.Profile,
+	info:     rcp.Shader_Info,
+	compiler: string,
 }
 
 Shader_Job_Context :: struct {
@@ -369,7 +394,6 @@ Shader_Job_Context :: struct {
 	next_idx: ^int,
 	compiled: ^int,
 	failed:   ^int,
-	output_mu: ^sync.Mutex,
 }
 
 shader_compile_worker :: proc(ctx: Shader_Job_Context) {
@@ -381,36 +405,28 @@ shader_compile_worker :: proc(ctx: Shader_Job_Context) {
 		if idx >= len(ctx.jobs^) do return
 		job := &ctx.jobs^[idx]
 
-		sync.mutex_lock(ctx.output_mu)
-		had_output := output_exists(job.profile, job.info)
-		rcp.log_processor(.Shader, job.info.path, "")
-		sync.mutex_unlock(ctx.output_mu)
-
-		rcp.process_shader(job.profile, job.info)
-
-		sync.mutex_lock(ctx.output_mu)
-		has_output := output_exists(job.profile, job.info)
-		if !had_output {
-			if has_output {
-				sync.atomic_add(ctx.compiled, 1)
-			} else {
-				sync.atomic_add(ctx.failed, 1)
-			}
+		switch rcp.process_shader(job.profile, job.info, job.compiler) {
+		case .Compiled:
+			sync.atomic_add(ctx.compiled, 1)
+		case .Failed:
+			sync.atomic_add(ctx.failed, 1)
+		case .Cached:
 		}
-		sync.mutex_unlock(ctx.output_mu)
 	}
 }
 
 detect_shader_parallelism :: proc() -> int {
-	// RUNE_SHADER_PARALLELISM wins; default 4.
-	//
-	// Empirically: 15 shaders on a 4-core box. 1 worker = ~22s,
-	// 4 workers = ~12s, 8 workers = ~25s (regression from I/O and
-	// glslangValidator startup contention). 4 is the sweet spot for
-	// this workload; override with RUNE_SHADER_PARALLELISM=N.
+	// RUNE_SHADER_PARALLELISM wins.
 	if v := os.get_env("RUNE_SHADER_PARALLELISM", context.allocator); len(v) > 0 {
 		defer delete(v)
 		if n, ok := strconv.parse_int(v); ok && n > 0 do return n
+	}
+
+	// glslangValidator is a single-threaded process per shader, so the logical
+	// core count is the natural ceiling. Cap it to bound process/AV/I-O
+	// contention on many-core machines.
+	if _, logical, ok := sysinfo.cpu_core_count(); ok && logical > 0 {
+		return min(logical, 16)
 	}
 	return 4
 }
@@ -418,8 +434,9 @@ detect_shader_parallelism :: proc() -> int {
 run_shaders_parallel :: proc(discovered: ^Discover_Result, profile: rbs.Profile) {
 	jobs := make([dynamic]Shader_Job, context.allocator)
 	defer delete(jobs)
+	compiler := glslang_executable()
 	for i in 0 ..< discovered.count {
-		append(&jobs, Shader_Job{profile, discovered.infos[i]})
+		append(&jobs, Shader_Job{profile, discovered.infos[i], compiler})
 	}
 
 	n := detect_shader_parallelism()
@@ -430,25 +447,23 @@ run_shaders_parallel :: proc(discovered: ^Discover_Result, profile: rbs.Profile)
 	if n == 1 {
 		compiled, failed: int
 		for j in jobs {
-			had := output_exists(j.profile, j.info)
-			rcp.process_shader(j.profile, j.info)
-			has := output_exists(j.profile, j.info)
-			if !had { if has { compiled += 1 } else { failed += 1 } }
+			switch rcp.process_shader(j.profile, j.info, j.compiler) {
+			case .Compiled: compiled += 1
+			case .Failed:   failed += 1
+			case .Cached:
+			}
 		}
-		fmt.printfln("  Result: %d compiled, %d cached, %d failed",
-			compiled, len(jobs) - compiled - failed, failed)
-		if failed > 0 do fmt.eprintfln("  [warn] %d shader(s) failed to compile", failed)
+		report_shader_result(len(jobs), compiled, failed)
 		return
 	}
 
-	fmt.printfln("[rbs] compiling %d shader(s) with %d workers", len(jobs), n)
+	fmt.printfln("[rbs] checking %d shader source(s) with %d worker(s)", len(jobs), n)
 
 	compiled, failed: int
 	next_idx := new(int, context.allocator)
 	defer free(next_idx, context.allocator)
 
-	output_mu: sync.Mutex
-	ctx := Shader_Job_Context{&jobs, next_idx, &compiled, &failed, &output_mu}
+	ctx := Shader_Job_Context{&jobs, next_idx, &compiled, &failed}
 
 	threads: [dynamic]^thread.Thread
 	defer delete(threads)
@@ -460,7 +475,16 @@ run_shaders_parallel :: proc(discovered: ^Discover_Result, profile: rbs.Profile)
 		thread.destroy(t)
 	}
 
-	fmt.printfln("  Result: %d compiled, %d cached, %d failed",
-		compiled, len(jobs) - compiled - failed, failed)
-	if failed > 0 do fmt.eprintfln("  [warn] %d shader(s) failed to compile; check the output above.", failed)
+	report_shader_result(len(jobs), compiled, failed)
+}
+
+@(private="file")
+report_shader_result :: proc(total, compiled, failed: int) {
+	cached := total - compiled - failed
+	fmt.printfln("  Result: %d compiled, %d cached, %d failed", compiled, cached, failed)
+	if failed > 0 {
+		fmt.eprintfln("  [warn] %d shader(s) failed to compile; see the output above.", failed)
+	} else if compiled == 0 {
+		fmt.printfln("  [cached] all %d shader(s) up to date", total)
+	}
 }

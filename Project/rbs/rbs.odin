@@ -9,6 +9,7 @@ import "core:strings"
 import "core:sync"
 import "core:thread"
 import "core:time"
+import "base:runtime"
 
 import "../../Engine/src/Tools/rbs"
 import toml_serializer "../../Engine/src/dependencies/toml_serializer"
@@ -608,7 +609,45 @@ module_manifest_flag :: proc(source_dir, name, flag: string) -> bool {
 
 SOURCE_EXTS :: []string{".odin"}
 
+// The source-mtime walk is memoized per absolute root for the life of the
+// process: one build checks Core, Shared and every component tree several times
+// (exe staleness, component staleness, then each build job), and sources do not
+// change during a single `rune` invocation. `prefetch_source_mtimes` fills the
+// memo in parallel so the later checks are pure lookups.
+@(private)
+MTIME_CACHE_MUTEX: sync.Mutex
+@(private)
+MTIME_CACHE: map[string]time.Time
+
+@(private)
+source_mtime_key :: proc(root: string) -> string {
+	abs, err := filepath.abs(root, context.allocator)
+	if err != nil do return strings.clone(root)
+	defer delete(abs)
+	return strings.clone(abs)
+}
+
 walk_max_source_mtime :: proc(root: string) -> time.Time {
+	key := source_mtime_key(root)
+	defer delete(key)
+
+	sync.mutex_lock(&MTIME_CACHE_MUTEX)
+	cached, ok := MTIME_CACHE[key]
+	sync.mutex_unlock(&MTIME_CACHE_MUTEX)
+	if ok do return cached
+
+	value := walk_max_source_mtime_uncached(root)
+
+	sync.mutex_lock(&MTIME_CACHE_MUTEX)
+	defer sync.mutex_unlock(&MTIME_CACHE_MUTEX)
+	if MTIME_CACHE == nil do MTIME_CACHE = make(map[string]time.Time)
+	if existing, present := MTIME_CACHE[key]; present do return existing
+	MTIME_CACHE[strings.clone(key)] = value
+	return value
+}
+
+@(private)
+walk_max_source_mtime_uncached :: proc(root: string) -> time.Time {
 	// time.Time zero value is "very old" — safe as initial accumulator.
 	max_mt: time.Time
 
@@ -665,6 +704,69 @@ walk_max_source_mtime :: proc(root: string) -> time.Time {
 		delete(entries)
 	}
 	return max_mt
+}
+
+@(private)
+Prefetch_Context :: struct {
+	roots: ^[dynamic]string,
+	next:  ^int,
+}
+
+@(private)
+prefetch_worker :: proc(ctx: Prefetch_Context) {
+	for {
+		idx := sync.atomic_add(ctx.next, 1)
+		if idx >= len(ctx.roots^) do return
+		_ = walk_max_source_mtime(ctx.roots^[idx])
+	}
+}
+
+// prefetch_source_mtimes walks `roots` in parallel and memoizes each result so
+// the serial staleness checks that follow become cheap lookups. Roots already
+// in the memo (or empty/duplicate entries) are skipped.
+@(private="package")
+prefetch_source_mtimes :: proc(roots: []string) {
+	pending: [dynamic]string
+	defer delete(pending)
+
+	for root in roots {
+		if len(root) == 0 do continue
+
+		duplicate := false
+		for seen in pending do if seen == root { duplicate = true; break }
+		if duplicate do continue
+
+		key := source_mtime_key(root)
+		sync.mutex_lock(&MTIME_CACHE_MUTEX)
+		_, cached := MTIME_CACHE[key]
+		sync.mutex_unlock(&MTIME_CACHE_MUTEX)
+		delete(key)
+		if cached do continue
+
+		append(&pending, root)
+	}
+
+	if len(pending) == 0 do return
+
+	n := detect_parallelism()
+	if n > len(pending) do n = len(pending)
+	if n <= 1 {
+		for root in pending do _ = walk_max_source_mtime(root)
+		return
+	}
+
+	next: int
+	ctx := Prefetch_Context{&pending, &next}
+
+	threads: [dynamic]^thread.Thread
+	defer delete(threads)
+	for _ in 0 ..< n {
+		append(&threads, thread.create_and_start_with_poly_data(ctx, prefetch_worker))
+	}
+	for t in threads {
+		thread.join(t)
+		thread.destroy(t)
+	}
 }
 
 @(private)
@@ -903,10 +1005,28 @@ exe_max_dep_mtime :: proc(project_root, profile_output: string) -> time.Time {
 	// formats DIRECTLY - they are not DLLs - so a change in those sources
 	// has to invalidate the cached executable. Without this the engine
 	// keeps running against a stale Core after a Core-only edit.
+	//
+	// Warm Core/Shared and every component source tree in parallel: the
+	// accumulation below and the later per-component checks then read the memo
+	// instead of re-walking the same trees.
 	core_rels := []string {
 		"../../Engine/src/Core",
 		"../../Engine/src/Shared",
 	}
+
+	prefetch_roots: [dynamic]string
+	defer delete(prefetch_roots)
+	append(&prefetch_roots, core_rels[0], core_rels[1])
+	for m in project_config.modules {
+		if !m.enabled do continue
+		if src := resolve_module_source(m.name); src != "" do append(&prefetch_roots, src)
+	}
+	for e in project_config.extensions {
+		if !e.enabled do continue
+		if src := resolve_extension_source(e.name); src != "" do append(&prefetch_roots, src)
+	}
+	prefetch_source_mtimes(prefetch_roots[:])
+
 	for core_rel in core_rels {
 		core_mt := walk_max_source_mtime(core_rel)
 		if time.diff(max_mt, core_mt) > 0 {
@@ -1034,6 +1154,27 @@ exec_odin_cmd_cached :: proc(ctx: rbs.Context, cmd: rbs.Odin_Command, profile: r
 // component build entirely and the engine would keep loading a DLL that
 // was compiled against a different Core.
 components_need_rebuild :: proc(profile: rbs.Profile) -> bool {
+	// Warm every component / Core source mtime in parallel so the
+	// per-component needs_rebuild calls below are memo lookups. On the
+	// cached-build path exe_max_dep_mtime has already warmed these, making this
+	// a cheap no-op.
+	roots: [dynamic]string
+	defer delete(roots)
+	append(&roots, "../../Engine/src/Core", "../../Engine/src/Shared")
+	for m in project_config.modules {
+		if !m.enabled do continue
+		if src := resolve_module_source(m.name); src != "" do append(&roots, src)
+	}
+	for e in project_config.extensions {
+		if !e.enabled do continue
+		if src := resolve_extension_source(e.name); src != "" do append(&roots, src)
+	}
+	for p in project_config.plugins {
+		if !p.enabled do continue
+		if src := resolve_plugin_source(p.name); src != "" do append(&roots, src)
+	}
+	prefetch_source_mtimes(roots[:])
+
 	for m in project_config.modules {
 		if !m.enabled do continue
 		src := resolve_module_source(m.name)
@@ -1116,6 +1257,14 @@ build_modules :: proc(settings: ^Core.Project_Settings, profile: rbs.Profile) {
 		fmt.println("  [skip] no enabled components to build")
 		return
 	}
+
+	// Warm source mtimes in parallel before the worker pool dispatches jobs, so
+	// each job's needs_rebuild is a memo lookup rather than a fresh tree walk.
+	roots: [dynamic]string
+	defer delete(roots)
+	for j in jobs do append(&roots, j.source_dir)
+	append(&roots, "../../Engine/src/Core", "../../Engine/src/Shared")
+	prefetch_source_mtimes(roots[:])
 
 	run_build_jobs_parallel(jobs, detect_parallelism())
 }
@@ -1333,38 +1482,115 @@ copy_project_assets :: proc(profile: rbs.Profile) {
 	fmt.println("Copying project assets")
 	fmt.println("--------------------------------------------------")
 
-	// The cooked asset tree (import/) is what the runtime loads. It has
-	// to be refreshed from the source tree on every build: a stale copy
-	// next to the executable silently serves old meshes, which is
-	// indistinguishable from "the cook is broken".
+	if !sync_project_assets(profile, true) do fatal(fmt.aprintf("ERROR: Failed to copy the project asset trees into %s", profile.output))
+
+	if os.exists("../import") do fmt.printfln("  ../import -> %s/import", profile.output)
+	if os.exists("../assets") do fmt.printfln("  ../assets -> %s/assets", profile.output)
+}
+
+// sync_project_assets mirrors the cooked (../import) and raw (../assets) trees
+// into the profile output. Both copies are content-checked (size + mtime), so a
+// watcher can call this repeatedly without rewriting unchanged payloads. When
+// `prune` is set, destination files with no source counterpart are removed.
+// Serialized because the live watcher and the post-build sync can overlap.
+@(private)
+ASSET_SYNC_MUTEX: sync.Mutex
+
+@(private)
+sync_project_assets :: proc(profile: rbs.Profile, prune: bool) -> bool {
+	sync.mutex_lock(&ASSET_SYNC_MUTEX)
+	defer sync.mutex_unlock(&ASSET_SYNC_MUTEX)
+
+	ok := true
 	if os.exists("../import") {
-		import_err := rbs.copy(profile, "../import", "import")
-		if import_err != nil {
-			fatal(fmt.aprintf("ERROR: Failed to copy the cooked asset tree:\n\n  Source: ../import\n  Destination: %s/import\n  Error: %s", profile.output, import_err))
+		if import_err := rbs.copy_parallel(profile, "../import", "import", prune = prune); import_err != nil {
+			fmt.eprintfln("ERROR: Failed to copy the cooked asset tree:\n  Source: ../import\n  Destination: %s/import\n  Error: %s", profile.output, import_err)
+			ok = false
 		}
 	}
+	if os.exists("../assets") {
+		if assets_err := rbs.copy_parallel(profile, "../assets", "assets", prune = prune); assets_err != nil {
+			fmt.eprintfln("ERROR: Failed to copy project assets:\n  Source: ../assets\n  Destination: %s/assets\n  Error: %s", profile.output, assets_err)
+			ok = false
+		}
+	}
+	return ok
+}
 
-	if !os.exists("../assets") {
-		fmt.println("  WARNING: ../assets does not exist; skipping assets copy.")
+// ============================================================================
+// LIVE ASSET WATCHER
+// ============================================================================
+//
+// `rune run` keeps the runtime asset tree current while the program is alive,
+// not just after it exits. The editor's Open Level reads the bin/<profile>
+// copy, so a .bmap baked (or an asset re-cooked) while the editor is open must
+// reach that copy before the user picks it.
+//
+// The watcher is a background thread that re-runs the same content-checked
+// mirror the build uses. Unchanged files are skipped by size + mtime, so a
+// tick over a 70 MB HDR costs a stat, not a copy.
+
+// ASSET_WATCH_INTERVAL is the poll period. The sync walks both source trees
+// (~4k files) doing a stat per file; at 750ms that is a constant metadata load
+// while the engine or editor is running. 1.5s halves it and still feels instant
+// when a baker writes a new asset.
+ASSET_WATCH_INTERVAL :: 1500 * time.Millisecond
+
+@(private)
+Asset_Watch_State :: struct {
+	mutex: sync.Mutex,
+	stop:  bool,
+}
+
+@(private)
+ASSET_WATCH_STATE: Asset_Watch_State
+
+@(private)
+asset_watch_stop_requested :: proc() -> bool {
+	sync.mutex_lock(&ASSET_WATCH_STATE.mutex)
+	defer sync.mutex_unlock(&ASSET_WATCH_STATE.mutex)
+	return ASSET_WATCH_STATE.stop
+}
+
+@(private)
+asset_watch_worker :: proc(profile: ^rbs.Profile) {
+	context = runtime.default_context()
+	for !asset_watch_stop_requested() {
+		time.sleep(ASSET_WATCH_INTERVAL)
+		if asset_watch_stop_requested() do break
+		// No prune while the engine is live: just keep new/changed files in step.
+		_ = sync_project_assets(profile^, false)
+	}
+}
+
+// run_with_asset_watch syncs once before the program starts, then keeps
+// syncing until it exits. Tool profiles have no runtime asset tree, so they
+// run unwatched.
+@(private)
+run_with_asset_watch :: proc(ctx: rbs.Context, profile: rbs.Profile) {
+	if profile.output == ASSET_CONVERTER_OUTPUT_PATH {
+		rbs.exec_odin_cmd(ctx, .Run, profile)
 		return
 	}
 
-	err := rbs.copy(profile, "../assets", "assets")
+	copy_project_assets(profile)
 
-	if err != nil {
-		fatal(
-			fmt.aprintf(
-				"ERROR: Failed to copy project assets:\n\n" +
-				"  Source: ../assets\n" +
-				"  Destination: %s/assets\n" +
-				"  Error: %s",
-				profile.output,
-				err,
-			),
-		)
+	sync.mutex_lock(&ASSET_WATCH_STATE.mutex)
+	ASSET_WATCH_STATE.stop = false
+	sync.mutex_unlock(&ASSET_WATCH_STATE.mutex)
+
+	// Thread entry arguments must fit in a few machine words; a pointer does.
+	profile_local := profile
+	watch := thread.create_and_start_with_poly_data(&profile_local, asset_watch_worker)
+	defer {
+		sync.mutex_lock(&ASSET_WATCH_STATE.mutex)
+		ASSET_WATCH_STATE.stop = true
+		sync.mutex_unlock(&ASSET_WATCH_STATE.mutex)
+		thread.join(watch)
+		thread.destroy(watch)
 	}
 
-	fmt.printfln("  ../assets -> %s/assets", profile.output)
+	rbs.exec_odin_cmd(ctx, .Run, profile)
 }
 
 
@@ -2120,14 +2346,14 @@ main :: proc() {
 	// DEFAULT RUN COMMAND
 	// ========================================================================
 	rbs.add_command(&ctx, "", proc(ctx: rbs.Context, profile: rbs.Profile) {
-		rbs.exec_odin_cmd(ctx, .Run, profile)
+		run_with_asset_watch(ctx, profile)
 	})
 
 	// ========================================================================
 	// RUN COMMAND
 	// ========================================================================
 	rbs.add_command(&ctx, "run", proc(ctx: rbs.Context, profile: rbs.Profile) {
-		rbs.exec_odin_cmd(ctx, .Run, profile)
+		run_with_asset_watch(ctx, profile)
 	})
 	// ========================================================================
 	// BUILD COMMAND

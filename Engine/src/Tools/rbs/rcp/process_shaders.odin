@@ -93,9 +93,13 @@ Shader_Info :: struct {
 }
 
 // SHADER_EXTENSIONS lists the extensions rbs discovers when walking the
-// shader trees.
+// shader trees. It must stay in sync with stage_from_extension: a stage the
+// parser understands but the walker does not is silently never compiled.
 @(private="file")
-SHADER_EXTENSIONS :: []string{".comp", ".vert", ".frag", ".geom", ".tesc", ".tese", ".task", ".mesh"}
+SHADER_EXTENSIONS :: []string{
+    ".comp", ".vert", ".frag", ".geom", ".tesc", ".tese", ".task", ".mesh",
+    ".rgen", ".rmiss", ".rchit", ".rint", ".rcall",
+}
 
 // is_shader_file returns true if the path ends in one of the
 // recognised shader extensions.
@@ -123,20 +127,46 @@ shader_output_path :: proc(source: string) -> string {
     return fmt.aprintf("shaders/%s.spv", rel)
 }
 
+// Process_Status is the outcome of processing one shader source.
+Process_Status :: enum {
+    Cached,   // output was already current; no compiler ran
+    Compiled, // glslangValidator ran and produced a fresh .spv
+    Failed,   // the compiler ran but did not produce usable output
+}
+
 // process_shader compiles one shader to SPIR-V under
-// `<profile.output>/<shader.output>`. The hash cache
-// (cache.odin) short-circuits when both the source content hash and
-// the .spv output already match.
-process_shader :: proc(p: rbs.Profile, shader: Shader_Info) {
+// `<profile.output>/<shader.output>`. The content cache (cache.odin)
+// short-circuits when the source + include digest and the .spv are both
+// current. The cache entry is written only after a successful compile, so a
+// failure can never be mistaken for a cache hit.
+process_shader :: proc(
+    p: rbs.Profile,
+    shader: Shader_Info,
+    compiler := "glslangValidator",
+) -> Process_Status {
     output_abs := strings.join({p.output, shader.output}, "/")
     defer delete(output_abs)
 
-    if check_cache(shader.path, output_abs) do return
+    digest, is_current := shader_cache_check(shader.path, output_abs)
+    if is_current {
+        delete(digest)
+        return .Cached
+    }
 
+    compiled := false
     switch shader.format {
     case .SPIR_V:
-        process_spirv(p, shader, output_abs)
+        compiled = process_spirv(p, shader, output_abs, compiler)
     }
+
+    if !compiled {
+        delete(digest)
+        return .Failed
+    }
+
+    shader_cache_store(shader.path, output_abs, digest)
+    delete(digest)
+    return .Compiled
 }
 
 // to_forward_slash replaces backslashes with forward slashes.
@@ -166,7 +196,12 @@ absolute_include_root :: proc(rel: string) -> string {
 // `#include "Includes/Core.glsl"` resolves identically to the
 // runtime linker.
 @(private="file")
-process_spirv :: proc(p: rbs.Profile, shader: Shader_Info, output_abs: string) {
+process_spirv :: proc(
+    p: rbs.Profile,
+    shader: Shader_Info,
+    output_abs: string,
+    compiler: string,
+) -> bool {
     log_processor(.Shader, shader.path, output_abs)
 
     // Ensure the output subdirectory exists.
@@ -174,7 +209,7 @@ process_spirv :: proc(p: rbs.Profile, shader: Shader_Info, output_abs: string) {
     if !os.exists(output_dir) {
         if mk_err := os.make_directory_all(output_dir); mk_err != nil {
             fmt.eprintfln("Failed to create shader output directory %s: %v", output_dir, mk_err)
-            return
+            return false
         }
     }
 
@@ -201,7 +236,7 @@ process_spirv :: proc(p: rbs.Profile, shader: Shader_Info, output_abs: string) {
     stage_flag := stage_to_glslang_flag(shader.stage)
     if stage_flag == "" {
         fmt.eprintfln("Unknown shader stage for %s", shader.path)
-        return
+        return false
     }
 
     // Build argv in a [dynamic]string (heap-backed) instead of a
@@ -211,7 +246,7 @@ process_spirv :: proc(p: rbs.Profile, shader: Shader_Info, output_abs: string) {
     // backing as a read-only constant. [dynamic] gives us a normal
     // heap allocation that delete() can safely free.
     argv_buf: [dynamic]string
-    append(&argv_buf, "glslangValidator")
+    append(&argv_buf, compiler)
     append(&argv_buf, "-V")
     append(&argv_buf, "--target-env", "vulkan1.3")
     append(&argv_buf, "-S", stage_flag)
@@ -226,12 +261,21 @@ process_spirv :: proc(p: rbs.Profile, shader: Shader_Info, output_abs: string) {
     defer delete(script)
 
     // Remove the previous SPIR-V up front. glslang leaves the old file in
-    // place when compilation fails, and `check_cache` has already committed
-    // the new content hash, so a stale `.spv` would be reported as a cache
-    // hit forever. Deleting first makes a failure observable.
+    // place when compilation fails, so deleting first makes a failure
+    // observable (no stale .spv left behind to look up-to-date).
     os.remove(output_abs)
 
     if err := rbs.run_argv(argv, script); err != nil {
         fmt.eprintfln("Shader compile failed: %s", shader.path)
+        return false
     }
+
+    // The toolkit can exit 0 without writing anything (e.g. a bad -o path).
+    // Treat a missing artifact as a failure so the cache is not marked current.
+    if !os.exists(output_abs) {
+        fmt.eprintfln("Shader compile produced no output: %s", shader.path)
+        return false
+    }
+
+    return true
 }
