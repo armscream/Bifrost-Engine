@@ -213,6 +213,38 @@ Map_DB_Transform :: struct {
 	scale:    mth.Vec3,
 }
 
+// Map_DB_Entity_Kind mirrors BF_MapDB.Map_Entity_Kind for the read side. Core
+// cannot import BF_MapDB, so the values are duplicated here.
+Map_DB_Entity_Kind :: enum u8 {
+	Node,
+	Mesh_Instance,
+	Light,
+	Audio_Source,
+	Particle,
+	Prefab,
+	Custom,
+}
+
+// Map_DB_Light mirrors ECS.Light's authored fields for persistent light
+// entities. Values match ECS.Light_Type for the three punctual kinds; BF_MapDB
+// converts. `direction` is not stored: a light entity's transform rotation owns
+// its forward axis (-Z), exactly like the runtime light component.
+Map_DB_Light_Kind :: enum u8 {
+	Directional,
+	Point,
+	Spot,
+}
+
+Map_DB_Light :: struct {
+	kind:         Map_DB_Light_Kind,
+	color:        [3]f32,
+	intensity:    f32,
+	range:        f32,
+	inner_cone:   f32,
+	outer_cone:   f32,
+	casts_shadow: bool,
+}
+
 // Map_DB_Entity_Desc is the editor-facing request for a new entity.
 // `parent` is an entity_index, not a document slot. `add_entity` owns
 // a clone of `name`; the caller keeps its slice alive only for the call.
@@ -232,6 +264,12 @@ Map_DB_Entity_Desc :: struct {
 	transform:     Map_DB_Transform,
 	has_transform: bool,
 	render_model:  Map_DB_Render_Model_Desc,
+
+	// A light entity sets `has_light`. It is independent of `render_model`: a
+	// mesh entity can carry a light component too, but authored map lights are
+	// normally light-only nodes.
+	has_light: bool,
+	light:     Map_DB_Light,
 }
 
 // Map_DB_Entity_Info is the read side of DP1. `name` points into the document
@@ -256,6 +294,12 @@ Map_DB_Entity_Info :: struct {
 	has_render_model: bool,
 	chunk_id:         u64,
 	has_chunk:        bool,
+	kind:             Map_DB_Entity_Kind,
+
+	// Light-only entities carry their authored parameters here; a mesh entity
+	// leaves `has_light` false.
+	has_light: bool,
+	light:     Map_DB_Light,
 }
 
 // Map_DB_Service_ABI is the engine-side mirror of
@@ -307,6 +351,11 @@ Map_DB_Service_ABI :: struct {
 	// total count; when `capacity` is smaller, the rest is only counted.
 	roots:    proc(out: [^]u32, capacity: u32) -> u32,
 	children: proc(entity_index: u32, out: [^]u32, capacity: u32) -> u32,
+
+	// revision moves on structural edits (load, new, add, remove, rename,
+	// reparent). Transform-only edits do not move it, so a hierarchy view can
+	// rebuild on this value without reacting to every gizmo tick.
+	revision: proc() -> u64,
 }
 
 // map_db_service resolves the BF_MapDB.Service handle from the
@@ -562,6 +611,14 @@ engine_mapdb_children :: proc(entity_index: u32, out: [^]u32, capacity: u32) -> 
 	svc := map_db_service()
 	if svc == nil do return 0
 	return svc.children(entity_index, out, capacity)
+}
+
+// engine_mapdb_revision returns the document's structural revision. It moves on
+// load/new/add/remove/rename/reparent, not on transform-only edits.
+engine_mapdb_revision :: proc() -> u64 {
+	svc := map_db_service()
+	if svc == nil do return 0
+	return svc.revision()
 }
 
 //* GAME-SIDE SYSTEM REGISTRATION
@@ -873,6 +930,10 @@ Debug_View :: enum u8 {
 	Meshlet,
 	Bloom,
 	Custom,
+	// Unlit shows albedo only, without lighting, for a neutral look-dev view.
+	// Appended after Custom so the existing ordinals (and the shader constants
+	// that mirror them) never shift.
+	Unlit,
 }
 
 Renderer_Debug_Settings :: struct {
@@ -895,18 +956,21 @@ Tonemap_Mode :: enum u8 {
 	Neutral,
 }
 
-// Anti_Aliasing_Mode selects the anti-aliasing path. Off, Fxaa and Smaa are
-// post-chain stages over the single-sample HDR target; Msaa2x/Msaa4x
-// multisample the geometry-pass HDR target and are resolved before the post
-// chain. Smaa is a spatial pass, so it shares the single-sample pipeline with
-// Fxaa and switching between the two never rebuilds geometry state. TAA is not
-// implemented.
+// Anti_Aliasing_Mode selects the anti-aliasing path. Off, Fxaa, Smaa and
+// SmaaDepth are post-chain stages over the single-sample HDR target;
+// Msaa2x/Msaa4x multisample the geometry-pass HDR target and are resolved
+// before the post chain. Smaa is a spatial pass, so it shares the
+// single-sample pipeline with Fxaa and switching between them never rebuilds
+// geometry state. SmaaDepth is the same SMAA 1x algorithm with scene-depth
+// discontinuities folded into edge detection, so silhouettes between
+// similar-coloured surfaces are anti-aliased too. TAA is not implemented.
 Anti_Aliasing_Mode :: enum u8 {
 	Off,
 	Fxaa,
 	Msaa2x,
 	Msaa4x,
 	Smaa,
+	SmaaDepth,
 	Cmaa2,
 }
 
@@ -941,6 +1005,18 @@ Renderer_Post_Settings :: struct {
 	gtao_slices:    u32,
 	gtao_steps:     u32,
 	aa:             Anti_Aliasing_Mode,
+	// CMAA2 only: the extra-sharpness preset (less blur, crisper text and
+	// shape edges at the cost of less AA coverage). Runtime togglable.
+	cmaa2_extra_sharpness: bool,
+	// CMAA2 only: add depth-discontinuity edges so silhouettes between
+	// similar-coloured surfaces get anti-aliased too. Off by default.
+	cmaa2_geometry_edges: bool,
+	// CMAA2 depth-edge threshold: relative depth jump that counts as a
+	// silhouette (lower = more edges, more halo risk).
+	cmaa2_geometry_threshold: f32,
+	// CMAA2 colour-edge threshold: the algorithm's main quality lever. Lower
+	// blends more edges (stronger AA); higher leaves more aliasing.
+	cmaa2_edge_threshold: f32,
 
 	// --- HEIGHT FOG / AERIAL PERSPECTIVE (Stage 21) ---
 	// Analytic exponential height fog integrated along the view ray in the
@@ -999,6 +1075,14 @@ Graphics_Settings :: struct {
 
 	// --- ANTI-ALIASING / UPSCALING ---
 	aa:                   Anti_Aliasing_Mode,
+	// CMAA2 only: extra-sharpness preset (less AA, crisper shapes/text).
+	cmaa2_extra_sharpness: bool,
+	// CMAA2 only: depth-discontinuity edges for silhouette AA.
+	cmaa2_geometry_edges: bool,
+	// CMAA2 depth-edge relative threshold.
+	cmaa2_geometry_threshold: f32,
+	// CMAA2 colour-edge threshold (lower = stronger AA).
+	cmaa2_edge_threshold: f32,
 	// Only .Off is implemented today; other values are rejected with a warning.
 	upscaling:            Upscaling_Mode,
 
@@ -1187,6 +1271,20 @@ Renderer_Service_ABI :: struct {
 	// colour, prototype world-aligned grid spacing in metres, and grid strength
 	// (0..1). This replaces the baked vertex-colour debug surface.
 	set_terrain_material: proc(base_color: [3]f32, grid_spacing: f32, grid_strength: f32),
+	// set_terrain_shader_source replaces the terrain surface fragment with a
+	// graph-emitted GLSL source. The renderer writes it to its shader cache,
+	// compiles it and rebuilds the Terrain bucket pipeline; a compile failure
+	// keeps the previous shader. The source must match the Terrain.vert
+	// interface (v_uv/v_world/v_normal -> out_colour) and the push-constant block.
+	set_terrain_shader_source: proc(source: [^]u8, len: u32) -> bool,
+	// texture_bindless_index resolves an asset-root-relative texture source to
+	// the renderer's bindless index. The texture is queued for loading when it
+	// is not resident; the call returns false until the loader has uploaded it.
+	texture_bindless_index: proc(path: [^]u8, len: u32, out_index: ^u32) -> bool,
+	// terrain_use_prototype restores the built-in prototype surface shader after
+	// a graph material was applied, so clearing the assigned material shows the
+	// prototype look again. The switch happens on the render thread.
+	terrain_use_prototype: proc(),
 }
 
 @(private)

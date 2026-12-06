@@ -11,7 +11,7 @@
 package Core
 
 UI_WIDGET_SERVICE_NAME    :: "BF_UI.Widgets"
-UI_WIDGET_SERVICE_VERSION :: u32(17)
+UI_WIDGET_SERVICE_VERSION :: u32(19)
 
 // UI_Asset_Kind selects the icon an asset-grid tile draws. It mirrors
 // CalcUI's Asset_Kind; the editor maps its browser kinds onto it.
@@ -127,6 +127,10 @@ UI_Widget_Style :: struct {
 	// size_flags_h/v are UI_SIZE_* bits; zero keeps CalcUI's default.
 	size_flags_h:   u32,
 	size_flags_v:   u32,
+	// z_index lifts a widget over its siblings that share a parent. A menu
+	// dropdown uses it so a button in the dock underneath cannot win the
+	// hit test, whatever the order the tree was built in.
+	z_index:        i32,
 }
 
 UI_Widget_Pressed :: proc "c" (user: rawptr, widget: u64)
@@ -190,6 +194,11 @@ UI_Pointer_State :: struct {
 	down:          bool,
 	pressed:       bool,
 	released:      bool,
+	// Right-button state, for context menus. `right_pressed` is an edge that
+	// holds for the frame the button went down.
+	right_down:    bool,
+	right_pressed: bool,
+	right_released: bool,
 }
 
 UI_Widget_Service :: struct {
@@ -566,4 +575,21 @@ UI_Widget_Service :: struct {
 	// rect_contains hit-tests a logical-space (x, y, w, h) rect, half-open on the
 	// right and bottom edges.
 	rect_contains: proc(instance: rawptr, rect: [^]f32, x, y: f32) -> bool,
+
+	// combo_box_open reports whether a combo box's drop-down list is showing.
+	// The editor uses it to keep viewport picks from firing through the list.
+	combo_box_open: proc(instance: rawptr, ctx_raw: rawptr, widget: u64) -> bool,
+
+	// make_color_rect is a plain solid rectangle. The viewport debug legend uses
+	// it for the gradient stops, which must not inherit panel borders or padding.
+	make_color_rect: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		parent: u64,
+		name: [^]u8,
+		name_len: u32,
+		offsets: [4]f32,
+		style: ^UI_Widget_Style,
+		colour: [4]f32,
+	) -> u64,
 }
