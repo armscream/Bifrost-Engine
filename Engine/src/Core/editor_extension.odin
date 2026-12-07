@@ -12,7 +12,7 @@
 package Core
 
 EDITOR_EXTENSION_POINT_SERVICE_NAME :: "BF_Editor.ExtensionPoint"
-EDITOR_EXTENSION_POINT_VERSION      :: u32(8)
+EDITOR_EXTENSION_POINT_VERSION      :: u32(11)
 
 // Editor_Dock mirrors BF_Editor's DOCK enum. `Default` asks the editor to use
 // the tool's natural cell (Top for extension tools). `Center` docks the panel
@@ -69,6 +69,35 @@ Editor_Dialog_Callback :: proc "c" (
 	path: [^]u8,
 	path_len: u32,
 )
+
+// Editor_Level_IO_Handler lets an editor extension persist a sidecar next to the
+// .bmap. The editor calls `save` after a successful .bmap save and `load` after a
+// successful .bmap load. `bmap_path` is borrowed for the call.
+Editor_Level_IO_Save :: proc "c" (user: rawptr, bmap_path: [^]u8, path_len: u32) -> bool
+Editor_Level_IO_Load :: proc "c" (user: rawptr, bmap_path: [^]u8, path_len: u32) -> bool
+
+Editor_Level_IO_Handler :: struct {
+	user: rawptr,
+	save: Editor_Level_IO_Save,
+	load: Editor_Level_IO_Load,
+}
+
+// Editor_External_Command lets an extension put an authoring edit on the editor's
+// single undo stack. The extension owns `user` until `drop` is called. `apply`
+// redoes the edit, `revert` undoes it, and `drop` releases the command record.
+Editor_External_Command_Apply :: proc "c" (user: rawptr) -> bool
+Editor_External_Command_Drop :: proc "c" (user: rawptr)
+
+Editor_External_Command :: struct {
+	// owner identifies the extension that pushed the command; drop_external_commands
+	// removes every command with this value. user is the command payload.
+	owner:  rawptr,
+	user:   rawptr,
+	label:  Editor_String,
+	apply:  Editor_External_Command_Apply,
+	revert: Editor_External_Command_Apply,
+	drop:   Editor_External_Command_Drop,
+}
 
 // Editor_Gizmo_Object_Begin is called when a drag of the shared gizmo begins.
 Editor_Gizmo_Object_Begin :: proc "c" (user: rawptr)
@@ -176,4 +205,54 @@ Editor_Extension_Point :: struct {
 		user: rawptr,
 		pick: Editor_Pick_Provider,
 	) -> bool,
+
+	// select_entity selects a MapDB entity exactly as a viewport pick does: the
+	// Inspector, the outline and the shared gizmo follow. Returns false when the
+	// entity is not in the loaded document.
+	select_entity: proc "c" (instance: rawptr, entity_index: u32) -> bool,
+
+	// clear_selection drops the MapDB entity selection (and its gizmo).
+	clear_selection: proc "c" (instance: rawptr),
+
+	// selected_entity writes the current selection and returns true when one is
+	// active. Extensions use it to mirror the editor's selection into their UI.
+	selected_entity: proc "c" (instance: rawptr, out_entity_index: ^u32) -> bool,
+
+	// add_entity appends an empty Node named `name` through the undo stack and
+	// writes its entity index to `out_entity_index`. Returns false when no level
+	// is loaded or the name is empty.
+	add_entity: proc "c" (
+		instance: rawptr,
+		name: Editor_String,
+		out_entity_index: ^u32,
+	) -> bool,
+
+	// place_selected_model places the model selected in the Asset Browser and
+	// writes its entity index. Returns false when no model is selected.
+	place_selected_model: proc "c" (instance: rawptr, out_entity_index: ^u32) -> bool,
+
+	// delete_entity removes an entity and its subtree through the undo stack.
+	delete_entity: proc "c" (instance: rawptr, entity_index: u32) -> bool,
+
+	// duplicate_entity copies an entity and its subtree as one undo step and
+	// selects the copy.
+	duplicate_entity: proc "c" (instance: rawptr, entity_index: u32) -> bool,
+
+	// Level sidecar save/load. A handler is keyed by `user`; registering the same
+	// user twice is rejected. Results whose save/load returns false are logged.
+	add_level_io_handler: proc "c" (
+		instance: rawptr,
+		handler: ^Editor_Level_IO_Handler,
+	) -> bool,
+	remove_level_io_handler: proc "c" (instance: rawptr, user: rawptr) -> bool,
+
+	// push_external_command appends an already-applied authoring edit to the undo
+	// stack. drop_external_commands removes every command owned by `owner` and
+	// calls each command's drop callback; the extension must call it before it
+	// frees the command records.
+	push_external_command: proc "c" (
+		instance: rawptr,
+		command: ^Editor_External_Command,
+	) -> bool,
+	drop_external_commands: proc "c" (instance: rawptr, owner: rawptr),
 }
