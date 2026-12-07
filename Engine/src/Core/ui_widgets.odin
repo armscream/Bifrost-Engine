@@ -11,7 +11,7 @@
 package Core
 
 UI_WIDGET_SERVICE_NAME    :: "BF_UI.Widgets"
-UI_WIDGET_SERVICE_VERSION :: u32(19)
+UI_WIDGET_SERVICE_VERSION :: u32(23)
 
 // UI_Asset_Kind selects the icon an asset-grid tile draws. It mirrors
 // CalcUI's Asset_Kind; the editor maps its browser kinds onto it.
@@ -114,6 +114,9 @@ UI_Widget_Style :: struct {
 	// clip cuts the widget's own drawing (and its children) at its rect, so
 	// content that is wider than a tool panel cannot spill into a neighbour.
 	clip:           bool,
+	// variation names a theme style variant ("danger", "terminal") applied
+	// over the widget's normal type style. Empty uses the type style alone.
+	variation:      string,
 	// min_size is the floor for a split cell.
 	min_size:       [2]f32,
 	// separation is the gap a VBox/Flow lays between its children.
@@ -592,4 +595,29 @@ UI_Widget_Service :: struct {
 		style: ^UI_Widget_Style,
 		colour: [4]f32,
 	) -> u64,
+
+	// make_split_button is a button split into a primary region and a menu
+	// region. The primary region reports a press (or opens the menu when there
+	// is no callback); the menu region opens a popup of items. disabled_mask
+	// bit i greys out item i; selected is the row the menu starts on.
+	make_split_button: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		parent: u64,
+		name: [^]u8,
+		name_len: u32,
+		offsets: [4]f32,
+		text: [^]u8,
+		text_len: u32,
+		style: ^UI_Widget_Style,
+		items: [^]UI_Widget_String,
+		item_count: u32,
+		disabled_mask: u32,
+		selected: i32,
+		on_pressed: UI_Widget_Pressed,
+		user: rawptr,
+	) -> u64,
+	split_button_selected: proc(instance: rawptr, ctx_raw: rawptr, widget: u64) -> i32,
+	split_button_select: proc(instance: rawptr, ctx_raw: rawptr, widget: u64, index: i32),
+	split_button_open: proc(instance: rawptr, ctx_raw: rawptr, widget: u64) -> bool,
 }
