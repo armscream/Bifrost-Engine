@@ -74,6 +74,26 @@ engine_gizmo_local_transform :: proc(
 	return next
 }
 
+// engine_gizmo_local_delta converts a world-space translation delta into an
+// entity's parent space. It transforms a direction (w = 0), so the parent's
+// translation does not leak into the delta; only its rotation and scale matter.
+// A drag therefore moves the object by exactly the pointer delta even when the
+// gizmo pivot is not the entity origin.
+engine_gizmo_local_delta :: proc(
+	world_delta: [3]f32,
+	parent_world: Map_DB_Transform,
+	has_parent: bool,
+) -> [3]f32 {
+	if !has_parent do return world_delta
+	parent_matrix := mth.mat4_from_trs(
+		parent_world.position, parent_world.rotation, parent_world.scale,
+	)
+	inverse, ok := mth.mat4_inverse(parent_matrix)
+	if !ok do return world_delta
+	origin := mth.mat4_transform_point(inverse, {0, 0, 0})
+	return mth.vec3_sub(mth.mat4_transform_point(inverse, world_delta), origin)
+}
+
 // engine_gizmo_apply_entity reads the entity (and its parent when that parent has
 // a world transform), converts the gizmo's world state into the entity's local
 // transform and writes it back through MapDB. `applied` is the transform that

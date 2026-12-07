@@ -11,7 +11,7 @@
 package Core
 
 UI_WIDGET_SERVICE_NAME    :: "BF_UI.Widgets"
-UI_WIDGET_SERVICE_VERSION :: u32(23)
+UI_WIDGET_SERVICE_VERSION :: u32(19)
 
 // UI_Asset_Kind selects the icon an asset-grid tile draws. It mirrors
 // CalcUI's Asset_Kind; the editor maps its browser kinds onto it.
@@ -502,6 +502,9 @@ UI_Widget_Service :: struct {
 		index: i32,
 	),
 	asset_grid_selected: proc(instance: rawptr, ctx_raw: rawptr, widget: u64) -> i32,
+	// asset_grid_hit returns the tile index under `x, y` (widget coordinates),
+	// or -1, so a drag can start from the tile that was pressed.
+	asset_grid_hit: proc(instance: rawptr, ctx_raw: rawptr, widget: u64, x, y: f32) -> i32,
 	// asset_grid_scroll_to scrolls the smallest amount that shows `index`.
 	asset_grid_scroll_to: proc(
 		instance: rawptr,

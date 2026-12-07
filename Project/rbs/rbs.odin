@@ -1135,6 +1135,7 @@ exec_odin_cmd_cached :: proc(ctx: rbs.Context, cmd: rbs.Odin_Command, profile: r
 	// returns early. A component that is stale (for example because
 	// Core changed) must therefore force the full pipeline to run.
 	if cmd == .Build && !needs_exe_rebuild(profile) && !components_need_rebuild(profile) {
+		if profile.output == EDITOR_OUTPUT_PATH do ensure_asset_converter_tool()
 		exe_name := fmt.tprintf("%s%s", profile.name, exe_ext_for(profile))
 		exe_path := join_project_path(profile.output, exe_name)
 		fmt.printfln("  [cached] %s (no project or DLL changes)", exe_path)
@@ -1620,7 +1621,7 @@ find_odin_root :: proc() -> string {
 	if env_root, ok := os.lookup_env_alloc("ODIN_ROOT", context.allocator); ok {
 		defer delete(env_root)
 		root := strings.trim_space(env_root)
-		if len(root) > 0 do return root
+		if len(root) > 0 do return strings.clone(root, context.allocator)
 	}
 
 	stdout_r, stdout_w, _ := os.pipe()
@@ -1640,8 +1641,9 @@ find_odin_root :: proc() -> string {
 	n, read_err := os.read(stdout_r, buf[:])
 	if read_err != nil || n <= 0 do return ""
 
-	// `odin root` prints the path with a trailing newline; strip it.
-	return strings.trim_space(string(buf[:n]))
+	// `odin root` prints the path with a trailing newline; strip it. Clone so the
+	// returned string does not point into this stack buffer.
+	return strings.clone(strings.trim_space(string(buf[:n])), context.allocator)
 }
 
 // copy_sdl3_runtime copies SDL3.dll from `<odin_root>/vendor/sdl3/` to
@@ -1660,6 +1662,7 @@ copy_sdl3_runtime :: proc(profile: rbs.Profile) {
 		fmt.println("  [warn] could not locate Odin root (ODIN_ROOT / `odin root` failed); SDL3.dll not deployed")
 		return
 	}
+	defer delete(root)
 
 	src_path: string
 	src_path, _ = filepath.join({root, "vendor", "sdl3", "SDL3.dll"}, context.allocator)
@@ -1931,6 +1934,8 @@ pre_build_editor :: proc(ctx: rbs.Context, profile: rbs.Profile) {
 	seed_default_project_config()
 
 	verify_manifests()
+
+	ensure_asset_converter_tool()
 
 	build_modules(&project_config, profile)
 

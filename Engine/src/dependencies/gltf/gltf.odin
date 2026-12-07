@@ -18,10 +18,12 @@
 
 package gltf
 
+import "core:c"
 import "core:fmt"
 import "core:log"
 import "core:strings"
 import cgltf "vendor:cgltf"
+import meshoptimizer "../meshoptimizer"
 
 // ============================================================================
 // GLB header constants (kept for format detection only; parsing is delegated)
@@ -107,6 +109,10 @@ gltf_document_init :: proc(doc: ^GLTF_Document, allocator := context.allocator) 
 		delete(s.name)
 	}
 	delete(doc.skins)
+	for data in doc.owned_buffer_data {
+		delete(data, doc.allocator)
+	}
+	delete(doc.owned_buffer_data)
 	if doc.cgltf_data != nil {
 		cgltf.free(doc.cgltf_data)
 		doc.cgltf_data = nil
@@ -306,6 +312,7 @@ gltf_translate :: proc(parsed: ^cgltf.data, doc: ^GLTF_Document) -> GLTF_Parse_R
 			byte_offset = int(bv.offset),
 			byte_length = int(bv.size),
 			target      = int(bv.type),
+			stride      = int(bv.stride),
 		}
 		append(&doc.buffer_views, bvrec)
 	}
@@ -540,7 +547,105 @@ gltf_translate :: proc(parsed: ^cgltf.data, doc: ^GLTF_Document) -> GLTF_Parse_R
 		append(&doc.skins, srec)
 	}
 
+	gltf_decompress_meshopt(parsed, doc)
+
 	return result
+}
+
+// gltf_decompress_meshopt expands every KHR_meshopt_compression buffer view
+// into an owned, tightly-packed buffer. The compressed bytes live at
+// `meshopt.buffer/offset/size`; `buffer_view.stride` is the decoded stride.
+//
+// gltfpack pads some streams (octahedral normals are 6 bytes of data in an
+// 8-byte stride), so when every accessor in a view shares one element size
+// we repack it. That keeps the accessor readers on their existing assumption
+// of tight packing.
+@(private)
+gltf_decompress_meshopt :: proc(parsed: ^cgltf.data, doc: ^GLTF_Document) {
+	for &bv, bv_index in parsed.buffer_views {
+		if !bool(bv.has_meshopt_compression) do continue
+		m := bv.meshopt_compression
+		if m.buffer == nil || m.buffer.data == nil || m.count == 0 || m.stride == 0 do continue
+
+		count := int(m.count)
+		stride := int(m.stride)
+		decoded := make([]u8, count * stride, doc.allocator)
+		src := cast([^]u8)(uintptr(m.buffer.data) + uintptr(m.offset))
+
+		status: c.int
+		#partial switch m.mode {
+		case .attributes:
+			status = meshoptimizer.decodeVertexBuffer(raw_data(decoded), c.size_t(count), c.size_t(stride), src, c.size_t(m.size))
+		case .triangles:
+			status = meshoptimizer.decodeIndexBuffer(raw_data(decoded), c.size_t(count), c.size_t(stride), src, c.size_t(m.size))
+		case .indices:
+			status = meshoptimizer.decodeIndexSequence(raw_data(decoded), c.size_t(count), c.size_t(stride), src, c.size_t(m.size))
+		case:
+			status = -1
+		}
+		if status != 0 {
+			log.warnf("[gltf] KHR_meshopt_compression decode failed for bufferView %d (mode=%v, %d bytes)", bv_index, m.mode, m.size)
+			delete(decoded, doc.allocator)
+			continue
+		}
+
+		if m.mode == .attributes {
+			#partial switch m.filter {
+			case .octahedral:
+				meshoptimizer.decodeFilterOct(raw_data(decoded), c.size_t(count), c.size_t(stride))
+			case .quaternion:
+				meshoptimizer.decodeFilterQuat(raw_data(decoded), c.size_t(count), c.size_t(stride))
+			case .exponential:
+				meshoptimizer.decodeFilterExp(raw_data(decoded), c.size_t(count), c.size_t(stride))
+			}
+		}
+
+		elem := -1
+		uniform := true
+		for &acc in doc.accessors {
+			if acc.buffer_view != bv_index do continue
+			es := gltf_accessor_component_size(&acc)
+			if es <= 0 {
+				uniform = false
+				break
+			}
+			if elem == -1 {
+				elem = es
+			} else if elem != es {
+				uniform = false
+				break
+			}
+		}
+
+		packed_stride := stride
+		if uniform && elem > 0 && elem < stride {
+			packed := make([]u8, count * elem, doc.allocator)
+			for v in 0 ..< count {
+				copy(packed[v * elem:][:elem], decoded[v * stride:][:elem])
+			}
+			delete(decoded, doc.allocator)
+			decoded = packed
+			packed_stride = elem
+			for &acc in doc.accessors {
+				if acc.buffer_view != bv_index do continue
+				acc.byte_offset = (acc.byte_offset / stride) * elem
+			}
+		}
+
+		append(&doc.owned_buffer_data, decoded)
+		append(&doc.buffers, GLTF_Buffer {
+			byte_length = len(decoded),
+			data        = decoded,
+		})
+		buf_index := len(doc.buffers) - 1
+		doc.buffer_views[bv_index] = GLTF_Buffer_View {
+			buffer      = buf_index,
+			byte_offset = 0,
+			byte_length = len(decoded),
+			target      = doc.buffer_views[bv_index].target,
+			stride      = packed_stride,
+		}
+	}
 }
 
 // ============================================================================

@@ -264,6 +264,11 @@ Map_DB_Entity_Desc :: struct {
 	transform:     Map_DB_Transform,
 	has_transform: bool,
 	render_model:  Map_DB_Render_Model_Desc,
+	// Optional local-space bounds of the render model. Importers and the asset
+	// browser fill this so picking and culling have the real mesh extent rather
+	// than a pivot-sized sphere.
+	has_bounds:    bool,
+	bounds:        mth.AABB,
 
 	// A light entity sets `has_light`. It is independent of `render_model`: a
 	// mesh entity can carry a light component too, but authored map lights are
@@ -295,6 +300,10 @@ Map_DB_Entity_Info :: struct {
 	chunk_id:         u64,
 	has_chunk:        bool,
 	kind:             Map_DB_Entity_Kind,
+	// Local-space render-model bounds, when known (used by duplicate to keep
+	// picking accurate).
+	has_bounds:       bool,
+	bounds_local:     mth.AABB,
 
 	// Light-only entities carry their authored parameters here; a mesh entity
 	// leaves `has_light` false.

@@ -531,6 +531,12 @@ component_load_one :: proc(
 		delete_key(&registry.by_name, comp.id_name)
 	}
 
+	// Clear the stack-backed pointers before copying `comp` into the slot;
+	// they are re-pointed at the resident slot right after add. Otherwise the
+	// copy held by the handle map would keep dangling stack references.
+	comp.ctx.registration = nil
+	core_context.component_context = nil
+
 	handle, alloc_err := hm.add(&registry.slots, comp)
 	if alloc_err != nil {
 		log.errorf(
@@ -556,6 +562,7 @@ component_load_one :: proc(
 	}
 	resident.handle = handle
 	resident.ctx.handle = handle
+	resident.ctx.registration = &resident.registration
 	resident.lib.state = .Registered
 	// The DLL-visible Component_Context must point at the resident slot,
 	// not the stack copy used during register(). Activation runs through

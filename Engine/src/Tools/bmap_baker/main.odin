@@ -39,6 +39,11 @@ Baker_CLI :: struct {
 	// project_toml is the explicit path to the project configuration.
 	// Empty means "use the compile-time defaults" (the tool warns).
 	project_toml: string,
+	// lights_path is an optional point-light spec applied to the baked map.
+	lights_path:  string,
+	// apply_lights only re-applies `lights_path` to an existing bmap, skipping
+	// the glTF import. Used to relight a map without re-cooking geometry.
+	apply_lights: bool,
 }
 
 parse_cli :: proc(args: []string) -> (Baker_CLI, bool) {
@@ -72,12 +77,40 @@ parse_cli :: proc(args: []string) -> (Baker_CLI, bool) {
 			i += 1
 			continue
 		}
+		if arg == "--lights" {
+			if i + 1 >= len(args) {
+				fmt.eprintln("bmap_baker: --lights needs a path")
+				return cli, false
+			}
+			cli.lights_path = args[i + 1]
+			i += 2
+			continue
+		}
+		if arg == "--apply-lights" {
+			cli.apply_lights = true
+			i += 1
+			continue
+		}
+		if len(arg) > 9 && arg[:9] == "--lights=" {
+			cli.lights_path = arg[9:]
+			i += 1
+			continue
+		}
 		append(&positional, arg)
 		i += 1
 	}
 
+	if cli.apply_lights {
+		if len(positional) < 1 || len(cli.lights_path) == 0 {
+			fmt.eprintln("usage: bmap_baker --apply-lights <bmap_path> --lights <spec.txt>")
+			return cli, false
+		}
+		cli.bmap_path = positional[0]
+		return cli, true
+	}
 	if len(positional) < 2 {
-		fmt.eprintln("usage: bmap_baker <gltf_path> <bmap_path> [--name=<map_name>] [--project <project.toml>]")
+		fmt.eprintln("usage: bmap_baker <gltf_path> <bmap_path> [--name=<map_name>] [--project <project.toml>] [--lights <spec.txt>]")
+		fmt.eprintln("       bmap_baker --apply-lights <bmap_path> --lights <spec.txt>")
 		return cli, false
 	}
 	cli.gltf_path = positional[0]
@@ -115,6 +148,17 @@ main :: proc() {
 		os.exit(2)
 	}
 
+	// Relight-only mode needs no project settings or glTF; `positional[0]` is
+	// the existing bmap and `positional[1]` the spec.
+	if cli.apply_lights {
+		if len(cli.lights_path) == 0 {
+			fmt.eprintln("bmap_baker: --apply-lights needs --lights <spec.txt>")
+			os.exit(2)
+		}
+		if !apply_light_spec(cli.bmap_path, cli.lights_path) do os.exit(1)
+		return
+	}
+
 	loaded := load_project_settings(cli.project_toml)
 
 	ps := Core.project_settings_get()
@@ -128,6 +172,7 @@ main :: proc() {
 	fmt.printfln("  out       : %s", cli.bmap_path)
 	fmt.printfln("  name      : %s", cli.map_name)
 	fmt.printfln("  project.toml: %s", cli.project_toml if len(cli.project_toml) > 0 else "<none>")
+	fmt.printfln("  lights    : %s", cli.lights_path if len(cli.lights_path) > 0 else "<none>")
 	fmt.printfln("  chunk_size: %d cells * %.2f m = %.2f m",
 		spatial.chunk_size, spatial.cell_size, chunk_world)
 	fmt.println("=================================================")
@@ -153,6 +198,11 @@ main :: proc() {
 	if res.error != .None {
 		fmt.eprintf("error: bake failed: %v (%s)\n", res.error, res.message)
 		os.exit(1)
+	}
+
+	if len(cli.lights_path) > 0 {
+		fmt.printfln("[lights] applying %s", cli.lights_path)
+		if !apply_light_spec(cli.bmap_path, cli.lights_path) do os.exit(1)
 	}
 
 	fmt.println("[ok] baked .bmap")

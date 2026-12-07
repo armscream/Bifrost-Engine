@@ -21,6 +21,7 @@ package asset_converter
 import "core:fmt"
 import "core:log"
 import "core:os"
+import "core:path/filepath"
 
 import Core "../../Core"
 
@@ -54,6 +55,18 @@ build_lod_config :: proc(s: ^Core.Asset_Pipeline_Settings) -> LOD_Config {
 		cfg.target_errors[level] = Core.lod_target_error(s, level)
 	}
 	return cfg
+}
+
+// meshopt_lib_stale reports whether the build system left a marker next to
+// the tool indicating that meshoptimizer.lib is older than its C++ sources.
+// The marker is written by Project/rbs/asset_converter_build.odin.
+@(private)
+meshopt_lib_stale :: proc() -> bool {
+	dir, dir_err := os.get_executable_directory(context.temp_allocator)
+	if dir_err != nil do return false
+	marker, join_err := filepath.join({dir, "meshopt_stale"}, context.temp_allocator)
+	if join_err != nil do return false
+	return os.exists(marker)
 }
 
 // ============================================================================
@@ -112,6 +125,16 @@ run_cli :: proc(source, output, project_path: string, merge: bool) {
 	}
 
 	ap := Core.asset_pipeline_settings_get()
+
+	// The build system leaves this marker when the meshoptimizer static lib
+	// is older than its C++ sources and cl.exe was unavailable to rebuild it.
+	// The attribute-aware simplifier in that binary crashes on some meshes, so
+	// fall back to position-only LODs until MSVC refreshes the lib.
+	if ap.mesh_simplify_attributes && meshopt_lib_stale() {
+		fmt.println("asset_converter: meshoptimizer.lib is stale; using position-only LODs")
+		fmt.println("                 (install MSVC Build Tools; the build detects it and restores attribute LODs)")
+		ap.mesh_simplify_attributes = false
+	}
 
 	settings := Conversion_Settings {
 		source_path = source,

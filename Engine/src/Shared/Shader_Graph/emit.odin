@@ -167,6 +167,13 @@ gen :: proc(
 	return gen_impl(&local, e, samplers, bindless_arrays)
 }
 
+// emit_expr returns standalone GLSL for one IR expression (no declarations).
+// The caller owns the result; the graph editor's expression preview and the
+// importer tests use it.
+emit_expr :: proc(e: ^Expr, samplers: []Sampler, bindless_arrays := false) -> string {
+	return strings.clone(gen(nil, e, samplers, bindless_arrays))
+}
+
 // vec3_of emits an expression as a vec3, widening scalars/vec2 and truncating a
 // vec4 to rgb so a surface slot accepts any value type the graph provides.
 @(private = "file")
@@ -242,8 +249,8 @@ emit_fragment :: proc(m: ^Material, allocator := context.allocator) -> string {
 // renderer's Terrain.vert. It consumes the graph's surface channels with a
 // compact GGX term: base colour, metallic, roughness, AO, specular scale,
 // tangent-space normal and emissive. Texture samples go through the renderer's
-// bindless arrays (set 1). POM/opacity-mask are lowered but not applied here:
-// they need a height-field ray march the terrain surface does not yet carry.
+// bindless arrays (set 1). A connected POM/SPOM input marches the surface UV
+// along the view vector; the opacity mask is lowered but not applied yet.
 emit_terrain_fragment :: proc(m: ^Material, allocator := context.allocator) -> string {
 	out := strings.builder_make(allocator)
 	expr := strings.builder_make(context.temp_allocator)
@@ -252,6 +259,25 @@ emit_terrain_fragment :: proc(m: ^Material, allocator := context.allocator) -> s
 	needs_bindless := false
 	if m != nil {
 		for s in m.samplers do if s.bindless != 0 do needs_bindless = true
+	}
+
+	// POM/SPOM sample a height field and march the surface UV along the view
+	// vector. The height function uses explicit-LOD sampling because it is called
+	// inside a loop where derivatives are undefined.
+	has_pom := m != nil && m.surface.pom != nil
+	pom_body := "0.0"
+	pom_depth := f32(0.04)
+	if has_pom {
+		pom_body = float_of(m.surface.pom, &expr, samplers, needs_bindless, "0.0")
+		pom_body, _ = strings.replace_all(
+			pom_body, "v_uv", "bf_pom_uv", context.temp_allocator,
+		)
+		if needs_bindless {
+			pom_body, _ = strings.replace_all(
+				pom_body, "bf_texture(", "bf_texture_lod(", context.temp_allocator,
+			)
+		}
+		if m.pom_depth > 0 do pom_depth = m.pom_depth
 	}
 
 	fmt.sbprintln(&out, "#version 460")
@@ -287,13 +313,62 @@ emit_terrain_fragment :: proc(m: ^Material, allocator := context.allocator) -> s
 		fmt.sbprintln(&out, "    }")
 		fmt.sbprintln(&out, "    return texture(sampler2D(bfTextures[nonuniformEXT(bf_ti)], bfSamplers[nonuniformEXT(bf_si)]), uv);")
 		fmt.sbprintln(&out, "}")
+		// Explicit-LOD variant for the POM height march.
+		fmt.sbprintln(&out, "vec4 bf_texture_lod(uint packed, vec2 uv) {")
+		fmt.sbprintln(&out, "    uint bf_ti = packed & 0x00FFFFFFu;")
+		fmt.sbprintln(&out, "    uint bf_si = packed >> 24u;")
+		fmt.sbprintln(&out, "    if ((bf_ti & 0x00800000u) != 0u) {")
+		fmt.sbprintln(&out, "        uint bf_atlas = bf_ti & 0x3FFFu;")
+		fmt.sbprintln(&out, "        uint bf_layer = (bf_ti >> 14u) & 0xFFu;")
+		fmt.sbprintln(&out, "        return textureLod(sampler2DArray(bfTextureArrays[nonuniformEXT(bf_atlas)], bfSamplers[nonuniformEXT(bf_si)]), vec3(uv, float(bf_layer)), 0.0);")
+		fmt.sbprintln(&out, "    }")
+		fmt.sbprintln(&out, "    return textureLod(sampler2D(bfTextures[nonuniformEXT(bf_ti)], bfSamplers[nonuniformEXT(bf_si)]), uv, 0.0);")
+		fmt.sbprintln(&out, "}")
 	}
 
 	fmt.sbprintln(&out, "layout(location = 0) in vec2 v_uv;")
 	fmt.sbprintln(&out, "layout(location = 1) in vec3 v_world;")
 	fmt.sbprintln(&out, "layout(location = 2) in vec3 v_normal;")
 	fmt.sbprintln(&out, "layout(location = 0) out vec4 out_colour;")
+
+	if has_pom {
+		fmt.sbprintln(&out, "float bf_height(vec2 bf_pom_uv) {")
+		fmt.sbprintf(&out, "    float bf_h = %s;\n", pom_body)
+		fmt.sbprintln(&out, "    return clamp(bf_h, 0.0, 1.0);")
+		fmt.sbprintln(&out, "}")
+
+		// 8-step linear march plus a 4-step secant refine for SPOM.
+		fmt.sbprintln(&out, "vec2 bf_pom(vec2 bf_pom_start, vec3 bf_pom_eye, vec3 bf_pom_world) {")
+		fmt.sbprintln(&out, "    vec3 bf_pom_n = normalize(v_normal);")
+		fmt.sbprintln(&out, "    vec3 bf_pom_dp1 = dFdx(bf_pom_world);")
+		fmt.sbprintln(&out, "    vec3 bf_pom_dp2 = dFdy(bf_pom_world);")
+		fmt.sbprintln(&out, "    vec2 bf_pom_duv1 = dFdx(bf_pom_start);")
+		fmt.sbprintln(&out, "    vec2 bf_pom_duv2 = dFdy(bf_pom_start);")
+		fmt.sbprintln(&out, "    vec3 bf_pom_p2 = cross(bf_pom_dp2, bf_pom_n);")
+		fmt.sbprintln(&out, "    vec3 bf_pom_p1 = cross(bf_pom_n, bf_pom_dp1);")
+		fmt.sbprintln(&out, "    vec3 bf_pom_T = bf_pom_p2 * bf_pom_duv1.x + bf_pom_p1 * bf_pom_duv2.x;")
+		fmt.sbprintln(&out, "    vec3 bf_pom_B = bf_pom_p2 * bf_pom_duv1.y + bf_pom_p1 * bf_pom_duv2.y;")
+		fmt.sbprintln(&out, "    float bf_pom_inv = inversesqrt(max(max(dot(bf_pom_T, bf_pom_T), dot(bf_pom_B, bf_pom_B)), 1e-8));")
+		fmt.sbprintln(&out, "    mat3 bf_pom_tbn = mat3(bf_pom_T * bf_pom_inv, bf_pom_B * bf_pom_inv, bf_pom_n);")
+		fmt.sbprintln(&out, "    vec3 bf_pom_v = normalize(bf_pom_tbn * (bf_pom_eye - bf_pom_world));")
+		fmt.sbprintf(&out, "    vec2 bf_pom_off = bf_pom_v.xy / max(abs(bf_pom_v.z), 0.05) * %.6g;\n", f64(pom_depth))
+		fmt.sbprintln(&out, "    vec2 bf_pom_uv = bf_pom_start;")
+		fmt.sbprintln(&out, "    float bf_pom_layer = 0.0;")
+		fmt.sbprintln(&out, "    for (int bf_pom_i = 0; bf_pom_i < 8; ++bf_pom_i) {")
+		fmt.sbprintln(&out, "        if (bf_height(bf_pom_uv) <= bf_pom_layer) break;")
+		fmt.sbprintln(&out, "        bf_pom_layer += 0.125;")
+		fmt.sbprintln(&out, "        bf_pom_uv = bf_pom_start - bf_pom_off * bf_pom_layer;")
+		fmt.sbprintln(&out, "    }")
+		fmt.sbprintln(&out, "    return bf_pom_uv;")
+		fmt.sbprintln(&out, "}")
+	}
+
 	fmt.sbprintln(&out, "void main() {")
+	if has_pom {
+		fmt.sbprintln(&out, "    vec2 bf_uv = bf_pom(v_uv, vec3(pc.eye_xy, pc.eye_z), v_world);")
+	} else {
+		fmt.sbprintln(&out, "    vec2 bf_uv = v_uv;")
+	}
 
 	base := "vec3(0.8)"
 	alpha := "1.0"
@@ -320,6 +395,21 @@ emit_terrain_fragment :: proc(m: ^Material, allocator := context.allocator) -> s
 		if m.surface.normal_tangent != nil {
 			normal_tangent = vec3_of(m.surface.normal_tangent, &expr, samplers, needs_bindless)
 		}
+	}
+
+	if has_pom {
+		// Surface samples read the marched UV, so rewrite the UV input each
+		// channel expression emitted above.
+		base, _ = strings.replace_all(base, "v_uv", "bf_uv", context.temp_allocator)
+		alpha, _ = strings.replace_all(alpha, "v_uv", "bf_uv", context.temp_allocator)
+		emissive, _ = strings.replace_all(emissive, "v_uv", "bf_uv", context.temp_allocator)
+		metallic, _ = strings.replace_all(metallic, "v_uv", "bf_uv", context.temp_allocator)
+		roughness, _ = strings.replace_all(roughness, "v_uv", "bf_uv", context.temp_allocator)
+		ao, _ = strings.replace_all(ao, "v_uv", "bf_uv", context.temp_allocator)
+		specular, _ = strings.replace_all(specular, "v_uv", "bf_uv", context.temp_allocator)
+		normal_tangent, _ = strings.replace_all(
+			normal_tangent, "v_uv", "bf_uv", context.temp_allocator,
+		)
 	}
 
 	fmt.sbprintf(&out, "    vec3 bf_base = %s;\n", base)

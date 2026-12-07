@@ -93,6 +93,34 @@ test_gizmo_local_undoes_parent_translation :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_gizmo_local_delta_round_trips_through_a_rotated_scaled_parent :: proc(t: ^testing.T) {
+	half := f32(0.70710678)
+	parent := Map_DB_Transform {
+		position = {10, -4, 2},
+		rotation = quaternion(w = half, x = 0, y = half, z = 0),
+		scale    = {2, 2, 2},
+	}
+	world_delta := [3]f32{1.5, 0.25, -3}
+
+	local := engine_gizmo_local_delta(world_delta, parent, true)
+
+	// The parent matrix applied to the local delta must reproduce the world
+	// delta, so the object moves by exactly the pointer distance.
+	parent_matrix := mth.mat4_from_trs(parent.position, parent.rotation, parent.scale)
+	origin := mth.mat4_transform_point(parent_matrix, {0, 0, 0})
+	got := mth.vec3_sub(mth.mat4_transform_point(parent_matrix, local), origin)
+	for i in 0 ..< 3 {
+		testing.expectf(t, test_near(got[i], world_delta[i]), "axis %d round trip", i)
+	}
+}
+
+@(test)
+test_gizmo_local_delta_without_parent_is_world :: proc(t: ^testing.T) {
+	delta := [3]f32{3, -2, 7}
+	testing.expect_value(t, engine_gizmo_local_delta(delta, {}, false), delta)
+}
+
+@(test)
 test_gizmo_local_round_trips_through_a_rotated_parent :: proc(t: ^testing.T) {
 	half := f32(0.70710678)
 	parent := Map_DB_Transform {

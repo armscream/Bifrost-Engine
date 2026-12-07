@@ -81,6 +81,11 @@ GLTF_Buffer_View :: struct {
 	byte_offset: int,
 	byte_length: int,
 	target:      int, // 34962 ARRAY_BUFFER, 34963 ELEMENT_ARRAY_BUFFER, 0 unknown
+	// Element stride in bytes. 0 means tightly packed (accessor element
+	// size). KHR_meshopt_compression buffer views carry the decoded
+	// stride here; the importer repacks uniform ones so accessors stay
+	// tightly packed.
+	stride:      int,
 }
 
 GLTF_Buffer :: struct {
@@ -250,6 +255,10 @@ GLTF_Document :: struct {
 	accessors:     [dynamic]GLTF_Accessor,
 	buffer_views:  [dynamic]GLTF_Buffer_View,
 	buffers:       [dynamic]GLTF_Buffer,
+	// Decompressed KHR_meshopt_compression buffer views. The bytes are
+	// owned by the document (also referenced by a synthetic buffer) and
+	// freed by gltf_document_destroy.
+	owned_buffer_data: [dynamic][]byte,
 	animations:    [dynamic]GLTF_Animation,
 	skins:         [dynamic]GLTF_Skin,
 	// Owned cgltf parse tree; freed by gltf_document_destroy via cgltf.free.

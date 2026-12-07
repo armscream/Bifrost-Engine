@@ -176,6 +176,8 @@ load_default_map_if_present :: proc() {
 		bmap_path = fmt.tprintf("%s/maps/%s.bmap", root, map_name)
 	}
 
+	CURRENT_MAP_IS_BISTRO = map_name == "Bistro"
+
 	if !os.exists(bmap_path) {
 		fmt.println("[App] no bmap at ", bmap_path, "; skipping auto-load")
 		return

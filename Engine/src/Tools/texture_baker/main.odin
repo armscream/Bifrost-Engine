@@ -45,6 +45,23 @@
 //
 // The project settings path is passed explicitly with `--project <path>`;
 // the tool never scans the working directory for a TOML file.
+//
+// Single-texture import (used by the editor's Asset > Import Texture):
+//
+//     texture_baker --import-texture --source <png|jpg|jpeg|ktx2> \
+//         --out <dir> --name <name> [--format project|rgba8|bc7|bc5] \
+//         [--colour auto|linear|srgb] [--mips auto|on|off] \
+//         [--max-size N] [--min-filter nearest|linear] \
+//         [--mag-filter nearest|linear] [--mipmap-mode nearest|linear] \
+//         [--wrap-u repeat|mirror|clamp|border] [same for --wrap-v] \
+//         [--anisotropy F] [--project <project.toml>] \
+//         [--pack <r|g|b|a> <source> <r|g|b|a>]...
+//
+// In this mode one .btex is written to <out>/<name>.btex and no .bmat is
+// emitted. `--pack` maps one output channel to a channel of another source,
+// which is what the editor's channel-packing rows drive. KTX2 input is
+// accepted uncompressed (RGBA8/BGRA8) or as BC7/BC5 blocks; compressed blocks
+// are written through as-is, so channel packing and re-encoding require a PNG.
 
 package main
 
@@ -54,6 +71,7 @@ import "core:log"
 import "core:mem"
 import "core:os"
 import "core:path/filepath"
+import "core:strconv"
 import "core:strings"
 import stbi "vendor:stb/image"
 
@@ -89,11 +107,20 @@ Baker_CLI :: struct {
 	// merge keeps the materials already in <output_dir>/materials/materials.bmat
 	// and appends/replaces only the names cooked by this run. Without it the
 	// container is rewritten from this scene alone (the historical behaviour).
+	// A cook with no textures does not replace an existing textured entry with
+	// the same name, so an animation-only glTF cannot erase an art material.
 	merge: bool,
+	// import_texture selects the single-texture import mode. The editor uses it
+	// for Asset > Import Texture: one source image (or a channel-packed set) is
+	// written as one .btex with explicit sampler and compression overrides.
+	// The positional glTF-directory arguments are not used in this mode.
+	import_texture: bool,
+	import_spec:    Texture_Import_CLI,
 }
 
 parse_cli :: proc(args: []string) -> (Baker_CLI, bool) {
 	cli: Baker_CLI
+	cli.import_spec = texture_import_cli_defaults()
 	positional: [dynamic]string
 	defer delete(positional)
 
@@ -101,12 +128,9 @@ parse_cli :: proc(args: []string) -> (Baker_CLI, bool) {
 	for i < len(args) {
 		arg := args[i]
 		if arg == "--project" {
-			if i + 1 >= len(args) {
-				fmt.eprintln("texture_baker: --project needs a path")
-				return cli, false
-			}
-			cli.project_toml = args[i + 1]
-			i += 2
+			value, ok := cli_value(args, &i, arg)
+			if !ok do return cli, false
+			cli.project_toml = value
 			continue
 		}
 		if arg == "--merge" {
@@ -114,8 +138,147 @@ parse_cli :: proc(args: []string) -> (Baker_CLI, bool) {
 			i += 1
 			continue
 		}
+		if arg == "--import-texture" {
+			cli.import_texture = true
+			i += 1
+			continue
+		}
+		if cli.import_texture {
+			switch arg {
+			case "--source":
+				value, ok := cli_value(args, &i, arg)
+				if !ok do return cli, false
+				cli.import_spec.source = value
+				continue
+			case "--out":
+				value, ok := cli_value(args, &i, arg)
+				if !ok do return cli, false
+				cli.import_spec.output_dir = value
+				continue
+			case "--name":
+				value, ok := cli_value(args, &i, arg)
+				if !ok do return cli, false
+				cli.import_spec.name = value
+				continue
+			case "--format":
+				value, ok := cli_value(args, &i, arg)
+				if !ok do return cli, false
+				cli.import_spec.format = value
+				continue
+			case "--colour", "--color":
+				value, ok := cli_value(args, &i, arg)
+				if !ok do return cli, false
+				cli.import_spec.colour = value
+				continue
+			case "--mips":
+				value, ok := cli_value(args, &i, arg)
+				if !ok do return cli, false
+				mips, valid := texture_import_parse_mips(value)
+				if !valid {
+					fmt.eprintfln("texture_baker: --mips must be auto/on/off, got %q", value)
+					return cli, false
+				}
+				cli.import_spec.mips = mips
+				continue
+			case "--max-size":
+				value, ok := cli_value(args, &i, arg)
+				if !ok do return cli, false
+				if size, valid := strconv.parse_uint(value); valid {
+					cli.import_spec.max_size = u32(size)
+				} else {
+					fmt.eprintfln("texture_baker: --max-size needs an integer, got %q", value)
+					return cli, false
+				}
+				continue
+			case "--min-filter":
+				value, ok := cli_value(args, &i, arg)
+				if !ok do return cli, false
+				filter, valid := texture_import_parse_filter(value)
+				if !valid {
+					fmt.eprintfln("texture_baker: --min-filter must be nearest/linear, got %q", value)
+					return cli, false
+				}
+				cli.import_spec.min_filter = filter
+				continue
+			case "--mag-filter":
+				value, ok := cli_value(args, &i, arg)
+				if !ok do return cli, false
+				filter, valid := texture_import_parse_filter(value)
+				if !valid {
+					fmt.eprintfln("texture_baker: --mag-filter must be nearest/linear, got %q", value)
+					return cli, false
+				}
+				cli.import_spec.mag_filter = filter
+				continue
+			case "--mipmap-mode":
+				value, ok := cli_value(args, &i, arg)
+				if !ok do return cli, false
+				filter, valid := texture_import_parse_filter(value)
+				if !valid {
+					fmt.eprintfln("texture_baker: --mipmap-mode must be nearest/linear, got %q", value)
+					return cli, false
+				}
+				cli.import_spec.mipmap_mode = filter
+				continue
+			case "--wrap-u":
+				value, ok := cli_value(args, &i, arg)
+				if !ok do return cli, false
+				wrap, valid := texture_import_parse_wrap(value)
+				if !valid {
+					fmt.eprintfln("texture_baker: --wrap-u must be repeat/mirror/clamp/border, got %q", value)
+					return cli, false
+				}
+				cli.import_spec.address_u = wrap
+				continue
+			case "--wrap-v":
+				value, ok := cli_value(args, &i, arg)
+				if !ok do return cli, false
+				wrap, valid := texture_import_parse_wrap(value)
+				if !valid {
+					fmt.eprintfln("texture_baker: --wrap-v must be repeat/mirror/clamp/border, got %q", value)
+					return cli, false
+				}
+				cli.import_spec.address_v = wrap
+				continue
+			case "--anisotropy":
+				value, ok := cli_value(args, &i, arg)
+				if !ok do return cli, false
+				if aniso, valid := strconv.parse_f32(value); valid {
+					cli.import_spec.anisotropy = aniso
+				} else {
+					fmt.eprintfln("texture_baker: --anisotropy needs a number, got %q", value)
+					return cli, false
+				}
+				continue
+			case "--pack":
+				if i + 3 >= len(args) {
+					fmt.eprintln("texture_baker: --pack needs <out_channel> <path> <src_channel>")
+					return cli, false
+				}
+				out_channel, out_ok := texture_import_parse_channel(args[i + 1])
+				src_channel, src_ok := texture_import_parse_channel(args[i + 3])
+				if !out_ok || !src_ok {
+					fmt.eprintln("texture_baker: --pack channels must be r/g/b/a")
+					return cli, false
+				}
+				cli.import_spec.pack_path[out_channel] = args[i + 2]
+				cli.import_spec.pack_channel[out_channel] = u8(src_channel)
+				cli.import_spec.pack_set[out_channel] = true
+				i += 4
+				continue
+			}
+		}
+		if strings.has_prefix(arg, "-") {
+			fmt.eprintfln("texture_baker: unknown option %q", arg)
+			return cli, false
+		}
 		append(&positional, arg)
 		i += 1
+	}
+
+	if cli.import_texture {
+		if !texture_import_cli_validate(&cli.import_spec) do return cli, false
+		return cli, true
 	}
 
 	if len(positional) < 2 {
@@ -125,6 +288,18 @@ parse_cli :: proc(args: []string) -> (Baker_CLI, bool) {
 	cli.gltf_dir   = positional[0]
 	cli.output_dir = positional[1]
 	return cli, true
+}
+
+// cli_value reads the value that follows a flag and advances past both.
+@(private)
+cli_value :: proc(args: []string, i: ^int, flag: string) -> (string, bool) {
+	if i^ + 1 >= len(args) {
+		fmt.eprintfln("texture_baker: %s needs a value", flag)
+		return "", false
+	}
+	value := args[i^ + 1]
+	i^ += 2
+	return value, true
 }
 
 // ============================================================================
@@ -376,6 +551,30 @@ decode_image_rgba8 :: proc(
 	allocator := context.allocator,
 ) -> (pixels: [dynamic]u8, width, height: u32, result: PNG_Result) {
 	ext := strings.to_lower(filepath.ext(image_path))
+	if ext == ".ktx2" {
+		img, load_res := ktx2_load(image_path, allocator)
+		if load_res.error != .None {
+			result.error   = .Unsupported
+			result.message = load_res.message
+			return
+		}
+		defer ktx2_destroy(&img, allocator)
+		if img.format != .RGBA8 && img.format != .BGRA8 {
+			result.error   = .Unsupported
+			result.message = "compressed KTX2 can only be imported as-is, without channel packing or re-encoding"
+			return
+		}
+		decoded, decoded_ok := ktx2_decode_level0_rgba8(&img, allocator)
+		if !decoded_ok {
+			result.error   = .Unsupported
+			result.message = "could not decode the KTX2 RGBA8 level"
+			return
+		}
+		pixels = decoded
+		width  = img.width
+		height = img.height
+		return
+	}
 	if ext == ".jpg" || ext == ".jpeg" {
 		cpath := strings.clone_to_cstring(image_path, context.temp_allocator)
 		w, h, channels: c.int
@@ -665,6 +864,24 @@ emit_bmat :: proc(
 		replaced := false
 		for &existing in materials {
 			if existing.name == mi.name {
+				// A textureless source (typically an animation-only glTF that
+				// reuses the art material's name) must not erase the textures and
+				// factors a previous art cook installed. Re-cooking the same
+				// material from the textured scene replaces it normally.
+				if !bmat_input_has_textures(&mi) && bmat_input_has_textures(&existing) {
+					fmt.eprintfln(
+						"texture_baker: material %q has no textures in this cook; keeping the existing texture binding",
+						mi.name,
+					)
+					replaced = true
+					break
+				}
+				if existing != mi {
+					fmt.eprintfln(
+						"texture_baker: material %q collides with an existing entry; replacing it",
+						mi.name,
+					)
+				}
 				existing = mi
 				replaced = true
 				break
@@ -687,6 +904,17 @@ emit_bmat :: proc(
 		return false
 	}
 	return true
+}
+
+// bmat_input_has_textures reports whether a material input references any
+// cooked texture. Used by --merge to avoid wiping an existing art material
+// when a textureless animation-only source reuses its name.
+@(private)
+bmat_input_has_textures :: proc(mi: ^BMAT_Material_Input) -> bool {
+	for source in mi.texture_sources {
+		if len(source) > 0 do return true
+	}
+	return false
 }
 
 // bmat_input_from_record converts an on-disk material back into a writer
@@ -724,6 +952,11 @@ main :: proc() {
 	ap := load_asset_pipeline_settings(cli.project_toml)
 	if len(cli.project_toml) > 0 {
 		fmt.printf("texture_baker: project.toml=%s\n", cli.project_toml)
+	}
+
+	if cli.import_texture {
+		if !bake_texture_import(&cli, ap) do os.exit(1)
+		return
 	}
 
 	textures_dir, join_err := filepath.join({cli.gltf_dir, "textures"}, context.allocator)

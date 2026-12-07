@@ -12,6 +12,10 @@ import "core:strconv"
 import Engine "../Engine/src/Core"
 import mth "../Engine/src/Core/BF_Math"
 
+// Set when the boot map is Bistro so the default view frames the cafe facade
+// instead of the full (much larger) street block.
+CURRENT_MAP_IS_BISTRO: bool
+
 CAMERA_HANDLE:   Engine.Entity_Handle
 CAMERA_READY:    bool
 CAMERA_DESC:     Engine.Camera_Desc
@@ -114,10 +118,14 @@ create_camera_from_scene_bounds :: proc() {
 
 	if bench_cam_requested() do dist *= BENCH_CAM_DIST_FACTOR
 	position := center + mth.vec3_norm([3]f32{0.0, 0.0, 1.0}) * dist + mth.Vec3{0.0, radius * 0.02, 0.0}
-
+	target := center
+	if override_pos, override_target, overridden := bistro_camera_override(center, dist); overridden {
+		position = override_pos
+		target = override_target
+	}
 	desc := Engine.Camera_Desc {
 		position    = position,
-		target      = center,
+		target      = target,
 		up          = {0, 1, 0},
 		fov_y       = fov_y,
 		near_plane  = 0.1,
@@ -144,6 +152,17 @@ create_camera_from_scene_bounds :: proc() {
 			" target=", desc.target,
 		)
 	}
+}
+
+// bistro_camera_override returns the authored showcase view for the Bistro
+// map: look at the cafe from the sunlit +X/+Z side, closer than the fitted
+// distance.
+@(private)
+bistro_camera_override :: proc(center: mth.Vec3, dist: f32) -> (position, target: mth.Vec3, ok: bool) {
+	if !CURRENT_MAP_IS_BISTRO do return {}, {}, false
+	target = center
+	dir := mth.vec3_norm([3]f32{0.10, 0.12, 0.99})
+	return target + dir * (dist * 0.45), target, true
 }
 
 // camera_bounds_close ignores sub-5%-of-radius drift so a walking character does

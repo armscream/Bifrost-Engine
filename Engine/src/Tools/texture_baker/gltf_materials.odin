@@ -130,7 +130,10 @@ groups_from_gltf :: proc(
 		group.emissive_strength  = mat.emissive_strength
 		group.metallic_factor    = mat.pbr.metallic_factor
 		group.roughness_factor   = mat.pbr.roughness_factor
-		group.occlusion_strength = 1.0
+		// Only authored occlusion maps feed the shader's AO term. A glTF
+		// metallic-roughness texture keeps an unused (often zero) red channel;
+		// treating that as occlusion blacked out all HDR ambient lighting.
+		group.occlusion_strength = len(group.texture_paths[int(Texture_Slot.Occlusion)]) > 0 ? 1.0 : 0.0
 		group.double_sided       = mat.double_sided
 		group.alpha_mode         = mat.alpha_mode
 		// Alpha-tested (MASK) materials opt in to per-sample coverage AA; the

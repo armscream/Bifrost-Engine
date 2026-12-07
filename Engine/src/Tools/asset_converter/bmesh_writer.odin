@@ -1216,8 +1216,35 @@ read_accessor_f32_vec4 :: proc(doc: ^gltf.GLTF_Document, accessor_index: int) ->
 	raw := gltf.gltf_accessor_bytes(doc, accessor_index)
 	if len(raw) == 0 do return nil, false
 	out := make([dynamic]f32, acc.count * 4, context.allocator)
-	src := cast([^]f32)raw_data(raw)
-	copy(out[:], src[:acc.count * 4])
+	switch acc.component_type {
+	case .FLOAT:
+		src := cast([^]f32)raw_data(raw)
+		n := min(acc.count * 4, len(raw) / size_of(f32))
+		copy(out[:], src[:n])
+	case .UNSIGNED_SHORT:
+		src := cast([^]u16)raw_data(raw)
+		n := min(acc.count * 4, len(raw) / 2)
+		for i in 0..<n do out[i] = f32(src[i]) / 65535.0
+	case .UNSIGNED_BYTE:
+		src := raw_data(raw)
+		n := min(acc.count * 4, len(raw))
+		for i in 0..<n do out[i] = f32(src[i]) / 255.0
+	case .SHORT:
+		src := cast([^]i16)raw_data(raw)
+		n := min(acc.count * 4, len(raw) / 2)
+		for i in 0..<n do out[i] = f32(src[i]) / 32767.0
+	case .BYTE:
+		src := cast([^]i8)raw_data(raw)
+		n := min(acc.count * 4, len(raw))
+		for i in 0..<n do out[i] = f32(src[i]) / 127.0
+	case .UNSIGNED_INT:
+		src := cast([^]u32)raw_data(raw)
+		n := min(acc.count * 4, len(raw) / 4)
+		for i in 0..<n do out[i] = f32(src[i])
+	case:
+		delete(out)
+		return nil, false
+	}
 	return out, true
 }
 

@@ -14,6 +14,7 @@ import "../../Engine/src/Tools/rbs"
 TEST_PACKAGES := []string {
 	"../../Engine/src/Modules/BF_DAG",
 	"../../Engine/src/Core",
+	"../../Engine/src/Extensions/BF_Editor_Level",
 }
 
 run_tests :: proc() -> bool {
