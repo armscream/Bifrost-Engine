@@ -28,6 +28,9 @@ BTEX_FLAG_NONE          :: u32(0)
 BTEX_FLAG_LITTLE_ENDIAN :: u32(1 << 0)
 BTEX_FLAG_SRGB          :: u32(1 << 1)
 BTEX_FLAG_HAS_MIPS      :: u32(1 << 2)
+// Cooked at full resolution instead of the max_texture_size clamp; a
+// virtual-texture candidate the loader may serve from a tile pool.
+BTEX_FLAG_VIRTUAL_TEXTURE :: u32(1 << 3)
 
 BTEX_FORMAT_UNDEFINED :: u32(0)
 BTEX_FORMAT_RGBA8     :: u32(1)
@@ -101,6 +104,12 @@ btex_mip_storage_size :: proc(width, height: u32, format: u32) -> u32 {
 	wb := (width + 3) / 4
 	hb := (height + 3) / 4
 	return wb * hb * bpb
+}
+
+// btex_is_virtual reports whether the file header marks the texture as a
+// virtual-texture candidate.
+btex_is_virtual :: #force_inline proc(flags: u32) -> bool {
+	return (flags & BTEX_FLAG_VIRTUAL_TEXTURE) != 0
 }
 
 Btex_View :: struct {

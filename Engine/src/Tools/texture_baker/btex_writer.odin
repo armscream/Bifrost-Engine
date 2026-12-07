@@ -45,6 +45,7 @@ btex_write_to_file :: proc(
 	mip_chain: []u8,
 	mip_entries: []BTEX_Mip_Entry,
 	srgb: bool = false,
+	virtual_texture: bool = false,
 ) -> BTEX_Result {
 	result: BTEX_Result
 
@@ -66,6 +67,7 @@ btex_write_to_file :: proc(
 	flags := BTEX_FLAG_LITTLE_ENDIAN
 	if hdr_info.mip_count > 1 do flags |= BTEX_FLAG_HAS_MIPS
 	if srgb do flags |= BTEX_FLAG_SRGB
+	if virtual_texture do flags |= BTEX_FLAG_VIRTUAL_TEXTURE
 
 	// -- file header (placeholder; we patch section_count) --
 	file_hdr := BTEX_File_Header {

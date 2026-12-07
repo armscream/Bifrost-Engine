@@ -18,6 +18,7 @@ BTEX_FLAG_NONE               :: formats.BTEX_FLAG_NONE
 BTEX_FLAG_LITTLE_ENDIAN      :: formats.BTEX_FLAG_LITTLE_ENDIAN
 BTEX_FLAG_SRGB               :: formats.BTEX_FLAG_SRGB
 BTEX_FLAG_HAS_MIPS           :: formats.BTEX_FLAG_HAS_MIPS
+BTEX_FLAG_VIRTUAL_TEXTURE    :: formats.BTEX_FLAG_VIRTUAL_TEXTURE
 
 BTEX_FORMAT_UNDEFINED        :: formats.BTEX_FORMAT_UNDEFINED
 BTEX_FORMAT_RGBA8            :: formats.BTEX_FORMAT_RGBA8
@@ -39,6 +40,7 @@ BTEX_SAMPLER_DEFAULT         :: formats.BTEX_SAMPLER_DEFAULT
 
 btex_bytes_per_block         :: formats.btex_bytes_per_block
 btex_mip_storage_size        :: formats.btex_mip_storage_size
+btex_is_virtual              :: formats.btex_is_virtual
 
 BTEX_Error :: enum {
 	None,

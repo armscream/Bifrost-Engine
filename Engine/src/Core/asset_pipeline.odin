@@ -50,6 +50,9 @@ Asset_Pipeline_Settings :: struct {
 	texture_encoder:        Texture_Encoder_Kind,
 	generate_mips:          bool,
 	max_texture_size:       u32,
+	// Cook textures over max_texture_size at full resolution and flag them
+	// virtual-texture candidates instead of clamping them down.
+	virtual_textures:       bool,
 	colour_space:           Colour_Space,
 	normal_map_green_flip:  bool,
 
@@ -126,6 +129,7 @@ DEFAULT_ASSET_PIPELINE_SETTINGS := Asset_Pipeline_Settings {
 	texture_encoder       = .Auto,
 	generate_mips         = true,
 	max_texture_size      = 2048,
+	virtual_textures      = false,
 	colour_space          = .sRGB,
 	normal_map_green_flip = false,
 
@@ -355,6 +359,11 @@ asset_pipeline_settings_canonical_text :: proc(s: ^Asset_Pipeline_Settings) -> s
 	append(&lines, fmt.tprintf("texture_encoder=%s", texture_encoder_to_string(s.texture_encoder)))
 	append(&lines, fmt.tprintf("generate_mips=%v", s.generate_mips))
 	append(&lines, fmt.tprintf("max_texture_size=%d", s.max_texture_size))
+	// Include only when enabled so projects that never opt in keep their cook
+	// hash (and do not recook) after this setting was added.
+	if s.virtual_textures {
+		append(&lines, "virtual_textures=true")
+	}
 	append(&lines, fmt.tprintf("colour_space=%s", colour_space_to_string(s.colour_space)))
 	append(&lines, fmt.tprintf("normal_map_green_flip=%v", s.normal_map_green_flip))
 	append(&lines, fmt.tprintf("mesh_vertex_cache_reordering=%v", s.mesh_vertex_cache_reordering))

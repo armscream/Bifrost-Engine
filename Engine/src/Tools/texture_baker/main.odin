@@ -420,7 +420,11 @@ bake_png_to_btex :: proc(
 	// inside this block freed the clamped buffer while the mip chain still read
 	// it, which faulted on any texture larger than max_texture_size.)
 	max_size := max(ap.max_texture_size, 1)
-	if width > max_size || height > max_size {
+	over_limit := width > max_size || height > max_size
+	// An opted-in virtual texture keeps full resolution; the flag travels in the
+	// .btex header so the loader can stream it as a VT candidate.
+	virtual_texture := ap.virtual_textures && over_limit
+	if over_limit && !virtual_texture {
 		fmt.printf("texture_baker: %s exceeds max_texture_size=%d; clamping\n", name, max_size)
 		clamped_w, clamped_h := u32(max_size), u32(max_size)
 		if width >= height {
@@ -548,7 +552,7 @@ bake_png_to_btex :: proc(
 	}
 
 	srgb := slot == int(Texture_Slot.Base_Color) || slot == int(Texture_Slot.Emissive)
-	wres := btex_write_to_file(out_path, hdr_info, sampler, name, mip_chain[:], mip_entries[:], srgb)
+	wres := btex_write_to_file(out_path, hdr_info, sampler, name, mip_chain[:], mip_entries[:], srgb, virtual_texture)
 	if wres.error != .None {
 		fmt.eprintf("texture_baker: write %s failed: %v\n", out_path, wres.message)
 		return .Failed
@@ -776,6 +780,7 @@ main :: proc() {
 	fmt.printfln("  texture_encoder: %v", ap.texture_encoder)
 	fmt.printfln("  generate_mips: %v", ap.generate_mips)
 	fmt.printfln("  max_texture_size: %d", ap.max_texture_size)
+	fmt.printfln("  virtual_textures: %v", ap.virtual_textures)
 	fmt.printfln("  materials: %d", len(groups))
 	{
 		plan, note := texture_encode_plan(int(Texture_Slot.Base_Color), ap)
