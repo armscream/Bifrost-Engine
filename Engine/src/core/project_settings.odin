@@ -138,6 +138,14 @@ Renderer_Settings :: struct {
 	gtao_slices:    u32,
 	gtao_steps:     u32,
 	aa:             Anti_Aliasing_Mode,
+	// CMAA2 only: extra-sharpness preset toggled at runtime from the Post panel.
+	cmaa2_extra_sharpness: bool,
+	// CMAA2 only: add depth-discontinuity edges for silhouette AA.
+	cmaa2_geometry_edges: bool,
+	// CMAA2 depth-edge relative threshold (see Post_Chain defaults).
+	cmaa2_geometry_threshold: f32,
+	// CMAA2 colour-edge threshold (lower = stronger AA).
+	cmaa2_edge_threshold: f32,
 
 	// --- HEIGHT FOG / AERIAL PERSPECTIVE ---
 	// Analytic exponential height fog. Density 0 disables the term, so the
@@ -331,6 +339,10 @@ DEFAULT_RENDERER_SETTINGS := Renderer_Settings {
 	gtao_slices    = 4,
 	gtao_steps     = 7,
 	aa             = .Off,
+	cmaa2_extra_sharpness = false,
+	cmaa2_geometry_edges = false,
+	cmaa2_geometry_threshold = 0.02,
+	cmaa2_edge_threshold = 0.05,
 	fog_density      = 0.0,
 	fog_falloff      = 0.02,
 	fog_base_height  = 0.0,
@@ -839,6 +851,10 @@ renderer_settings_inline_into :: proc(doc: ^ts.Document, r: Renderer_Settings) {
 	ts.it_add_int(&t, "gtao_slices", int(r.gtao_slices))
 	ts.it_add_int(&t, "gtao_steps", int(r.gtao_steps))
 	ts.it_add_string(&t, "aa", anti_aliasing_mode_name(r.aa))
+	ts.it_add_bool(&t, "cmaa2_extra_sharpness", r.cmaa2_extra_sharpness)
+	ts.it_add_bool(&t, "cmaa2_geometry_edges", r.cmaa2_geometry_edges)
+	ts.it_add_float(&t, "cmaa2_geometry_threshold", f64(r.cmaa2_geometry_threshold))
+	ts.it_add_float(&t, "cmaa2_edge_threshold", f64(r.cmaa2_edge_threshold))
 	ts.it_add_float(&t, "fog_density", f64(r.fog_density))
 	ts.it_add_float(&t, "fog_falloff", f64(r.fog_falloff))
 	ts.it_add_float(&t, "fog_base_height", f64(r.fog_base_height))
@@ -899,6 +915,7 @@ anti_aliasing_mode_name :: proc(mode: Anti_Aliasing_Mode) -> string {
 	case .Msaa2x: return "Msaa2x"
 	case .Msaa4x: return "Msaa4x"
 	case .Smaa:   return "Smaa"
+	case .SmaaDepth: return "SmaaDepth"
 	case .Cmaa2:  return "Cmaa2"
 	}
 	return "Off"
