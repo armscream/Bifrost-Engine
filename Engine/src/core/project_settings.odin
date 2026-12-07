@@ -171,6 +171,19 @@ Spatial_Settings :: struct {
 	cubic:      bool, // true = 3D, false = 2D (square).
 	chunk_size: u32, // cells per chunk axis
 	cell_size:  f32, // world meters per cell
+
+	// --- STREAMING CONTROLLER ---
+	// Keep every chunk within `stream_radius_chunks` of the viewer loaded, plus
+	// any chunk whose bounds intersect the view frustum within `view_distance`
+	// metres. Loads and unloads are queued FIFO and bounded per frame. A zero
+	// radius keeps only frustum chunks; a zero `view_distance` disables frustum
+	// streaming.
+	stream_enabled:       bool,
+	stream_radius_chunks: u32,
+	view_distance:        f32,
+	loads_per_frame:      u32,
+	unloads_per_frame:    u32,
+	stream_frustum:       bool,
 }
 
 // spatial_chunk_edge converts the project's chunk grid to world metres: one
@@ -366,9 +379,15 @@ DEFAULT_ASSET_ROOT :: "import"
 DEFAULT_STARTUP_MAP :: "FlightHelmet"
 
 DEFAULT_SPATIAL_SETTINGS := Spatial_Settings {
-	cubic      = false,
-	chunk_size = 16,
-	cell_size  = 4,
+	cubic                = false,
+	chunk_size           = 16,
+	cell_size            = 4,
+	stream_enabled       = true,
+	stream_radius_chunks = 2,
+	view_distance        = 256,
+	loads_per_frame      = 4,
+	unloads_per_frame    = 4,
+	stream_frustum       = true,
 }
 
 DEFAULT_ECS_SETTINGS := ECS_Settings {
@@ -393,6 +412,16 @@ sanitize_ecs_settings :: proc(s: ^ECS_Settings) {
 		)
 		s.builtin_component_capacity = 0
 	}
+}
+
+@(private)
+sanitize_spatial_settings :: proc(s: ^Spatial_Settings) {
+	if s == nil do return
+	// A zero per-frame budget would stall the FIFO queues forever; treat it as
+	// "use the default" rather than "never stream".
+	if s.loads_per_frame == 0 do s.loads_per_frame = DEFAULT_SPATIAL_SETTINGS.loads_per_frame
+	if s.unloads_per_frame == 0 do s.unloads_per_frame = DEFAULT_SPATIAL_SETTINGS.unloads_per_frame
+	if s.view_distance < 0 do s.view_distance = 0
 }
 
 @(private)
@@ -672,6 +701,7 @@ load_project_settings_into :: proc(s: ^Project_Settings, path: string) -> bool {
 	}
 
 	sanitize_ecs_settings(&s.ecs_settings)
+	sanitize_spatial_settings(&s.spatial_settings)
 
 	if !validate_project_entries(s) {
 		return false
@@ -939,6 +969,12 @@ spatial_settings_inline_into :: proc(doc: ^ts.Document, s: Spatial_Settings) {
 	ts.it_add_bool(&t, "cubic", s.cubic)
 	ts.it_add_int(&t, "chunk_size", int(s.chunk_size))
 	ts.it_add_float(&t, "cell_size", f64(s.cell_size))
+	ts.it_add_bool(&t, "stream_enabled", s.stream_enabled)
+	ts.it_add_int(&t, "stream_radius_chunks", int(s.stream_radius_chunks))
+	ts.it_add_float(&t, "view_distance", f64(s.view_distance))
+	ts.it_add_int(&t, "loads_per_frame", int(s.loads_per_frame))
+	ts.it_add_int(&t, "unloads_per_frame", int(s.unloads_per_frame))
+	ts.it_add_bool(&t, "stream_frustum", s.stream_frustum)
 
 	append(&doc.entries, ts.Key_Value{key = "spatial_settings", value = t})
 }

@@ -315,6 +315,14 @@ Access_Mask :: struct {
 // heightfield while it is being sculpted or moved.
 EDITOR_ACCESS_LEVEL_TERRAIN :: u32(240)
 
+// MAPDB_ACCESS_CHUNK_STATE gates chunk residency and state bits: the streaming
+// plan system reads it, the stream apply system writes it. MAPDB_ACCESS_STREAM_PLAN
+// is the plan buffer: the plan system writes it and the apply system reads it.
+// Together the masks serialize plan -> apply inside .PreUpdate and keep any
+// other chunk mutator from running concurrently with either.
+MAPDB_ACCESS_CHUNK_STATE :: u32(241)
+MAPDB_ACCESS_STREAM_PLAN :: u32(242)
+
 access_mask_empty :: #force_inline proc() -> Access_Mask {
 	return {}
 }

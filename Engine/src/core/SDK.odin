@@ -401,12 +401,14 @@ engine_load_bmap :: proc(bmap_path: string, map_name := "") -> Map_DB_Handle {
 	handle := svc.load_bmap(bmap_path, map_name)
 	if handle == MAP_DB_HANDLE_INVALID do return handle
 
-	// Eagerly stream every chunk by default. Game code that wants
-	// manual streaming can call engine_release_map and re-load with
-	// a future variant (TODO). v1 keeps the surface small.
-	if res := svc.stream_all(); res.error != .None {
-		log.warnf("[SDK] engine_load_bmap: stream_all failed: %v (%s)",
-			res.error, res.message)
+	// When the spatial streaming controller is enabled it drives chunk
+	// residency from the camera; eager streaming is only the fallback for
+	// projects that turn streaming off.
+	if !project_settings_get().spatial_settings.stream_enabled {
+		if res := svc.stream_all(); res.error != .None {
+			log.warnf("[SDK] engine_load_bmap: stream_all failed: %v (%s)",
+				res.error, res.message)
+		}
 	}
 	return handle
 }
@@ -1285,6 +1287,10 @@ Renderer_Service_ABI :: struct {
 	// a graph material was applied, so clearing the assigned material shows the
 	// prototype look again. The switch happens on the render thread.
 	terrain_use_prototype: proc(),
+	// set_viewport_visible tells the renderer whether the editor's 3D viewport is
+	// on screen. While a tab or tool covers the viewport cell, the renderer skips
+	// the scene passes and only clears the swapchain before drawing the UI.
+	set_viewport_visible: proc(visible: bool),
 }
 
 @(private)
