@@ -264,6 +264,21 @@ asset_mark_ready :: proc(db: ^Asset_DB, id: Asset_ID) -> bool {
 	return true
 }
 
+// asset_mark_unloaded returns a resident asset to the unloaded state after its
+// GPU resources were released. A later asset_request sees a non-ready state and
+// requeues it, so the loader reloads the payload from the cooked file.
+asset_mark_unloaded :: proc(db: ^Asset_DB, id: Asset_ID) -> bool {
+	record := asset_get(db, id)
+	if record == nil do return false
+	record.state = .Unloaded
+	if len(record.error) > 0 {
+		delete(record.error, db.allocator)
+		record.error = ""
+	}
+	asset_bump(db, record)
+	return true
+}
+
 asset_mark_failed :: proc(db: ^Asset_DB, id: Asset_ID, message: string) -> bool {
 	record := asset_get(db, id)
 	if record == nil do return false
