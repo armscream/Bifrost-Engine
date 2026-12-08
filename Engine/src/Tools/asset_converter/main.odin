@@ -22,40 +22,11 @@ import "core:fmt"
 import "core:log"
 import "core:os"
 import "core:path/filepath"
+import "core:strconv"
+import "core:strings"
 
 import Core "../../Core"
-
-// build_mesh_opt_options maps the asset pipeline settings onto the
-// optimizer's option struct. Every flag comes from exactly one key.
-build_mesh_opt_options :: proc(s: ^Core.Asset_Pipeline_Settings) -> Mesh_Opt_Options {
-	return Mesh_Opt_Options {
-		vertex_cache_reordering   = s.mesh_vertex_cache_reordering,
-		vertex_fetch_optimization = s.mesh_vertex_fetch_optimization,
-		overdraw_reordering       = s.mesh_overdraw_reordering,
-		overdraw_threshold        = s.mesh_overdraw_threshold,
-		simplify_attributes       = s.mesh_simplify_attributes,
-		weight_normal             = s.mesh_weight_normal,
-		weight_uv                 = s.mesh_weight_uv,
-		weight_tangent            = s.mesh_weight_tangent,
-		lock_border               = s.mesh_lock_border,
-		generate_tangents         = s.mesh_generate_tangents,
-		triangle_stripification   = s.mesh_triangle_stripification,
-	}
-}
-
-// build_lod_config maps the asset pipeline settings onto the LOD chain
-// configuration. The ratios are computed by Core so the CLI and the
-// converter cannot disagree.
-build_lod_config :: proc(s: ^Core.Asset_Pipeline_Settings) -> LOD_Config {
-	cfg: LOD_Config
-	cfg.count = s.lod_count
-	cfg.ratio_mode = s.lod_ratio_mode
-	cfg.simplification = s.lod_simplification
-	for level in 0 ..< Core.LOD_TARGET_ERROR_COUNT {
-		cfg.target_errors[level] = Core.lod_target_error(s, level)
-	}
-	return cfg
-}
+import cook "../asset_cook"
 
 // meshopt_lib_stale reports whether the build system left a marker next to
 // the tool indicating that meshoptimizer.lib is older than its C++ sources.
@@ -76,17 +47,20 @@ meshopt_lib_stale :: proc() -> bool {
 main :: proc() {
 	context.logger = log.create_console_logger()
 
-	source, output, project_path, merge, ok := parse_cli_args(os.args[1:])
+	source, output, project_path, merge, lod_count, ok := parse_cli_args(os.args[1:])
 	if !ok {
-		fmt.eprintln("usage: asset_converter <source.gltf|.glb> <output.bmesh> [--project <project.toml>] [--merge-meshes]")
+		fmt.eprintln("usage: asset_converter <source.gltf|.glb> <output.bmesh> [--project <project.toml>] [--merge-meshes] [--lod-count <n>]")
 		os.exit(2)
 	}
-	run_cli(source, output, project_path, merge)
+	run_cli(source, output, project_path, merge, lod_count)
 }
 
-// parse_cli_args parses the positional source/output pair and an optional
-// `--project <project.toml>`.
-parse_cli_args :: proc(args: []string) -> (source, output, project: string, merge: bool, ok: bool) {
+// parse_cli_args parses the positional source/output pair, an optional
+// `--project <project.toml>`, `--merge-meshes`, and an optional `--lod-count n`
+// that overrides the project's baked LOD chain (the editor's Regenerate LODs).
+parse_cli_args :: proc(
+	args: []string,
+) -> (source, output, project: string, merge: bool, lod_count: u32, ok: bool) {
 	positional: [dynamic]string
 	defer delete(positional)
 
@@ -94,7 +68,7 @@ parse_cli_args :: proc(args: []string) -> (source, output, project: string, merg
 	for i < len(args) {
 		switch args[i] {
 		case "--project":
-			if i + 1 >= len(args) do return "", "", "", false, false
+			if i + 1 >= len(args) do return "", "", "", false, 0, false
 			project = args[i + 1]
 			i += 2
 			continue
@@ -102,18 +76,50 @@ parse_cli_args :: proc(args: []string) -> (source, output, project: string, merg
 			merge = true
 			i += 1
 			continue
+		case "--lod-count":
+			if i + 1 >= len(args) do return "", "", "", false, 0, false
+			if parsed, parse_ok := strconv.parse_u64(args[i + 1]); parse_ok {
+				lod_count = u32(min(parsed, u64(Core.LOD_TARGET_ERROR_COUNT)))
+			}
+			i += 2
+			continue
 		}
 		append(&positional, args[i])
 		i += 1
 	}
 
-	if len(positional) < 2 do return "", "", "", false, false
-	return positional[0], positional[1], project, merge, true
+	if len(positional) < 2 do return "", "", "", false, 0, false
+	return positional[0], positional[1], project, merge, lod_count, true
+}
+
+// import_source_for_manifest returns the scene path stored in each .bmodel.
+// It prefers a path relative to the project root (the parent of config/) so a
+// moved project still resolves its reimport source; otherwise it keeps the
+// absolute path. The caller owns the result.
+import_source_for_manifest :: proc(source, project_path: string) -> string {
+	if len(source) == 0 do return ""
+	abs_source, src_err := filepath.abs(source, context.allocator)
+	if src_err != nil do return strings.clone(source, context.allocator)
+
+	if len(project_path) > 0 {
+		if abs_project, proj_err := filepath.abs(project_path, context.allocator); proj_err == nil {
+			defer delete(abs_project, context.allocator)
+			project_root := filepath.dir(filepath.dir(abs_project))
+			if rel, rel_err := filepath.rel(project_root, abs_source, context.allocator); rel_err == nil {
+				if !filepath.is_abs(rel) && rel != "." && !strings.has_prefix(rel, "..") {
+					delete(abs_source, context.allocator)
+					return rel
+				}
+				delete(rel, context.allocator)
+			}
+		}
+	}
+	return abs_source
 }
 
 // run_cli performs a single glTF -> .bmesh conversion with the loaded
 // project settings and prints a one-line summary to stdout.
-run_cli :: proc(source, output, project_path: string, merge: bool) {
+run_cli :: proc(source, output, project_path: string, merge: bool, lod_count: u32) {
 	if len(project_path) > 0 {
 		if !Core.load_project_settings(project_path) {
 			fmt.eprintfln("asset_converter: could not load %s; using the built-in defaults", project_path)
@@ -125,6 +131,7 @@ run_cli :: proc(source, output, project_path: string, merge: bool) {
 	}
 
 	ap := Core.asset_pipeline_settings_get()
+	if lod_count > 0 do ap.lod_count = lod_count
 
 	// The build system leaves this marker when the meshoptimizer static lib
 	// is older than its C++ sources and cl.exe was unavailable to rebuild it.
@@ -136,13 +143,17 @@ run_cli :: proc(source, output, project_path: string, merge: bool) {
 		ap.mesh_simplify_attributes = false
 	}
 
+	import_source := import_source_for_manifest(source, project_path)
+	defer delete(import_source, context.allocator)
+
 	settings := Conversion_Settings {
 		source_path = source,
 		output_path = output,
-		opt  = build_mesh_opt_options(ap),
-		lods = build_lod_config(ap),
+		opt  = cook.options_from_settings(ap),
+		lods = cook.lod_config_from_settings(ap),
 		emit_skin = ap.emit_skinning,
 		merge_meshes = merge,
+		import_source = import_source,
 	}
 
 	res := convert_asset(settings)

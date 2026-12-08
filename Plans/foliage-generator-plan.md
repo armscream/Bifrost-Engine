@@ -381,8 +381,8 @@ counts, generation time and LOD behavior.
 
 ### Phase 0 — Prerequisites
 
-- Extract a glTF-independent cook API for `.bmesh`/`.bmodel`/`.bsk`/`.banim` and a
-  shared container writer.
+- [done] Extract a glTF-independent cook API for `.bmesh`/`.bmodel`/`.bsk`/`.banim` and a
+  shared container writer (`Engine/src/Tools/asset_cook`).
 - Add the `BF_Editor` map-free preview-mode hook.
 - Add the non-debug layered preview mesh ABI and use it for foliage preview.
 - Scaffold `Engine/src/Extensions/BF_Foliage`: `.toml`, `Mod.odin`, project config,

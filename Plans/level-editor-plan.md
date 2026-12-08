@@ -542,14 +542,15 @@ Do not describe collision/LOD/streaming generation as if it already exists.
 - [done] Extension-level undo transactions.
 - [done] Save/load terrain, splat, brushes and editor-only flags.
 
-### Phase 1.5 — Shared foundations (blocks geometry output, PCG bake and foliage)
+### Phase 1.5 — Shared foundations [done]
 
-- Extract a glTF-independent cook API for `.bmesh`, `.bmodel`, `.bsk` and `.banim`:
-  cooked vertex/index/skin/LOD inputs, `Asset_Pipeline_Settings`, meshoptimizer, and a
-  shared container writer.
-- Add `Asset_ID` + persistent source to `Map_DB_Entity_Desc` / `Info`, version `.bmap`, and
-  preserve it through `prefab_unpack`, browser placement and PCG commit.
-- Add a shared container writer for `.blevel`, `.bprefab` and cook output instead of a
+- [done] Extract a glTF-independent cook API for `.bmesh`, `.bmodel`, `.bsk` and `.banim`
+  (`Engine/src/Tools/asset_cook`): cooked vertex/index/skin/LOD inputs,
+  `Asset_Pipeline_Settings`, meshoptimizer, and a shared container writer.
+- [done] Add `Asset_ID` + persistent source to `Map_DB_Entity_Desc` / `Info`, version `.bmap`
+  (additive `ENTITY_ASSETS` section, minor 1), and preserve it through `prefab_unpack` and
+  browser placement. PCG commit uses the same descriptor fields when Phase 7 lands.
+- [done] Add a shared container writer for `.blevel`, `.bprefab` and cook output instead of a
   fourth private envelope writer.
 
 ### Phase 2 — Viewport and editor integration

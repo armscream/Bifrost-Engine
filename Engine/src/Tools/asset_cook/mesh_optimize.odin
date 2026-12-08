@@ -1,4 +1,4 @@
-// Engine/src/Tools/asset_converter/mesh_optimize.odin
+// Engine/src/Tools/asset_cook/mesh_optimize.odin
 //
 // Vertex cache / fetch / LOD generation pipeline built on top of
 // zeux/meshoptimizer. Drives:
@@ -27,7 +27,7 @@
 // renderer never links meshoptimizer. The .bmesh file is the
 // hand-off.
 
-package asset_converter
+package asset_cook
 
 import "core:c"
 import "core:log"
@@ -237,7 +237,7 @@ optimize_mesh :: proc(
 	// setting stays in the schema but the converter refuses it instead of
 	// silently producing a broken mesh.
 	if options.triangle_stripification {
-		log.warn("[asset_converter] triangle stripification is requested but the runtime draw path only supports triangle lists; ignoring it")
+		log.warn("[asset_cook] triangle stripification is requested but the runtime draw path only supports triangle lists; ignoring it")
 	}
 
 	indices_out = indices[:]
@@ -481,14 +481,14 @@ generate_lod_chain :: proc(
 		}
 
 		if n == 0 {
-			log.warnf("[asset_converter] LOD %d simplification returned 0 indices; stopping chain", level)
+			log.warnf("[asset_cook] LOD %d simplification returned 0 indices; stopping chain", level)
 			delete(dst)
 			break
 		}
 		if n >= len(prev_indices) {
 			// The simplifier could not remove anything: stop rather than
 			// emitting a duplicated level.
-			log.warnf("[asset_converter] LOD %d simplification did not reduce the triangle count; stopping chain", level)
+			log.warnf("[asset_cook] LOD %d simplification did not reduce the triangle count; stopping chain", level)
 			delete(dst)
 			break
 		}

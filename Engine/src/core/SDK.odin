@@ -270,6 +270,13 @@ Map_DB_Entity_Desc :: struct {
 	has_bounds:    bool,
 	bounds:        mth.AABB,
 
+	// Persistent asset linkage. `asset_source` is the durable identity (relative
+	// to the asset root); `asset_id` is a session hint that is re-resolved from
+	// the source on insertion and load. An empty `asset_source` falls back to
+	// `render_model.source`.
+	asset_id:     Asset_ID,
+	asset_source: string,
+
 	// A light entity sets `has_light`. It is independent of `render_model`: a
 	// mesh entity can carry a light component too, but authored map lights are
 	// normally light-only nodes.
@@ -304,6 +311,13 @@ Map_DB_Entity_Info :: struct {
 	// picking accurate).
 	has_bounds:       bool,
 	bounds_local:     mth.AABB,
+
+	// Persistent asset linkage (see Map_DB_Entity_Desc). `asset_source` points
+	// into the document like `name`; `asset_id` is the session id resolved from
+	// it.
+	asset_id:            Asset_ID,
+	asset_source:        [^]u8,
+	asset_source_length: u32,
 
 	// Light-only entities carry their authored parameters here; a mesh entity
 	// leaves `has_light` false.

@@ -12,6 +12,8 @@
 //   2 HEADER        BMODEL_Header
 //   3 MODELS        BMODEL_Model[model_count]
 //   4 MODEL_MESHES  BMODEL_Mesh[mesh_count], grouped by model.mesh_offset
+//   5 SKELETONS     BMODEL_Skeleton[model_count] (optional)
+//   6 IMPORT_SRC    BMODEL_Import_Source (optional)
 //
 // The baked model name is derived from the glTF mesh name so the map, the
 // converter, and the loader cannot disagree.
@@ -23,7 +25,7 @@ import "base:runtime"
 BMODEL_MAGIC :: [4]u8{'B', 'M', 'O', 'D'}
 
 BMODEL_VERSION_MAJOR :: u32(1)
-BMODEL_VERSION_MINOR :: u32(1)
+BMODEL_VERSION_MINOR :: u32(2)
 BMODEL_VERSION_PATCH :: u32(0)
 
 BMODEL_VERSION :: u32(
@@ -45,6 +47,9 @@ BMODEL_SECTION_MESHES    :: u32(4)
 // SKELETONS is additive: one entry per model referencing its .bSK. Readers
 // skip it when absent, so old .bmodel files stay valid.
 BMODEL_SECTION_SKELETONS :: u32(5)
+// IMPORT_SOURCE is additive: it names the scene (glTF/GLB) this model was
+// cooked from, so the editor can reimport/regenerate LODs without asking.
+BMODEL_SECTION_IMPORT_SOURCE :: u32(6)
 
 BMODEL_File_Header :: File_Header
 BMODEL_Section_Header :: Section_Header
@@ -68,6 +73,10 @@ BMODEL_Skeleton :: struct #packed {
 	source_offset: u32,
 }
 
+BMODEL_Import_Source :: struct #packed {
+	source_offset: u32,
+}
+
 BMODEL_Mesh :: struct #packed {
 	bmesh_source_offset:    u32,
 	material_source_offset: u32,
@@ -84,13 +93,18 @@ BMODEL_Mesh :: struct #packed {
 }
 
 Bmodel_View :: struct {
-	container: Container,
-	header:    BMODEL_Header,
-	strings:   []u8,
-	models:    []BMODEL_Model,
-	meshes:    []BMODEL_Mesh,
-	skeletons: []BMODEL_Skeleton,
-	allocator: runtime.Allocator,
+	container:            Container,
+	header:               BMODEL_Header,
+	strings:              []u8,
+	models:               []BMODEL_Model,
+	meshes:               []BMODEL_Mesh,
+	skeletons:            []BMODEL_Skeleton,
+	// import_source_offset points into STRINGS when the file carries an
+	// IMPORT_SOURCE section; has_import_source guards the empty case because
+	// offset 0 is a valid string-table entry (the model name).
+	has_import_source:    bool,
+	import_source_offset: u32,
+	allocator:            runtime.Allocator,
 }
 
 bmodel_view_parse :: proc(
@@ -145,6 +159,15 @@ bmodel_view_parse :: proc(
 		runtime.mem_copy(raw_data(view.skeletons), raw_data(skeleton_bytes), len(skeleton_bytes))
 	}
 
+	import_bytes := container_section(&container, BMODEL_SECTION_IMPORT_SOURCE)
+	if len(import_bytes) >= size_of(BMODEL_Import_Source) {
+		import_record: BMODEL_Import_Source
+		if read_struct_at(import_bytes, &import_record) {
+			view.import_source_offset = import_record.source_offset
+			view.has_import_source = true
+		}
+	}
+
 	view.strings = container_section(&container, BMODEL_SECTION_STRINGS)
 
 	// Validate every model's mesh range exactly once.
@@ -176,6 +199,13 @@ bmodel_mesh_source :: #force_inline proc(view: ^Bmodel_View, mesh: BMODEL_Mesh) 
 
 bmodel_material_source :: #force_inline proc(view: ^Bmodel_View, mesh: BMODEL_Mesh) -> string {
 	return string_at(view.strings, mesh.material_source_offset)
+}
+
+// bmodel_import_source returns the scene (glTF/GLB) this model was cooked from,
+// or "" when the file predates the IMPORT_SOURCE section.
+bmodel_import_source :: proc(view: ^Bmodel_View) -> string {
+	if view == nil || !view.has_import_source do return ""
+	return string_at(view.strings, view.import_source_offset)
 }
 
 // bmodel_skeleton_source returns the model's .bSK source, or "" when the file

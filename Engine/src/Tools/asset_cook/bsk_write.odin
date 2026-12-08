@@ -1,0 +1,72 @@
+// Engine/src/Tools/asset_cook/bsk_write.odin
+//
+// Writes the `.bSK` skeleton: the joint hierarchy, rest-pose local transforms
+// and inverse bind matrices, stored separately from the skinned mesh. See
+// Shared/Asset_Formats/bsk.odin.
+
+package asset_cook
+
+import "core:fmt"
+import "core:mem"
+
+import mth "../../Core/BF_Math"
+import formats "../../Shared/Asset_Formats"
+
+// cook_write_bsk emits one `.bSK` file. The caller owns `skeleton.joints`.
+cook_write_bsk :: proc(output_path: string, skeleton: Cook_Skeleton) -> Write_Result {
+	if len(skeleton.joints) == 0 do return {false, "skeleton has no joints"}
+
+	string_bytes: [dynamic]u8
+	defer delete(string_bytes)
+	append(&string_bytes, 0) // offset 0 is the empty string
+	name_offset: u32 = 0
+	if len(skeleton.name) > 0 {
+		name_offset = u32(len(string_bytes))
+		append(&string_bytes, skeleton.name)
+		append(&string_bytes, 0)
+	}
+
+	joints := make([]formats.BSK_Joint, len(skeleton.joints), context.allocator)
+	defer delete(joints)
+	locals := make([]formats.BSK_Transform, len(skeleton.joints), context.allocator)
+	defer delete(locals)
+	binds := make([]formats.BSK_Mat4, len(skeleton.joints), context.allocator)
+	defer delete(binds)
+	for joint, i in skeleton.joints {
+		pos, rot, scale := mth.mat4_decompose_trs(joint.local)
+		joints[i] = formats.BSK_Joint{node_index = joint.node_index, parent = joint.parent}
+		locals[i] = formats.BSK_Transform {
+			position = {pos.x, pos.y, pos.z},
+			rotation = {rot.x, rot.y, rot.z, rot.w},
+			scale    = {scale.x, scale.y, scale.z},
+		}
+		binds[i] = formats.BSK_Mat4{m = joint.inverse_bind}
+	}
+
+	header := formats.BSK_Header {
+		skeleton_id = skeleton.id,
+		name_offset = name_offset,
+		joint_count = u32(len(skeleton.joints)),
+		flags       = formats.BSK_FLAG_LITTLE_ENDIAN,
+	}
+
+	sections := [5]formats.Container_Section_Data {
+		{id = formats.BSK_SECTION_STRINGS,      data = string_bytes[:]},
+		{id = formats.BSK_SECTION_HEADER,       data = mem.ptr_to_bytes(&header)},
+		{id = formats.BSK_SECTION_JOINTS,       data = mem.slice_to_bytes(joints)},
+		{id = formats.BSK_SECTION_LOCAL,        data = mem.slice_to_bytes(locals)},
+		{id = formats.BSK_SECTION_INVERSE_BIND, data = mem.slice_to_bytes(binds)},
+	}
+
+	if !formats.container_write_file(
+		output_path,
+		formats.BSK_MAGIC,
+		formats.BSK_VERSION,
+		formats.BSK_FLAG_LITTLE_ENDIAN,
+		sections[:],
+	) {
+		return {false, fmt.tprintf("write(%q) failed", output_path)}
+	}
+
+	return {true, "ok"}
+}

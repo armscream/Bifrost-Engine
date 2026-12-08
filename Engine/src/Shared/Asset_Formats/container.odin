@@ -17,6 +17,8 @@
 package asset_formats
 
 import "base:runtime"
+import "core:fmt"
+import "core:os"
 
 File_Header :: struct #packed {
 	magic:         [4]u8,
@@ -95,6 +97,85 @@ container_destroy :: proc(container: ^Container, allocator := context.allocator)
 	if container == nil do return
 	if container.sections != nil do delete(container.sections, allocator)
 	container^ = {}
+}
+
+// Container_Section_Data is one section handed to the writer. `data` is
+// borrowed for the duration of the call.
+Container_Section_Data :: struct {
+	id:   u32,
+	data: []u8,
+}
+
+// container_encode assembles the full envelope (header, section table and
+// payloads in table order) into one buffer. The caller owns the result.
+container_encode :: proc(
+	magic: [4]u8,
+	version: u32,
+	flags: u32,
+	sections: []Container_Section_Data,
+	allocator := context.allocator,
+) -> ([]u8, bool) {
+	if len(sections) > CONTAINER_MAX_SECTIONS do return nil, false
+
+	header_size := size_of(File_Header)
+	table_size := len(sections) * size_of(Section_Header)
+	total := header_size + table_size
+	for s in sections do total += len(s.data)
+
+	out, err := make([]u8, total, allocator)
+	if err != nil do return nil, false
+
+	header := File_Header {
+		magic         = magic,
+		version       = version,
+		flags         = flags,
+		section_count = u16(len(sections)),
+		reserved      = 0,
+	}
+	runtime.mem_copy(raw_data(out), &header, size_of(header))
+
+	offset := header_size + table_size
+	for section, index in sections {
+		section_header := Section_Header {
+			id     = section.id,
+			length = u32(len(section.data)),
+			flags  = 0,
+		}
+		table_offset := header_size + index * size_of(Section_Header)
+		runtime.mem_copy(raw_data(out[table_offset:]), &section_header, size_of(section_header))
+		if len(section.data) > 0 {
+			runtime.mem_copy(raw_data(out[offset:]), raw_data(section.data), len(section.data))
+		}
+		offset += len(section.data)
+	}
+	return out, true
+}
+
+// container_write_file writes the envelope atomically: the bytes go to
+// `path.tmp` first and are renamed into place, so a failed write cannot leave
+// a partial file behind.
+container_write_file :: proc(
+	path: string,
+	magic: [4]u8,
+	version: u32,
+	flags: u32,
+	sections: []Container_Section_Data,
+	allocator := context.allocator,
+) -> bool {
+	if len(path) == 0 do return false
+	out, ok := container_encode(magic, version, flags, sections, allocator)
+	if !ok do return false
+	defer delete(out, allocator)
+
+	tmp := fmt.aprintf("%s.tmp", path, allocator = allocator)
+	defer delete(tmp, allocator)
+	if err := os.write_entire_file(tmp, out); err != nil do return false
+	_ = os.remove(path)
+	if err := os.rename(tmp, path); err != nil {
+		_ = os.remove(tmp)
+		return false
+	}
+	return true
 }
 
 // container_section returns the payload for `id`, or nil when absent.

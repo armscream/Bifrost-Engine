@@ -1,91 +1,19 @@
-// Engine/src/tools/asset_converter/banim_writer.odin
+// Engine/src/Tools/asset_converter/banim_writer.odin
 //
-// Cooks each glTF animation into a separate `.bANIM` clip. A clip references
-// the skeleton by content id and stores dense quaternion-TRS samples in
-// skeleton joint order, so it can be shared by any model bound to that rig.
+// Cooks each glTF animation into a shared `Cook_Animation`: dense
+// quaternion-TRS samples in skeleton joint order. `asset_cook` writes the
+// `.bANIM` clip, which references the skeleton by content id.
 
 package asset_converter
 
 import "core:fmt"
 import "core:math"
-import "core:os"
 
 import formats "../../Shared/Asset_Formats"
 import gltf "../../dependencies/gltf"
 
 @(private)
 ANIM_SAMPLE_RATE :: f32(30)
-
-@(private)
-Animation_Input :: struct {
-	name:            string,
-	skeleton_source: string,
-	skeleton_id:     u64,
-	sample_rate:     f32,
-	duration:        f32,
-	frame_count:     u32,
-	joint_count:     u32,
-	frames:          []formats.BANIM_Joint_TRS, // owned by the caller
-}
-
-@(private)
-write_banim :: proc(output_path: string, input: Animation_Input) -> Write_Result {
-	if input.frame_count == 0 || input.joint_count == 0 do return {false, "clip has no samples"}
-
-	string_bytes: [dynamic]u8
-	defer delete(string_bytes)
-	append(&string_bytes, 0)
-	name_offset: u32 = 0
-	if len(input.name) > 0 {
-		name_offset = u32(len(string_bytes))
-		append(&string_bytes, input.name)
-		append(&string_bytes, 0)
-	}
-	skel_offset: u32 = 0
-	if len(input.skeleton_source) > 0 {
-		skel_offset = u32(len(string_bytes))
-		append(&string_bytes, input.skeleton_source)
-		append(&string_bytes, 0)
-	}
-
-	header := formats.BANIM_Header {
-		skeleton_id            = input.skeleton_id,
-		skeleton_source_offset = skel_offset,
-		name_offset            = name_offset,
-		joint_count            = input.joint_count,
-		frame_count            = input.frame_count,
-		sample_rate            = input.sample_rate,
-		duration               = input.duration,
-		flags                  = formats.BANIM_FLAG_LITTLE_ENDIAN,
-	}
-
-	section_headers := [3]formats.BANIM_Section_Header {
-		{id = formats.BANIM_SECTION_STRINGS, length = u32(len(string_bytes))},
-		{id = formats.BANIM_SECTION_HEADER,  length = u32(size_of(formats.BANIM_Header))},
-		{id = formats.BANIM_SECTION_FRAMES,  length = u32(len(input.frames) * size_of(formats.BANIM_Joint_TRS))},
-	}
-
-	file_header := formats.BANIM_File_Header {
-		magic         = formats.BANIM_MAGIC,
-		version       = formats.BANIM_VERSION,
-		flags         = formats.BANIM_FLAG_LITTLE_ENDIAN,
-		section_count = u16(len(section_headers)),
-	}
-
-	out, open_err := os.open(output_path, {.Write, .Create, .Trunc})
-	if open_err != nil do return {false, fmt.tprintf("open(%q): %v", output_path, open_err)}
-	defer os.close(out)
-
-	if err := write_struct(out, &file_header); err != nil do return {false, fmt.tprintf("write header: %v", err)}
-	for &sh in section_headers {
-		if err := write_struct(out, &sh); err != nil do return {false, fmt.tprintf("write section table: %v", err)}
-	}
-	if err := write_bytes(out, string_bytes[:]); err != nil do return {false, fmt.tprintf("write STRINGS: %v", err)}
-	if err := write_struct(out, &header); err != nil do return {false, fmt.tprintf("write HEADER: %v", err)}
-	if err := write_struct_array(out, input.frames); err != nil do return {false, fmt.tprintf("write FRAMES: %v", err)}
-
-	return {true, "ok"}
-}
 
 // build_animation_inputs resamples every glTF animation into a dense clip.
 // The caller owns the returned inputs' `frames`.

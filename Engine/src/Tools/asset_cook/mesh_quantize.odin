@@ -1,4 +1,4 @@
-// Engine/src/Tools/asset_converter/mesh_quantize.odin
+// Engine/src/Tools/asset_cook/mesh_quantize.odin
 //
 // Vertex quantization for the .bmesh format.
 //
@@ -24,7 +24,7 @@
 // The .bmesh header records the per-channel quant level so the
 // runtime can decode the raw bytes without a per-asset schema.
 
-package asset_converter
+package asset_cook
 
 import "core:math"
 

@@ -1,9 +1,8 @@
 // Engine/src/Tools/asset_converter/bmesh_writer.odin
 //
-// Orchestrates the full glTF -> .bmesh conversion and writes the
-// output file. Pulls project settings from Core.GLOBAL_PROJECT_SETTINGS
-// at call time so the runtime renderer and the converter agree on
-// quantization layout.
+// Orchestrates the full glTF -> cooked-input conversion: parse, extract the
+// attributes, optimize, quantize and build the LOD chains, then hand the
+// results to `Tools/asset_cook` for the actual container writes.
 //
 // Pipeline:
 //   1. parse glTF
@@ -33,6 +32,7 @@ import Core "../../Core"
 import mth "../../Core/BF_Math"
 import formats "../../Shared/Asset_Formats"
 import gltf "../../dependencies/gltf"
+import cook "../asset_cook"
 
 Conversion_Settings :: struct {
 	// Source path (.gltf or .glb). Required.
@@ -61,6 +61,10 @@ Conversion_Settings :: struct {
 	// baking each node's world transform into the vertices. When false each
 	// glTF mesh becomes its own model (parts stay separable in the editor).
 	merge_meshes: bool,
+
+	// import_source is the scene path stored in each .bmodel so the editor can
+	// reimport/regenerate LODs from the manifest. Empty stores nothing.
+	import_source: string,
 }
 
 // merge_instance is one mesh usage in the scene: which glTF mesh and the
@@ -125,70 +129,6 @@ Conversion_Result :: struct {
 	// resolve the material without relying on the name alone.
 	material_index: u32,
 	lod_count:  u32,
-}
-
-// ============================================================================
-// String table helpers (for material names + mesh names)
-// ============================================================================
-
-// Builder that accumulates strings into a single section payload
-// plus an index per added string. Strings are stored NUL-terminated.
-// offset[i] is the byte position where string i begins; its length
-// is the position of the next offset (or the buffer end) minus offset[i].
-@(private)
-String_Table :: struct {
-	bytes:   [dynamic]u8,
-	offsets: [dynamic]u32,
-}
-
-@(private)
-string_table_init :: proc(st: ^String_Table, allocator := context.allocator) {
-	st.bytes   = make([dynamic]u8, 0, 256, allocator)
-	st.offsets = make([dynamic]u32, 0, 16, allocator)
-	// Reserve offset 0 = empty string (always present, NUL-terminated)
-	append(&st.bytes, 0)
-	append(&st.offsets, 0)
-}
-
-@(private)
-string_table_destroy :: proc(st: ^String_Table) {
-	delete(st.bytes)
-	delete(st.offsets)
-}
-
-// Adds a string to the table; returns its offset. Idempotent for
-// matching strings (returns the existing offset).
-@(private)
-string_table_add :: proc(st: ^String_Table, s: string) -> u32 {
-	// Linear search; typical mesh counts are small.
-	for off, i in st.offsets {
-		next := len(st.bytes)
-		if i + 1 < len(st.offsets) do next = int(st.offsets[i+1])
-		// next is the NUL terminator of this string; exclude it.
-		str_len := next - int(off)
-		if str_len == len(s) {
-			existing := string(st.bytes[off:next])
-			if existing == s do return off
-		}
-	}
-	off := u32(len(st.bytes))
-	append(&st.bytes, s)
-	append(&st.bytes, 0) // NUL terminator
-	append(&st.offsets, off)
-	return off
-}
-
-// ============================================================================
-// Section helpers
-// ============================================================================
-
-@(private)
-Writer :: struct {
-	out:           ^os.File,
-	file_offset:   int,
-	section_table: [dynamic]BMESH_Section_Header,
-	section_ids:   [dynamic]u32,
-	strings:       String_Table,
 }
 
 // ============================================================================
@@ -262,7 +202,7 @@ bmat_lookup_find :: proc(lookup: ^Bmat_Lookup, name: string) -> u32 {
 // ============================================================================
 
 // Cooked_Primitive owns the optimized vertex / index data and the LOD chain
-// for one primitive. It is handed to write_bmesh and freed by
+// for one primitive. It is handed to cook_write_bmesh and freed by
 // cooked_primitive_destroy.
 @(private)
 Cooked_Primitive :: struct {
@@ -530,7 +470,7 @@ convert_asset :: proc(settings: Conversion_Settings) -> Conversion_Result {
 		return result
 	}
 
-	write_res := write_bmesh(mesh_path, submeshes[:], ap, settings.emit_skin || skinned)
+	write_res := cook.cook_write_bmesh(mesh_path, submeshes[:], ap, settings.emit_skin || skinned)
 	if !write_res.ok {
 		result.ok = false
 		result.message = write_res.message
@@ -540,7 +480,7 @@ convert_asset :: proc(settings: Conversion_Settings) -> Conversion_Result {
 	if skel_ok {
 		skel_name := fmt.tprintf("%s.bSK", filepath.base(stem))
 		if skel_path, join_ok := filepath.join({skeletons_dir, skel_name}, context.allocator); join_ok == nil {
-			if skel_res := write_bsk(skel_path, skel_input); !skel_res.ok {
+			if skel_res := cook.cook_write_bsk(skel_path, skel_input); !skel_res.ok {
 				log.warnf("[asset_converter] skeleton write failed: %s", skel_res.message)
 			}
 			delete(skel_path)
@@ -556,7 +496,7 @@ convert_asset :: proc(settings: Conversion_Settings) -> Conversion_Result {
 		for &animation in animations {
 			anim_name := fmt.tprintf("%s.bANIM", animation.name)
 			if anim_path, anim_ok := filepath.join({animations_dir, anim_name}, context.allocator); anim_ok == nil {
-				if anim_res := write_banim(anim_path, animation); !anim_res.ok {
+				if anim_res := cook.cook_write_banim(anim_path, animation); !anim_res.ok {
 					log.warnf("[asset_converter] animation write failed: %s", anim_res.message)
 				}
 				delete(anim_path)
@@ -577,13 +517,14 @@ convert_asset :: proc(settings: Conversion_Settings) -> Conversion_Result {
 			failure_msg = fmt.tprintf("join model path: %v", mjoin_err)
 			continue
 		}
-		model_ok, model_msg := write_bmodel(
+		model_ok, model_msg := cook.cook_write_bmodel(
 			bmodel_path,
 			meta.model_name,
 			meta.bounds_min,
 			meta.bounds_max,
 			meta.inputs[:],
 			skel_source,
+			settings.import_source,
 		)
 		if !model_ok {
 			any_fail = true
@@ -992,13 +933,13 @@ cook_primitive :: proc(
 
 	// -- 4. generate tangents when the source has none --
 	if !has_tangents && opt.generate_tangents {
-		if !generate_vertex_tangents(records, indices_u32[:]) {
+		if !cook.generate_vertex_tangents(records, indices_u32[:]) {
 			log.warnf("[asset_converter] primitive %d: tangent generation failed; using the default tangent", primitive_index)
 		}
 	}
 
 	// -- 5. optimize (remap + filter + cache reorder + fetch reorder) --
-	opt_indices, opt_records, opt_ok := optimize_mesh(
+	opt_indices, opt_records, opt_ok := cook.optimize_mesh(
 		indices_u32[:],
 		records,
 		opt,
@@ -1021,7 +962,7 @@ cook_primitive :: proc(
 		delete(unique_pos)
 		if dup_pos > 0 do lod_opts.simplify_attributes = false
 	}
-	lod_indices, lod_errors, lod_ok := generate_lod_chain(
+	lod_indices, lod_errors, lod_ok := cook.generate_lod_chain(
 		opt_indices,
 		opt_records,
 		lods,
@@ -1040,13 +981,13 @@ cook_primitive :: proc(
 	out.records       = opt_records
 	out.lod_indices   = lod_indices
 	out.lod_errors    = lod_errors
-	out.bounds        = compute_mesh_bounds_records(opt_records)
+	out.bounds        = cook.compute_mesh_bounds_records(opt_records)
 	out.lod_count     = u32(len(lod_indices))
 	out.material_name = ""
 	if prim.material >= 0 && prim.material < len(doc.materials) {
 		out.material_name = resolve_material_name(doc, prim.material)
 	}
-	out.stats = compute_mesh_stats(opt_indices, opt_records)
+	out.stats = cook.compute_mesh_stats(opt_indices, opt_records)
 	return
 }
 

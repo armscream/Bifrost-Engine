@@ -1,4 +1,4 @@
-// Engine/src/Tools/asset_converter/anim_quantize.odin
+// Engine/src/Tools/asset_cook/anim_quantize.odin
 //
 // Animation quantization for the .bmesh format.
 //
@@ -15,7 +15,7 @@
 // (node, path). The runtime decoder is a tiny piecewise-linear /
 // slerp / lerp lookup; full keyframes are not needed for v1.
 
-package asset_converter
+package asset_cook
 
 import "core:math"
 import Core "../../Core"
