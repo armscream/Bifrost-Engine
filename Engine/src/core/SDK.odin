@@ -1341,10 +1341,13 @@ Terrain_Mesh_Chunk :: struct {
 	index_count: [TERRAIN_MESH_LOD_COUNT]u32,
 }
 
-// Terrain_Mesh_Desc publishes the authored terrain as a height field plus the
-// shared per-LOD index grids. Positions and normals are generated on the GPU
-// from `heights`; the renderer derives every chunk AABB from `coord`/`size`,
-// `origin` and `cell_size`.
+// Terrain_Mesh_Desc publishes the authored terrain as a whole-world height field
+// plus the shared per-LOD index grids and one descriptor per tile. The renderer
+// streams the height field in pages to a bounded GPU pool; `chunks` must be dense
+// row-major by tile coord (index == tile_z * tile_axis + tile_x) so a resident
+// tile maps back to its descriptor without a lookup table. Positions and normals
+// are generated on the GPU from `heights`; the renderer derives every chunk AABB
+// from `coord`/`size`, `origin` and `cell_size`.
 Terrain_Mesh_Desc :: struct {
 	// heights is a `height_width x height_width` row-major sample grid
 	// (`cells + 1` per axis): the single source of truth for terrain geometry.
