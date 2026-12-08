@@ -1220,6 +1220,88 @@ Overlay_Line_Vertex :: struct {
 	color:    [4]f32,
 }
 
+// TERRAIN_MESH_LOD_COUNT is the number of pre-baked LOD index ranges one
+// terrain chunk publishes. The renderer selects one per frame from camera
+// distance, so the CPU never rebuilds the mesh when the camera moves.
+TERRAIN_MESH_LOD_COUNT :: 4
+
+// Terrain_Mesh_Chunk is one fixed tile of the terrain mega mesh. Its XZ bounds
+// are derived from `coord`, the mesh origin and the mesh chunk edge; only the
+// tile's height range is stored so the renderer can cull without an AABB per
+// chunk. Index ranges point into the shared mega index buffer.
+Terrain_Mesh_Chunk :: struct {
+	coord:       [2]i32,
+	min_y:       f32,
+	max_y:       f32,
+	first_index: [TERRAIN_MESH_LOD_COUNT]u32,
+	index_count: [TERRAIN_MESH_LOD_COUNT]u32,
+	// Page layout: this tile owns the contiguous vertex range
+	// [vertex_base, vertex_base + vertex_count) and the contiguous index range
+	// [index_base, index_base + index_span) in the shared mega buffers. Because
+	// a tile's vertex/index counts depend only on its size and stride (never on
+	// its heights), a sculpt edit can re-upload just the changed tiles instead of
+	// the whole mega mesh.
+	vertex_base:  u32,
+	vertex_count: u32,
+	index_base:   u32,
+	index_span:   u32,
+}
+
+// Terrain_Mesh_Desc publishes the whole authored terrain as one indexed mega
+// mesh. Vertices are shared through the index buffer and chunks are contiguous
+// index ranges, so the host records one indirect draw call for every visible
+// chunk instead of one call per chunk.
+Terrain_Mesh_Desc :: struct {
+	vertices:     [^]Overlay_Line_Vertex,
+	vertex_count: u32,
+	indices:      [^]u32,
+	index_count:  u32,
+	chunks:       [^]Terrain_Mesh_Chunk,
+	chunk_count:  u32,
+	// origin is the world position of the (0,0) chunk corner; chunk_edge is the
+	// world XZ size of one chunk tile. The renderer derives every chunk AABB
+	// from these two values and the chunk's coord.
+	origin:        [3]f32,
+	chunk_edge:    f32,
+	lod_distance:  f32,
+	auto_lod:      bool,
+}
+
+// LOD_DISTANCE_SLOTS is the number of per-asset LOD ranges the renderer's model
+// allocation carries. It matches the four baked LOD slots (ASSET_LOD_SLOTS).
+LOD_DISTANCE_SLOTS :: 4
+// ASSET_LOD_AUTO leaves the LOD selector to the cooked-error heuristic.
+ASSET_LOD_AUTO :: u32(0xFFFFFFFF)
+// ASSET_LOD_BILLBOARD and ASSET_LOD_IMPOSTER are preview pins for the billboard
+// and imposter render paths (no baked LOD index).
+ASSET_LOD_BILLBOARD :: u32(0xFFFFFFFE)
+ASSET_LOD_IMPOSTER  :: u32(0xFFFFFFFD)
+
+// Asset_LOD_Texture_Kind selects which imposter-side texture a profile carries.
+Asset_LOD_Texture_Kind :: enum u8 {
+	Billboard,
+	Imposter,
+}
+
+// Asset_LOD_Settings is the per-model LOD profile the editor edits. It applies
+// to every instance of the asset, not one entity.
+//
+//   lod_distance[i] is the maximum view distance, in metres, at which LOD i is
+//   used. A leading zero disables the distance table and falls back to the
+//   cooked-error selector. cull_distance <= 0 disables the distance cull.
+//   billboard_distance/imposter_distance are the distances at which the
+//   textured billboard and imposter proxy take over (0 disables).
+//   lod_override pins one LOD, or the billboard/imposter preview, when it is
+//   not ASSET_LOD_AUTO.
+Asset_LOD_Settings :: struct {
+	lod_bias:           f32,
+	cull_distance:      f32,
+	billboard_distance: f32,
+	imposter_distance:  f32,
+	lod_override:       u32,
+	lod_distance:       [LOD_DISTANCE_SLOTS]f32,
+}
+
 Renderer_Service_ABI :: struct {
 	instance:        rawptr,
 	destroy:         proc(instance: rawptr),
@@ -1275,7 +1357,7 @@ Renderer_Service_ABI :: struct {
 	// Editor overlay lines, appended so the ABI is never reordered. `set`
 	// replaces the current world-space line set (an editor tool's wireframe
 	// preview); `clear` empties it. The renderer draws them over the HDR scene
-	// in DEBUG builds. A zero count clears.
+	// in every build. A zero count clears.
 	overlay_lines_set:   proc(vertices: [^]Overlay_Line_Vertex, count: u32) -> bool,
 	overlay_lines_clear: proc(),
 	// Particle emitter authoring, appended so the ABI is never reordered.
@@ -1319,6 +1401,31 @@ Renderer_Service_ABI :: struct {
 	// overwriting the level tool's layer 0. A zero count clears the layer.
 	overlay_layer_lines_set:   proc(layer: u32, vertices: [^]Overlay_Line_Vertex, count: u32) -> bool,
 	overlay_layer_lines_clear: proc(layer: u32),
+	// set_asset_lod applies a per-model LOD/cull profile to every instance of the
+	// asset (matched by its Asset_DB source path). The renderer stores it in a
+	// thread-safe table and folds it into the model-allocation data the GPU LOD
+	// selector reads, so all live and future instances of that asset follow it.
+	set_asset_lod: proc(path: [^]u8, len: u32, settings: ^Asset_LOD_Settings) -> bool,
+	// set_asset_lod_texture binds a billboard or imposter texture to the same
+	// per-asset profile. The renderer interns and pins the texture so the
+	// imposter pass can resolve its bindless slot.
+	set_asset_lod_texture: proc(
+		model_path: [^]u8,
+		model_len: u32,
+		kind: Asset_LOD_Texture_Kind,
+		texture_path: [^]u8,
+		texture_len: u32,
+	) -> bool,
+	// reload_asset evicts a cooked model's GPU payload and requeues it so a
+	// re-cook (for example Regenerate LODs) is picked up without restarting.
+	// The eviction happens on the render thread. Appended so the ABI is never
+	// reordered.
+	reload_asset: proc(path: [^]u8, len: u32) -> bool,
+	// model_lod_levels returns how many LOD levels the model actually baked (1..4),
+	// or 0 when the model is not resident yet. The editor uses it to size the
+	// Inspector's View LOD menu to the levels the asset really has. Appended so
+	// the ABI is never reordered.
+	model_lod_levels: proc(path: [^]u8, len: u32) -> u32,
 	// Layered overlay meshes, appended so the ABI is never reordered. Layer 0 is
 	// the terrain surface; layers 1..7 are generic previews drawn with the solid
 	// vertex-colour pipeline. A zero count clears the layer.
@@ -1328,6 +1435,12 @@ Renderer_Service_ABI :: struct {
 	// editor tool can publish a map-free preview through the overlay layers.
 	// Cameras, lights, the post chain and the overlays keep running.
 	set_preview_mode: proc(active: bool),
+	// Indexed terrain mega mesh, appended so the ABI is never reordered. The
+	// renderer uploads the vertices/indices once per revision and derives each
+	// chunk's bounds from the chunk coord. Per-frame it writes one indirect draw
+	// command per visible chunk and records a single draw call.
+	terrain_mesh_set:   proc(desc: ^Terrain_Mesh_Desc) -> bool,
+	terrain_mesh_clear: proc(),
 }
 
 @(private)
