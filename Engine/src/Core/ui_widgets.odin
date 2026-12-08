@@ -187,6 +187,11 @@ UI_Slider_Opts :: struct {
 	min, max, value, step: f32
 }
 
+// UI pointer modifier bits, matching the UI_Input_Event.mods convention.
+UI_MOD_SHIFT :: u32(1 << 0)
+UI_MOD_CTRL  :: u32(1 << 1)
+UI_MOD_ALT   :: u32(1 << 2)
+
 // UI_Pointer_State is the pointer and the UI's size in logical units. It is
 // read-only: consumers that place widgets themselves (the editor's dock) use
 // it to hit-test their own rects.
@@ -202,6 +207,9 @@ UI_Pointer_State :: struct {
 	right_down:    bool,
 	right_pressed: bool,
 	right_released: bool,
+	// Keyboard modifiers held on the last UI input event. Bits follow the
+	// UI_MOD_* constants. Click selection uses these.
+	mods:          u32,
 }
 
 UI_Widget_Service :: struct {
