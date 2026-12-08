@@ -36,6 +36,7 @@ BTEX_FORMAT_UNDEFINED :: u32(0)
 BTEX_FORMAT_RGBA8     :: u32(1)
 BTEX_FORMAT_BC7       :: u32(2)
 BTEX_FORMAT_BC5       :: u32(3)
+BTEX_FORMAT_BC1       :: u32(4)
 
 BTEX_SECTION_NONE      :: u32(0)
 BTEX_SECTION_STRINGS   :: u32(1)
@@ -92,6 +93,7 @@ BTEX_SAMPLER_DEFAULT :: BTEX_Sampler {
 btex_bytes_per_block :: proc(format: u32) -> u32 {
 	switch format {
 	case BTEX_FORMAT_RGBA8: return 4
+	case BTEX_FORMAT_BC1:   return 8
 	case BTEX_FORMAT_BC7, BTEX_FORMAT_BC5: return 16
 	}
 	return 4

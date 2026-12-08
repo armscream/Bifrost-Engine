@@ -22,7 +22,7 @@ Texture_Import_CLI :: struct {
 	source:      string,
 	name:        string,
 	output_dir:  string,
-	format:      string, // project | rgba8 | bc7 | bc5
+	format:      string, // project | rgba8 | bc1 | bc7 | bc5
 	colour:      string, // auto | linear | srgb
 	mips:        int,    // -1 auto, 0 off, 1 on
 	max_size:    u32,    // 0 = project default
@@ -115,9 +115,9 @@ texture_import_cli_validate :: proc(imp: ^Texture_Import_CLI) -> bool {
 	}
 
 	switch imp.format {
-	case "", "project", "rgba8", "bc7", "bc5":
+	case "", "project", "rgba8", "bc1", "bc7", "bc5":
 	case:
-		fmt.eprintfln("texture_baker: --format must be project/rgba8/bc7/bc5, got %q", imp.format)
+		fmt.eprintfln("texture_baker: --format must be project/rgba8/bc1/bc7/bc5, got %q", imp.format)
 		return false
 	}
 	switch imp.colour {
@@ -170,6 +170,7 @@ texture_import_pack_active :: proc(imp: ^Texture_Import_CLI) -> bool {
 texture_import_explicit_format :: proc(name: string) -> (u32, bool) {
 	switch name {
 	case "rgba8": return BTEX_FORMAT_RGBA8, true
+	case "bc1":   return BTEX_FORMAT_BC1, true
 	case "bc7":   return BTEX_FORMAT_BC7, true
 	case "bc5":   return BTEX_FORMAT_BC5, true
 	}
@@ -253,7 +254,7 @@ texture_import_bake_rgba :: proc(
 	defer { delete(working) }
 
 	max_size := imp.max_size
-	if max_size == 0 do max_size = max(ap.max_texture_size, 1)
+	if max_size == 0 do max_size = Core.texture_max_size_for_slot(ap, slot)
 	if width > max_size || height > max_size {
 		fmt.printf("texture_baker: %s exceeds max_texture_size=%d; clamping\n", name, max_size)
 		clamped_w, clamped_h := max_size, max_size
@@ -280,13 +281,16 @@ texture_import_bake_rgba :: proc(
 	defer delete(mip_chain)
 	mip_chain_rgba8(working[:], width, height, mip_count, &mip_chain, context.allocator)
 
+	has_alpha := image_has_alpha(working[:])
 	format := u32(BTEX_FORMAT_RGBA8)
 	switch imp.format {
 	case "", "project":
-		plan, _ := texture_encode_plan(slot, ap)
+		plan, _ := texture_encode_plan(slot, ap, has_alpha)
 		format = plan.format
 	case "rgba8":
 		format = BTEX_FORMAT_RGBA8
+	case "bc1":
+		format = BTEX_FORMAT_BC1
 	case "bc7":
 		format = BTEX_FORMAT_BC7
 	case "bc5":
@@ -304,9 +308,12 @@ texture_import_bake_rgba :: proc(
 			expected_level := int(btex_mip_storage_size(w, h, format))
 			before := len(encoded)
 
-			if format == u32(BTEX_FORMAT_BC7) {
+			switch format {
+			case u32(BTEX_FORMAT_BC7):
 				bc7_encode_blocks(level_data, int(w), int(h), &encoded, context.allocator)
-			} else {
+			case u32(BTEX_FORMAT_BC1):
+				bc1_encode_blocks(level_data, int(w), int(h), &encoded, context.allocator)
+			case:
 				r, g := split_rgba_into_channels(level_data, w, h, context.allocator)
 				defer delete(r)
 				defer delete(g)
@@ -446,7 +453,7 @@ texture_import_bake_ktx2_compressed :: proc(
 	if !mip_on || level_count < 1 do level_count = 1
 
 	max_size := imp.max_size
-	if max_size == 0 do max_size = max(ap.max_texture_size, 1)
+	if max_size == 0 do max_size = Core.texture_max_size_for_slot(ap, texture_import_slot(name))
 	if img.width > max_size || img.height > max_size {
 		fmt.printf(
 			"texture_baker: %s is %dx%d (over max_texture_size=%d); compressed KTX2 is kept at full size\n",

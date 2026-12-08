@@ -59,6 +59,8 @@ BMESH_FLAG_NONE          :: u32(0)
 BMESH_FLAG_LITTLE_ENDIAN :: u32(1 << 0)
 BMESH_FLAG_OCT_NORMALS   :: u32(1 << 1)
 BMESH_FLAG_HAS_SKIN      :: u32(1 << 2)
+BMESH_FLAG_SKIN_PACKED   :: u32(1 << 3)
+BMESH_FLAG_MESHLETS      :: u32(1 << 4)
 
 BMESH_SECTION_NONE           :: u32(0)
 BMESH_SECTION_STRINGS        :: u32(1)
@@ -74,6 +76,15 @@ BMESH_SECTION_GPU_ATTRIBUTES :: u32(10)
 BMESH_SECTION_MESH_COLLIDER  :: u32(11)
 BMESH_SECTION_LOD_DESCRIPTORS :: u32(12)
 BMESH_SECTION_DEQUANT         :: u32(13)
+// Meshlet payload (only present with BMESH_FLAG_MESHLETS). Offsets inside
+// MESHLET_DESCRIPTORS / MESHLET_DRAW_DESCRIPTORS are submesh-local; the loader
+// rebases them into the model-global arrays it uploads.
+BMESH_SECTION_MESHLET_SUBMESH     :: u32(14)
+BMESH_SECTION_MESHLET_DESCRIPTORS :: u32(15)
+BMESH_SECTION_MESHLET_VERTICES    :: u32(16)
+BMESH_SECTION_MESHLET_TRIANGLES   :: u32(17)
+BMESH_SECTION_MESHLET_DRAWS       :: u32(18)
+BMESH_SECTION_MESHLET_COLLIDERS   :: u32(19)
 
 BMESH_File_Header            :: File_Header
 BMESH_Section_Header         :: Section_Header
@@ -171,14 +182,111 @@ Gpu_LOD_Descriptor :: struct {
 	target_error:   f32,
 }
 
+// Meshlet payload mirrors BF_GPU.Gpu_Types and Mesh.glsl. One descriptor per
+// cluster; offsets are element offsets into the concatenated vertex-index
+// (u32) and triangle (u8, three per triangle) arrays.
+Gpu_Meshlet_Descriptor :: struct #packed {
+	vertex_indices_offset:   u32,
+	vertex_count:            u32,
+	triangle_indices_offset: u32,
+	triangle_count:          u32,
+}
+
+// Gpu_Meshlet_Draw_Descriptor describes one (submesh, lod) cluster range. The
+// file stores it submesh-local; the loader lays the GPU table out per
+// mesh*4 + lod.
+Gpu_Meshlet_Draw_Descriptor :: struct #packed {
+	meshlet_offset: u32,
+	meshlet_count:  u32,
+	material_index: u32,
+	padding:        u32,
+}
+
+// Gpu_Meshlet_Collider is the per-cluster culling data the task shader reads.
+// The normal cone (apex / axis / cutoff) matches meshopt_computeMeshletBounds.
+Gpu_Meshlet_Collider :: struct {
+	center:   Vec3,
+	radius:   f32,
+	aabb_min: Vec3,
+	padding0: f32,
+	aabb_max: Vec3,
+	padding1: f32,
+	apex:     Vec3,
+	cutoff:   f32,
+	axis:     Vec3,
+	padding2: f32,
+}
+
+// BMESH_Meshlet_Submesh records where one submesh's meshlet payload starts and
+// how large it is. Ranges are submesh-local.
+BMESH_Meshlet_Submesh :: struct #packed {
+	vertex_index_offset:   u32,
+	vertex_index_count:    u32,
+	triangle_index_offset: u32,
+	triangle_index_count:  u32,
+	meshlet_offset:        u32,
+	meshlet_count:         u32,
+	draw_offset:           u32,
+	draw_count:            u32,
+}
+
 // Per-vertex skin binding, one entry per vertex in the shared vertex order.
-// These match the GPU skin struct the vertex shader reads.
+//
+// The compact form packs four 8-bit joint indices into one u32 and four 8-bit
+// normalized weights into a second u32 (8 bytes/vertex). BMESH_FLAG_SKIN_PACKED
+// marks it; legacy files keep the wide form below and stay readable.
 Skin_Joint_Indices :: struct #packed {
-	indices: [4]u32,
+	indices: u32,
 }
 
 Skin_Weights :: struct #packed {
+	weights: u32,
+}
+
+// Legacy wide skin records, read when BMESH_FLAG_SKIN_PACKED is absent.
+Skin_Joint_Indices_Wide :: struct #packed {
+	indices: [4]u32,
+}
+
+Skin_Weights_Wide :: struct #packed {
 	weights: [4]f32,
+}
+
+// skin_pack_indices packs four byte joint indices, least significant first.
+skin_pack_indices :: #force_inline proc(idx: [4]u8) -> u32 {
+	return u32(idx[0]) | u32(idx[1]) << 8 | u32(idx[2]) << 16 | u32(idx[3]) << 24
+}
+
+skin_unpack_indices :: #force_inline proc(v: u32) -> [4]u8 {
+	return {u8(v & 0xFF), u8((v >> 8) & 0xFF), u8((v >> 16) & 0xFF), u8((v >> 24) & 0xFF)}
+}
+
+// skin_pack_weights quantizes four weights to unorm8 (round to nearest).
+skin_pack_weights :: proc(w: [4]f32) -> u32 {
+	out: u32
+	for i in 0 ..< 4 {
+		c := w[i]
+		if c < 0 do c = 0
+		if c > 1 do c = 1
+		out |= u32(c * 255.0 + 0.5) << uint(i * 8)
+	}
+	return out
+}
+
+// skin_unpack_weights decodes four unorm8 weights and renormalizes them so the
+// skin blend stays affine after quantization.
+skin_unpack_weights :: proc(v: u32) -> [4]f32 {
+	w: [4]f32
+	sum: f32
+	for i in 0 ..< 4 {
+		w[i] = f32((v >> uint(i * 8)) & 0xFF) / 255.0
+		sum += w[i]
+	}
+	if sum > 1e-6 {
+		inv := 1.0 / sum
+		for i in 0 ..< 4 do w[i] *= inv
+	}
+	return w
 }
 
 // Bmesh_View is a borrowed, read-only view of a parsed .bmesh file.
@@ -202,6 +310,14 @@ Bmesh_View :: struct {
 	// concatenated GPU arrays carry one dequant / collider per submesh.
 	dequants:       []Gpu_Mesh_Dequant,
 	colliders:      []Gpu_Mesh_Collider,
+	// Meshlet payload (empty unless BMESH_FLAG_MESHLETS is set).
+	meshlet_submeshes:    []BMESH_Meshlet_Submesh,
+	meshlet_descriptors:  []Gpu_Meshlet_Descriptor,
+	meshlet_draws:        []Gpu_Meshlet_Draw_Descriptor,
+	meshlet_vertices:     []u32,
+	meshlet_triangles:    []u8,
+	meshlet_colliders:    []Gpu_Meshlet_Collider,
+	has_meshlets:   bool,
 	// First submesh's dequant, kept for the common single-submesh file.
 	dequant:        Gpu_Mesh_Dequant,
 	has_dequant:    bool,
@@ -259,6 +375,47 @@ bmesh_view_parse :: proc(
 		runtime.mem_copy(raw_data(view.colliders), raw_data(collider_bytes), count * size_of(Gpu_Mesh_Collider))
 	}
 
+	// Meshlet sections. A file without them (or with the flag cleared) simply
+	// renders through the traditional pipeline.
+	if (container.header.flags & BMESH_FLAG_MESHLETS) != 0 {
+		if raw := container_section(&container, BMESH_SECTION_MESHLET_SUBMESH);
+		   len(raw) > 0 && len(raw) % size_of(BMESH_Meshlet_Submesh) == 0 {
+			count := len(raw) / size_of(BMESH_Meshlet_Submesh)
+			view.meshlet_submeshes = make([]BMESH_Meshlet_Submesh, count, allocator)
+			runtime.mem_copy(raw_data(view.meshlet_submeshes), raw_data(raw), count * size_of(BMESH_Meshlet_Submesh))
+		}
+		if raw := container_section(&container, BMESH_SECTION_MESHLET_DESCRIPTORS);
+		   len(raw) > 0 && len(raw) % size_of(Gpu_Meshlet_Descriptor) == 0 {
+			count := len(raw) / size_of(Gpu_Meshlet_Descriptor)
+			view.meshlet_descriptors = make([]Gpu_Meshlet_Descriptor, count, allocator)
+			runtime.mem_copy(raw_data(view.meshlet_descriptors), raw_data(raw), count * size_of(Gpu_Meshlet_Descriptor))
+		}
+		if raw := container_section(&container, BMESH_SECTION_MESHLET_DRAWS);
+		   len(raw) > 0 && len(raw) % size_of(Gpu_Meshlet_Draw_Descriptor) == 0 {
+			count := len(raw) / size_of(Gpu_Meshlet_Draw_Descriptor)
+			view.meshlet_draws = make([]Gpu_Meshlet_Draw_Descriptor, count, allocator)
+			runtime.mem_copy(raw_data(view.meshlet_draws), raw_data(raw), count * size_of(Gpu_Meshlet_Draw_Descriptor))
+		}
+		if raw := container_section(&container, BMESH_SECTION_MESHLET_VERTICES);
+		   len(raw) > 0 && len(raw) % size_of(u32) == 0 {
+			count := len(raw) / size_of(u32)
+			view.meshlet_vertices = make([]u32, count, allocator)
+			runtime.mem_copy(raw_data(view.meshlet_vertices), raw_data(raw), count * size_of(u32))
+		}
+		if raw := container_section(&container, BMESH_SECTION_MESHLET_TRIANGLES); len(raw) > 0 {
+			view.meshlet_triangles = make([]u8, len(raw), allocator)
+			runtime.mem_copy(raw_data(view.meshlet_triangles), raw_data(raw), len(raw))
+		}
+		if raw := container_section(&container, BMESH_SECTION_MESHLET_COLLIDERS);
+		   len(raw) > 0 && len(raw) % size_of(Gpu_Meshlet_Collider) == 0 {
+			count := len(raw) / size_of(Gpu_Meshlet_Collider)
+			view.meshlet_colliders = make([]Gpu_Meshlet_Collider, count, allocator)
+			runtime.mem_copy(raw_data(view.meshlet_colliders), raw_data(raw), count * size_of(Gpu_Meshlet_Collider))
+		}
+		view.has_meshlets = len(view.meshlet_submeshes) > 0 &&
+			len(view.meshlet_descriptors) > 0 && len(view.meshlet_vertices) > 0
+	}
+
 	if sub := container_section(&container, BMESH_SECTION_SUBMESHES); len(sub) > 0 {
 		if len(sub) % size_of(BMESH_Submesh_Header) != 0 {
 			bmesh_view_destroy(&view)
@@ -292,6 +449,12 @@ bmesh_view_destroy :: proc(view: ^Bmesh_View) {
 	if view == nil do return
 	if view.dequants != nil do delete(view.dequants, view.allocator)
 	if view.colliders != nil do delete(view.colliders, view.allocator)
+	if view.meshlet_submeshes != nil do delete(view.meshlet_submeshes, view.allocator)
+	if view.meshlet_descriptors != nil do delete(view.meshlet_descriptors, view.allocator)
+	if view.meshlet_draws != nil do delete(view.meshlet_draws, view.allocator)
+	if view.meshlet_vertices != nil do delete(view.meshlet_vertices, view.allocator)
+	if view.meshlet_triangles != nil do delete(view.meshlet_triangles, view.allocator)
+	if view.meshlet_colliders != nil do delete(view.meshlet_colliders, view.allocator)
 	if view.submeshes != nil do delete(view.submeshes, view.allocator)
 	if view.lods != nil do delete(view.lods, view.allocator)
 	container_destroy(&view.container, view.allocator)
@@ -311,6 +474,14 @@ bmesh_has_skin :: #force_inline proc(view: ^Bmesh_View) -> bool {
 	       len(view.joint_indices) > 0 && len(view.skin_weights) > 0
 }
 
+bmesh_skin_is_packed :: #force_inline proc(view: ^Bmesh_View) -> bool {
+	return (view.container.header.flags & BMESH_FLAG_SKIN_PACKED) != 0
+}
+
+bmesh_has_meshlets :: #force_inline proc(view: ^Bmesh_View) -> bool {
+	return view.has_meshlets
+}
+
 bmesh_skin_indices :: #force_inline proc(view: ^Bmesh_View) -> []Skin_Joint_Indices {
 	if len(view.joint_indices) < size_of(Skin_Joint_Indices) do return nil
 	count := len(view.joint_indices) / size_of(Skin_Joint_Indices)
@@ -321,4 +492,16 @@ bmesh_skin_weights :: #force_inline proc(view: ^Bmesh_View) -> []Skin_Weights {
 	if len(view.skin_weights) < size_of(Skin_Weights) do return nil
 	count := len(view.skin_weights) / size_of(Skin_Weights)
 	return ([^]Skin_Weights)(raw_data(view.skin_weights))[:count]
+}
+
+bmesh_skin_indices_wide :: #force_inline proc(view: ^Bmesh_View) -> []Skin_Joint_Indices_Wide {
+	if len(view.joint_indices) < size_of(Skin_Joint_Indices_Wide) do return nil
+	count := len(view.joint_indices) / size_of(Skin_Joint_Indices_Wide)
+	return ([^]Skin_Joint_Indices_Wide)(raw_data(view.joint_indices))[:count]
+}
+
+bmesh_skin_weights_wide :: #force_inline proc(view: ^Bmesh_View) -> []Skin_Weights_Wide {
+	if len(view.skin_weights) < size_of(Skin_Weights_Wide) do return nil
+	count := len(view.skin_weights) / size_of(Skin_Weights_Wide)
+	return ([^]Skin_Weights_Wide)(raw_data(view.skin_weights))[:count]
 }

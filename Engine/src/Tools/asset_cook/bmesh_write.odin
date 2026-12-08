@@ -11,7 +11,6 @@
 //   HEADER_INFO   -- counts + per-channel quantization + num_lods
 //   SUBMESHES     -- one BMESH_Submesh_Header per primitive
 //   LOD_CHAIN     -- one BMESH_LOD_Entry per LOD level, grouped per submesh
-//   VERTICES      -- legacy CPU-side quantized vertex records
 //   INDICES       -- U16 or U32 per project settings
 //   JOINT_INDICES -- only when BMESH_FLAG_HAS_SKIN is set
 //   WEIGHTS       -- only when BMESH_FLAG_HAS_SKIN is set
@@ -68,8 +67,25 @@ cook_write_bmesh :: proc(
 	defer delete(descriptors)
 	lod_records := make([dynamic]formats.BMESH_LOD_Entry, 0, len(submeshes) * 4, context.allocator)
 	defer delete(lod_records)
-	legacy_vertices := make([dynamic]u8, 0, total_vertices * stride, context.allocator)
-	defer delete(legacy_vertices)
+
+	// Meshlet payload (opt-in). The cook clamps the vertex / triangle caps to
+	// what Meshlet.mesh declares; the runtime loader uploads these arrays as-is.
+	meshlet_available := ap != nil && ap.meshlet_build
+	meshlet_limits: Meshlet_Limits
+	if meshlet_available do meshlet_limits = meshlet_limits_from_settings(ap^)
+	meshlet_subs := make([]formats.BMESH_Meshlet_Submesh, len(submeshes), context.allocator)
+	defer delete(meshlet_subs)
+	meshlet_descriptors := make([dynamic]formats.Gpu_Meshlet_Descriptor, 0, 256, context.allocator)
+	defer delete(meshlet_descriptors)
+	meshlet_vertices := make([dynamic]u32, 0, 1024, context.allocator)
+	defer delete(meshlet_vertices)
+	meshlet_triangles := make([dynamic]u8, 0, 1024, context.allocator)
+	defer delete(meshlet_triangles)
+	meshlet_draws := make([dynamic]formats.Gpu_Meshlet_Draw_Descriptor, 0, len(submeshes) * 4, context.allocator)
+	defer delete(meshlet_draws)
+	meshlet_colliders := make([dynamic]formats.Gpu_Meshlet_Collider, 0, 256, context.allocator)
+	defer delete(meshlet_colliders)
+
 	gpu_positions := make([dynamic]formats.Gpu_Vertex_Position, 0, total_vertices, context.allocator)
 	defer delete(gpu_positions)
 	gpu_attributes := make([dynamic]formats.Gpu_Vertex_Attributes, 0, total_vertices, context.allocator)
@@ -92,22 +108,6 @@ cook_write_bmesh :: proc(
 	for s, si in submeshes {
 		vc := len(s.records)
 		if vc == 0 do return {false, fmt.tprintf("submesh %d has no vertices", si)}
-
-		// -- legacy CPU-side vertex section --
-		vw: Vertex_Writer
-		vertex_writer_init(
-			&vw,
-			vq,
-			ap.oct_encoded_normals,
-			s.bounds.pos_min, s.bounds.pos_max,
-			s.bounds.uv_min,  s.bounds.uv_max,
-		)
-		for rec in s.records {
-			tan3: [3]f32 = {rec.tangent[0], rec.tangent[1], rec.tangent[2]}
-			write_vertex(&vw, rec.position, rec.normal, tan3, rec.uv, rec.tangent[3])
-		}
-		append(&legacy_vertices, ..vw.data[:])
-		vertex_writer_destroy(&vw)
 
 		// -- per-submesh dequantization --
 		formats_dequant := formats.Gpu_Mesh_Dequant {
@@ -259,7 +259,58 @@ cook_write_bmesh :: proc(
 
 	flags := formats.BMESH_FLAG_LITTLE_ENDIAN
 	if ap.oct_encoded_normals do flags |= formats.BMESH_FLAG_OCT_NORMALS
-	if emit_skin do flags |= formats.BMESH_FLAG_HAS_SKIN
+	if emit_skin do flags |= formats.BMESH_FLAG_HAS_SKIN | formats.BMESH_FLAG_SKIN_PACKED
+
+	// -- meshlets: one cluster set per LOD, concatenated per submesh --
+	if meshlet_available {
+		for s, si in submeshes {
+			vtx_base := u32(len(meshlet_vertices))
+			tri_base := u32(len(meshlet_triangles))
+			mesh_base := u32(len(meshlet_descriptors))
+			draw_base := u32(len(meshlet_draws))
+
+			for lod_i in 0 ..< len(s.lod_indices) {
+				idx := s.lod_indices[lod_i]
+				if len(idx) == 0 do continue
+				md := generate_meshlets(s.records, idx, meshlet_limits)
+				if !md.ok {
+					meshlet_data_destroy(&md)
+					return {false, fmt.tprintf("submesh %d LOD %d meshlet build failed", si, lod_i)}
+				}
+
+				lod_mesh_start := u32(len(meshlet_descriptors))
+				for d in md.descriptors {
+					d := d
+					d.vertex_indices_offset += vtx_base
+					d.triangle_indices_offset += tri_base
+					append(&meshlet_descriptors, d)
+				}
+				for c in md.colliders do append(&meshlet_colliders, c)
+				for v in md.vertex_indices do append(&meshlet_vertices, v)
+				for t in md.triangles do append(&meshlet_triangles, t)
+				append(&meshlet_draws, formats.Gpu_Meshlet_Draw_Descriptor {
+					meshlet_offset = lod_mesh_start - mesh_base,
+					meshlet_count  = u32(len(md.descriptors)),
+					material_index = u32(si),
+				})
+				meshlet_data_destroy(&md)
+			}
+
+			meshlet_subs[si] = formats.BMESH_Meshlet_Submesh {
+				vertex_index_offset   = vtx_base,
+				vertex_index_count    = u32(len(meshlet_vertices)) - vtx_base,
+				triangle_index_offset = tri_base,
+				triangle_index_count  = u32(len(meshlet_triangles)) - tri_base,
+				meshlet_offset        = mesh_base,
+				meshlet_count         = u32(len(meshlet_descriptors)) - mesh_base,
+				draw_offset           = draw_base,
+				draw_count            = u32(len(meshlet_draws)) - draw_base,
+			}
+		}
+		if len(meshlet_descriptors) > 0 {
+			flags |= formats.BMESH_FLAG_MESHLETS
+		}
+	}
 
 	hinfo := formats.BMESH_Header_Info {
 		position_quant = quant_level_to_u8(ap.vertex_quant_position),
@@ -278,10 +329,8 @@ cook_write_bmesh :: proc(
 	if emit_skin {
 		for s in submeshes {
 			for rec in s.records {
-				indices: [4]u32
-				for k in 0 ..< 4 do indices[k] = u32(rec.joints[k])
-				append(&skin_indices, formats.Skin_Joint_Indices{indices = indices})
-				append(&skin_weights, formats.Skin_Weights{weights = rec.weights})
+				append(&skin_indices, formats.Skin_Joint_Indices{indices = formats.skin_pack_indices(rec.joints)})
+				append(&skin_weights, formats.Skin_Weights{weights = formats.skin_pack_weights(rec.weights)})
 			}
 		}
 	}
@@ -293,7 +342,7 @@ cook_write_bmesh :: proc(
 		formats.Container_Section_Data{id = formats.BMESH_SECTION_HEADER_INFO, data = mem.ptr_to_bytes(&hinfo)},
 		formats.Container_Section_Data{id = formats.BMESH_SECTION_SUBMESHES, data = mem.slice_to_bytes(sub_headers)},
 		formats.Container_Section_Data{id = formats.BMESH_SECTION_LOD_CHAIN, data = mem.slice_to_bytes(lod_records[:])},
-		formats.Container_Section_Data{id = formats.BMESH_SECTION_VERTICES, data = legacy_vertices[:]},
+
 		formats.Container_Section_Data{id = formats.BMESH_SECTION_INDICES, data = indices_data[:]},
 		formats.Container_Section_Data{id = formats.BMESH_SECTION_GPU_POSITIONS, data = mem.slice_to_bytes(gpu_positions[:])},
 		formats.Container_Section_Data{id = formats.BMESH_SECTION_GPU_ATTRIBUTES, data = mem.slice_to_bytes(gpu_attributes[:])},
@@ -305,6 +354,16 @@ cook_write_bmesh :: proc(
 		append(&sections,
 			formats.Container_Section_Data{id = formats.BMESH_SECTION_JOINT_INDICES, data = mem.slice_to_bytes(skin_indices[:])},
 			formats.Container_Section_Data{id = formats.BMESH_SECTION_WEIGHTS, data = mem.slice_to_bytes(skin_weights[:])},
+		)
+	}
+	if (flags & formats.BMESH_FLAG_MESHLETS) != 0 {
+		append(&sections,
+			formats.Container_Section_Data{id = formats.BMESH_SECTION_MESHLET_SUBMESH, data = mem.slice_to_bytes(meshlet_subs)},
+			formats.Container_Section_Data{id = formats.BMESH_SECTION_MESHLET_DESCRIPTORS, data = mem.slice_to_bytes(meshlet_descriptors[:])},
+			formats.Container_Section_Data{id = formats.BMESH_SECTION_MESHLET_VERTICES, data = mem.slice_to_bytes(meshlet_vertices[:])},
+			formats.Container_Section_Data{id = formats.BMESH_SECTION_MESHLET_TRIANGLES, data = meshlet_triangles[:]},
+			formats.Container_Section_Data{id = formats.BMESH_SECTION_MESHLET_DRAWS, data = mem.slice_to_bytes(meshlet_draws[:])},
+			formats.Container_Section_Data{id = formats.BMESH_SECTION_MESHLET_COLLIDERS, data = mem.slice_to_bytes(meshlet_colliders[:])},
 		)
 	}
 

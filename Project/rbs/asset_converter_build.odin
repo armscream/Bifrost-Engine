@@ -318,6 +318,16 @@ find_msvc_vcvars :: proc() -> (string, bool) {
 		if os.exists(path) do return path, true
 	}
 
+	// Standalone Build Tools installs that live outside Program Files (for
+	// example C:\BuildTools) are not always registered with vswhere.
+	explicit := []string{
+		"C:\\BuildTools\\VC\\Auxiliary\\Build\\vcvars64.bat",
+		"C:\\BuildTools\\BuildTools\\VC\\Auxiliary\\Build\\vcvars64.bat",
+	}
+	for candidate in explicit {
+		if os.exists(candidate) do return candidate, true
+	}
+
 	// vswhere finds installs outside the default Program Files layout (custom
 	// drives, Build Tools-only installs).
 	if path, found := find_vcvars_with_vswhere(); found do return path, true

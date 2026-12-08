@@ -35,6 +35,7 @@ import "core:math"
 import "core:slice"
 
 import meshopt "../../dependencies/meshoptimizer"
+import formats "../../Shared/Asset_Formats"
 import Core "../../Core"
 
 // Vertex_Record is the interleaved vertex record.
@@ -344,17 +345,103 @@ generate_vertex_tangents :: proc(
 // LOD chain generation
 // ============================================================================
 
-// generate_lod_chain produces exactly `cfg.count` LOD levels.
+// LOD_UNCAPPED_ERROR is passed on a retry when the configured target error
+// forbids every collapse. It is large enough that the simplifier is gated by
+// the target triangle count instead of the error, so a coarse level still gets
+// baked; the achieved error is reported honestly and the runtime selector then
+// uses it (and the LOD bias) to decide when the level is acceptable.
+LOD_UNCAPPED_ERROR :: f32(1.0e6)
+
+// lod_simplify runs one simplify pass. Passing attribute_count == 0 selects the
+// position-only simplifier, which is the stable path for seam-heavy meshes.
+@(private)
+lod_simplify :: proc(
+	dst:             [^]u32,
+	prev_indices:    []u32,
+	base_vertices:   []Vertex_Record,
+	attributes:      []f32,
+	weights:         []f32,
+	attribute_count: int,
+	target_index_count: int,
+	target_error:    f32,
+	flags:           u32,
+) -> (n: int, err: f32) {
+	if attribute_count > 0 {
+		n = int(meshopt.simplifyWithAttributes(
+			dst,
+			raw_data(prev_indices),
+			c.size_t(len(prev_indices)),
+			cast([^]f32)raw_data(base_vertices),
+			c.size_t(len(base_vertices)),
+			c.size_t(VERTEX_RECORD_STRIDE),
+			raw_data(attributes),
+			c.size_t(8 * size_of(f32)),
+			raw_data(weights),
+			c.size_t(attribute_count),
+			nil,
+			c.size_t(target_index_count),
+			target_error,
+			flags,
+			&err,
+		))
+	} else {
+		n = int(meshopt.simplify(
+			dst,
+			raw_data(prev_indices),
+			c.size_t(len(prev_indices)),
+			cast([^]f32)raw_data(base_vertices),
+			c.size_t(len(base_vertices)),
+			c.size_t(VERTEX_RECORD_STRIDE),
+			c.size_t(target_index_count),
+			target_error,
+			flags,
+			&err,
+		))
+	}
+	return
+}
+
+// lod_simplify_sloppy is the vertex-clustering fallback. The topology-aware
+// simplifier refuses to collapse some seam-heavy / non-manifold meshes at any
+// error budget; clustering always produces a smaller mesh, so the level still
+// exists for the runtime LOD selector.
+@(private)
+lod_simplify_sloppy :: proc(
+	dst:             [^]u32,
+	prev_indices:    []u32,
+	base_vertices:   []Vertex_Record,
+	target_index_count: int,
+	target_error:    f32,
+) -> (n: int, err: f32) {
+	n = int(meshopt.simplifySloppy(
+		dst,
+		raw_data(prev_indices),
+		c.size_t(len(prev_indices)),
+		cast([^]f32)raw_data(base_vertices),
+		c.size_t(len(base_vertices)),
+		c.size_t(VERTEX_RECORD_STRIDE),
+		nil,
+		c.size_t(target_index_count),
+		target_error,
+		&err,
+	))
+	return
+}
+
+// generate_lod_chain produces one LOD level per `cfg.count`, stopping early
+// when a level cannot be reduced further.
 //
-// LOD 0 is the optimized base mesh. Every further level is produced by
-// meshopt_simplifyWithAttributes (or meshopt_simplify when the
-// attribute-aware path is disabled) with the attribute weights from the
-// project settings.
+// LOD 0 is the optimized base mesh. Every further level is produced with the
+// position-only simplifier (meshopt_simplify). When a level's configured error
+// budget forbids all collapses the level is retried uncapped, and if the
+// topology-aware simplifier still refuses it is baked with the vertex-clustering
+// fallback (meshopt_simplifySloppy) so large seam-heavy submeshes get real
+// levels instead of blank slots.
 //
-// The chain stops early when the simplifier reports an error above the
-// level's target or when the index count stops decreasing; the missing
-// levels are padded with empty index ranges so the descriptor table
-// keeps its shape.
+// The attribute-aware simplifier (meshopt_simplifyWithAttributes) is
+// available via `options.simplify_attributes`, but the shared converter
+// leaves it off because the prebuilt meshoptimizer.lib corrupts the heap on
+// real assets; position-only output is stable.
 //
 // The caller owns the returned `lod_indices[i]` slices.
 generate_lod_chain :: proc(
@@ -445,39 +532,68 @@ generate_lod_chain :: proc(
 		}
 
 		dst := make([dynamic]u32, len(prev_indices), allocator)
-		err: f32
-		n: int
-		if attribute_count > 0 {
-			n = int(meshopt.simplifyWithAttributes(
-				raw_data(dst),
-				raw_data(prev_indices),
-				c.size_t(len(prev_indices)),
-				cast([^]f32)raw_data(base_vertices),
-				c.size_t(len(base_vertices)),
-				c.size_t(VERTEX_RECORD_STRIDE),
-				raw_data(attributes),
-				c.size_t(8 * size_of(f32)),
-				raw_data(weights[:]),
-				c.size_t(attribute_count),
-				nil,
-				c.size_t(target_tris * 3),
-				cfg.target_errors[min(level, int(len(cfg.target_errors)) - 1)],
-				simplify_flags,
-				&err,
-			))
-		} else {
-			n = int(meshopt.simplify(
-				raw_data(dst),
-				raw_data(prev_indices),
-				c.size_t(len(prev_indices)),
-				cast([^]f32)raw_data(base_vertices),
-				c.size_t(len(base_vertices)),
-				c.size_t(VERTEX_RECORD_STRIDE),
-				c.size_t(target_tris * 3),
-				cfg.target_errors[min(level, int(len(cfg.target_errors)) - 1)],
-				simplify_flags,
-				&err,
-			))
+		target := target_tris * 3
+		target_error := cfg.target_errors[min(level, int(len(cfg.target_errors)) - 1)]
+		use_attributes := attribute_count
+
+		// Stage 1: honor the configured error budget. This is the highest-quality
+		// result and is accepted as soon as it reaches the triangle target.
+		n, err := lod_simplify(
+			raw_data(dst), prev_indices, base_vertices, attributes, weights[:],
+			use_attributes, target, target_error, simplify_flags,
+		)
+		// The attribute-aware simplifier can return 0 on a bad input; fall back
+		// to the position-only path before giving up on the level.
+		if n == 0 && use_attributes > 0 {
+			use_attributes = 0
+			n, err = lod_simplify(
+				raw_data(dst), prev_indices, base_vertices, attributes, weights[:],
+				0, target, target_error, simplify_flags,
+			)
+		}
+		// Stage 2: the configured error budget forbade too many collapses. Ignore
+		// it so the level still reaches its triangle target.
+		if n > target && target_error < LOD_UNCAPPED_ERROR {
+			n, err = lod_simplify(
+				raw_data(dst), prev_indices, base_vertices, attributes, weights[:],
+				use_attributes, target, LOD_UNCAPPED_ERROR, simplify_flags,
+			)
+			if n > target && use_attributes > 0 {
+				use_attributes = 0
+				n, err = lod_simplify(
+					raw_data(dst), prev_indices, base_vertices, attributes, weights[:],
+					0, target, LOD_UNCAPPED_ERROR, simplify_flags,
+				)
+			}
+		}
+		// Stage 3: permissive simplification collapses across attribute seams and
+		// disjoint topology, which is what large seam-heavy submeshes need to reach
+		// the target instead of stalling one step below LOD 0.
+		if n > target {
+			permissive_flags := simplify_flags | u32(meshopt.Simplify_Options.Permissive)
+			n, err = lod_simplify(
+				raw_data(dst), prev_indices, base_vertices, attributes, weights[:],
+				0, target, LOD_UNCAPPED_ERROR, permissive_flags,
+			)
+		}
+		// Stage 4: vertex clustering always produces a smaller mesh, so the level
+		// is baked instead of left empty even when the topology-aware simplifier is
+		// completely stuck. It writes into a scratch buffer so a failed clustering
+		// pass cannot discard an earlier partial reduction.
+		if n > target {
+			alt := make([dynamic]u32, len(prev_indices), allocator)
+			n2, err2 := lod_simplify_sloppy(
+				raw_data(alt), prev_indices, base_vertices, target,
+				LOD_UNCAPPED_ERROR,
+			)
+			if n2 > 0 && n2 < n {
+				delete(dst)
+				dst = alt
+				n = n2
+				err = err2
+			} else {
+				delete(alt)
+			}
 		}
 
 		if n == 0 {
@@ -501,13 +617,167 @@ generate_lod_chain :: proc(
 		prev_tris = n / 3
 	}
 
-	// Pad the missing levels so the descriptor table keeps a stable shape.
-	for len(lod_indices) < int(cfg.count) {
-		append(&lod_indices, nil)
-		append(&lod_errors, 0.0)
-	}
+	// Do not pad missing levels: the runtime derives the usable count from the
+	// entries that carry indices, and an honest `lod_count` lets the Inspector
+	// list exactly the levels this asset baked. The GPU descriptor table is
+	// padded to ASSET_LOD_SLOTS by the loader.
 
 	ok = true
+	return
+}
+
+// ============================================================================
+// Meshlets
+// ============================================================================
+
+// Meshlet_Data owns one LOD's cluster payload. All offsets inside
+// `descriptors` are relative to the returned arrays, so a caller that
+// concatenates several LODs rebases them.
+Meshlet_Data :: struct {
+	descriptors:    []formats.Gpu_Meshlet_Descriptor,
+	vertex_indices: [dynamic]u32,
+	triangles:      [dynamic]u8,
+	colliders:      []formats.Gpu_Meshlet_Collider,
+	ok:             bool,
+}
+
+meshlet_data_destroy :: proc(data: ^Meshlet_Data, allocator := context.allocator) {
+	if data == nil do return
+	if data.descriptors != nil do delete(data.descriptors, allocator)
+	if data.vertex_indices != nil do delete(data.vertex_indices)
+	if data.triangles != nil do delete(data.triangles)
+	if data.colliders != nil do delete(data.colliders, allocator)
+	data^ = {}
+}
+
+// Meshlet_Limits clamps cook settings to the runtime mesh shader's output
+// limits (Meshlet.mesh: max_vertices = 64, max_primitives = 64).
+Meshlet_Limits :: struct {
+	max_vertices:  u32,
+	max_triangles: u32,
+	cone_weight:   f32,
+}
+
+meshlet_limits_from_settings :: proc(s: Core.Asset_Pipeline_Settings) -> Meshlet_Limits {
+	limits := Meshlet_Limits {
+		max_vertices  = clamp(s.meshlet_max_vertices, 4, 64),
+		max_triangles = clamp(s.meshlet_max_triangles, 1, 64),
+		cone_weight   = clamp(s.meshlet_cone_weight, 0, 1),
+	}
+	// meshopt requires a multiple of 4.
+	limits.max_vertices &~= 3
+	if limits.max_vertices < 4 do limits.max_vertices = 4
+	return limits
+}
+
+// generate_meshlets splits one LOD index list into mesh shader clusters.
+// `records` is the whole submesh vertex stream; the LOD indices index it.
+// The caller owns the returned arrays.
+generate_meshlets :: proc(
+	records: []Vertex_Record,
+	indices: []u32,
+	limits:  Meshlet_Limits,
+	allocator := context.allocator,
+) -> (data: Meshlet_Data) {
+	if len(records) == 0 || len(indices) == 0 || len(indices) % 3 != 0 do return
+
+	bound := int(meshopt.buildMeshletsBound(
+		c.size_t(len(indices)),
+		c.size_t(limits.max_vertices),
+		c.size_t(limits.max_triangles),
+	))
+	if bound <= 0 do return
+
+	meshlets := make([]meshopt.Meshlet, bound, allocator)
+	defer delete(meshlets, allocator)
+	vertex_indices := make([]u32, bound * int(limits.max_vertices), allocator)
+	defer delete(vertex_indices, allocator)
+	triangles := make([]u8, bound * int(limits.max_triangles) * 3, allocator)
+	defer delete(triangles, allocator)
+
+	count := int(meshopt.buildMeshlets(
+		raw_data(meshlets),
+		raw_data(vertex_indices),
+		raw_data(triangles),
+		raw_data(indices),
+		c.size_t(len(indices)),
+		cast([^]f32)raw_data(records),
+		c.size_t(len(records)),
+		c.size_t(VERTEX_RECORD_STRIDE),
+		c.size_t(limits.max_vertices),
+		c.size_t(limits.max_triangles),
+		limits.cone_weight,
+	))
+	if count <= 0 do return
+
+	data.vertex_indices = make([dynamic]u32, 0, bound * int(limits.max_vertices), allocator)
+	data.triangles = make([dynamic]u8, 0, bound * int(limits.max_triangles) * 3, allocator)
+	descriptors := make([dynamic]formats.Gpu_Meshlet_Descriptor, 0, count, allocator)
+	colliders := make([dynamic]formats.Gpu_Meshlet_Collider, 0, count, allocator)
+	defer delete(descriptors)
+	defer delete(colliders)
+
+	vertex_total := 0
+	for m in 0 ..< count {
+		m := meshlets[m]
+		if m.vertex_count == 0 || m.triangle_count == 0 do continue
+
+		vtx := vertex_indices[m.vertex_offset:]
+		tri := triangles[m.triangle_offset:]
+		meshopt.optimizeMeshlet(raw_data(vtx), raw_data(tri), c.size_t(m.triangle_count), c.size_t(m.vertex_count))
+
+		bounds := meshopt.computeMeshletBounds(
+			raw_data(vtx),
+			raw_data(tri),
+			c.size_t(m.triangle_count),
+			cast([^]f32)raw_data(records),
+			c.size_t(len(records)),
+			c.size_t(VERTEX_RECORD_STRIDE),
+		)
+
+		aabb_min := [3]f32{1e30, 1e30, 1e30}
+		aabb_max := [3]f32{-1e30, -1e30, -1e30}
+		for i in 0 ..< int(m.vertex_count) {
+			p := records[vtx[i]].position
+			for axis in 0 ..< 3 {
+				if p[axis] < aabb_min[axis] do aabb_min[axis] = p[axis]
+				if p[axis] > aabb_max[axis] do aabb_max[axis] = p[axis]
+			}
+		}
+
+		append(&descriptors, formats.Gpu_Meshlet_Descriptor {
+			vertex_indices_offset   = u32(vertex_total),
+			vertex_count            = m.vertex_count,
+			triangle_indices_offset = u32(len(data.triangles)),
+			triangle_count          = m.triangle_count,
+		})
+		append(&colliders, formats.Gpu_Meshlet_Collider {
+			center   = {bounds.center[0], bounds.center[1], bounds.center[2]},
+			radius   = bounds.radius,
+			aabb_min = {aabb_min[0], aabb_min[1], aabb_min[2]},
+			aabb_max = {aabb_max[0], aabb_max[1], aabb_max[2]},
+			apex     = {bounds.cone_apex[0], bounds.cone_apex[1], bounds.cone_apex[2]},
+			cutoff   = bounds.cone_cutoff,
+			axis     = {bounds.cone_axis[0], bounds.cone_axis[1], bounds.cone_axis[2]},
+		})
+
+		for i in 0 ..< int(m.vertex_count) do append(&data.vertex_indices, vtx[i])
+		for i in 0 ..< int(m.triangle_count) * 3 do append(&data.triangles, tri[i])
+		vertex_total += int(m.vertex_count)
+	}
+
+	if len(descriptors) == 0 {
+		meshlet_data_destroy(&data, allocator)
+		return
+	}
+	data.descriptors = make([]formats.Gpu_Meshlet_Descriptor, len(descriptors), allocator)
+	copy(data.descriptors, descriptors[:])
+	data.colliders = make([]formats.Gpu_Meshlet_Collider, len(colliders), allocator)
+	copy(data.colliders, colliders[:])
+
+	// The meshlet optimizer reorders within a cluster; vertex indices were
+	// copied after it ran, so the copies already reflect the new order.
+	data.ok = true
 	return
 }
 

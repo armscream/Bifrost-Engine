@@ -41,6 +41,12 @@ btex_decode_mip_rgba8 :: proc(
 			return nil, false
 		}
 		return pixels, true
+	case BTEX_FORMAT_BC1:
+		if !btex_decode_bc1(data, pixels, w, h) {
+			delete(pixels, allocator)
+			return nil, false
+		}
+		return pixels, true
 	case BTEX_FORMAT_BC7:
 		if !btex_decode_bc7(data, pixels, w, h) {
 			delete(pixels, allocator)
@@ -80,6 +86,70 @@ btex_decode_thumbnail :: proc(
 		pixels, width, height = small, sw, sh
 	}
 	return pixels, width, height, true
+}
+
+// btex_decode_bc1 decodes BC1 (DXT1): one 5:6:5 endpoint pair and 16 two-bit
+// indices per 4x4 block. The 8-byte block always uses 4-colour mode when c0 >
+// c1; otherwise the last index is transparent, matching the hardware decoder.
+@(private)
+btex_decode_bc1 :: proc(data, out: []u8, w, h: int) -> bool {
+	blocks_w := (w + 3) / 4
+	blocks_h := (h + 3) / 4
+	if len(data) < blocks_w * blocks_h * 8 {return false}
+	for by in 0 ..< blocks_h {
+		for bx in 0 ..< blocks_w {
+			base := (by * blocks_w + bx) * 8
+			c0 := u16(data[base]) | u16(data[base + 1]) << 8
+			c1 := u16(data[base + 2]) | u16(data[base + 3]) << 8
+			bits := u32(data[base + 4]) | u32(data[base + 5]) << 8 | u32(data[base + 6]) << 16 | u32(data[base + 7]) << 24
+
+			p: [4][4]u8
+			p[0] = btex_bc1_colour(c0)
+			p[1] = btex_bc1_colour(c1)
+			if c0 > c1 {
+				a := [4]i32{i32(p[0][0]), i32(p[0][1]), i32(p[0][2]), 255}
+				b := [4]i32{i32(p[1][0]), i32(p[1][1]), i32(p[1][2]), 255}
+				for c in 0 ..< 4 {
+					p[2][c] = u8((2 * a[c] + b[c]) / 3)
+					p[3][c] = u8((a[c] + 2 * b[c]) / 3)
+				}
+				p[2][3] = 255
+				p[3][3] = 255
+			} else {
+				a := [4]i32{i32(p[0][0]), i32(p[0][1]), i32(p[0][2]), 255}
+				b := [4]i32{i32(p[1][0]), i32(p[1][1]), i32(p[1][2]), 255}
+				for c in 0 ..< 4 {
+					p[2][c] = u8((a[c] + b[c]) / 2)
+				}
+				p[2][3] = 255
+				p[3] = {0, 0, 0, 0}
+			}
+
+			for i in 0 ..< 16 {
+				x := bx * 4 + i % 4
+				y := by * 4 + i / 4
+				if x >= w || y >= h {continue}
+				index := (bits >> uint(i * 2)) & 3
+				colour := p[index]
+				at := (y * w + x) * 4
+				out[at + 0] = colour[0]
+				out[at + 1] = colour[1]
+				out[at + 2] = colour[2]
+				out[at + 3] = colour[3]
+			}
+		}
+	}
+	return true
+}
+
+@(private)
+btex_bc1_colour :: proc(c: u16) -> [4]u8 {
+	return {
+		u8(((c >> 11) & 0x1F) * 255 / 31),
+		u8(((c >> 5) & 0x3F) * 255 / 63),
+		u8((c & 0x1F) * 255 / 31),
+		255,
+	}
 }
 
 // btex_decode_bc5 decodes BC5: two BC4 blocks, red then green. The normal is

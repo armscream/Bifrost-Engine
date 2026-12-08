@@ -525,3 +525,124 @@ bc5_encode_blocks :: proc(
 	bc4_encode_blocks(channel_r, width, height, dst, allocator)
 	bc4_encode_blocks(channel_g, width, height, dst, allocator)
 }
+
+// ============================================================================
+// BC1 (DXT1)
+// ============================================================================
+//
+// 8-byte block: a 5:6:5 endpoint pair followed by 16 two-bit indices. The
+// encoder writes the brighter endpoint first so the block decodes in the
+// opaque four-colour mode (c0 > c1); alpha is dropped because opaque colour,
+// ORM and emissive maps are the intended slots. Callers keep BC7 for textures
+// that need smooth alpha.
+
+@(private)
+bc1_pack565 :: proc(r, g, b: u8) -> u16 {
+	return u16(r >> 3) << 11 | u16(g >> 2) << 5 | u16(b >> 3)
+}
+
+@(private)
+bc1_expand565 :: proc(c: u16) -> [3]i32 {
+	return {
+		i32(((c >> 11) & 0x1F) * 255 / 31),
+		i32(((c >> 5) & 0x3F) * 255 / 63),
+		i32((c & 0x1F) * 255 / 31),
+	}
+}
+
+// bc1_build_palette mirrors the hardware decode exactly (four-colour mode).
+@(private)
+bc1_build_palette :: proc(c0, c1: u16) -> [4][3]i32 {
+	a := bc1_expand565(c0)
+	b := bc1_expand565(c1)
+	p: [4][3]i32
+	p[0] = a
+	p[1] = b
+	for c in 0 ..< 3 {
+		p[2][c] = (2 * a[c] + b[c]) / 3
+		p[3][c] = (a[c] + 2 * b[c]) / 3
+	}
+	return p
+}
+
+@(private)
+bc1_encode_block :: proc(rgba: []u8, width, height, x0, y0: int, out: []u8) {
+	texels: [16][3]u8
+	lo: [3]u8 = {255, 255, 255}
+	hi: [3]u8 = {0, 0, 0}
+	for py in 0 ..< 4 {
+		for px in 0 ..< 4 {
+			sx := bc_clamp_pixel(x0 + px, width)
+			sy := bc_clamp_pixel(y0 + py, height)
+			off := (sy * width + sx) * 4
+			t: [3]u8
+			for c in 0 ..< 3 {
+				t[c] = rgba[off + c]
+				if t[c] < lo[c] do lo[c] = t[c]
+				if t[c] > hi[c] do hi[c] = t[c]
+			}
+			texels[py * 4 + px] = t
+		}
+	}
+
+	c_lo := bc1_pack565(lo[0], lo[1], lo[2])
+	c_hi := bc1_pack565(hi[0], hi[1], hi[2])
+	// Brighter endpoint first keeps the block in four-colour opaque mode.
+	c0, c1 := c_hi, c_lo
+	if c0 < c1 {
+		c0, c1 = c1, c0
+	}
+
+	palette := bc1_build_palette(c0, c1)
+	bits: u32
+	for i in 0 ..< 16 {
+		t := texels[i]
+		best: u32
+		best_err: i32 = 1 << 30
+		for p in 0 ..< 4 {
+			d0 := palette[p][0] - i32(t[0])
+			d1 := palette[p][1] - i32(t[1])
+			d2 := palette[p][2] - i32(t[2])
+			e := d0 * d0 + d1 * d1 + d2 * d2
+			if e < best_err {
+				best_err = e
+				best = u32(p)
+			}
+		}
+		bits |= best << uint(i * 2)
+	}
+
+	w: BC_Bit_Writer
+	bc_bit_writer_init(&w)
+	bc_bit_writer_put(&w, u64(c0), 16)
+	bc_bit_writer_put(&w, u64(c1), 16)
+	bc_bit_writer_put(&w, u64(bits), 32)
+	bc_bit_writer_bytes(&w, out, 8)
+}
+
+// bc1_encode_blocks encodes an RGBA8 image into BC1 blocks (alpha dropped) and
+// appends them to `dst`.
+bc1_encode_blocks :: proc(
+	rgba: []u8,
+	width, height: int,
+	dst: ^[dynamic]u8,
+	allocator := context.allocator,
+) {
+	if width <= 0 || height <= 0 do return
+	wb := (width + 3) / 4
+	hb := (height + 3) / 4
+	block_count := wb * hb
+	block_offset := len(dst^)
+	resize(dst, block_offset + block_count * 8)
+
+	block_index := 0
+	for by in 0 ..< hb {
+		for bx in 0 ..< wb {
+			bc1_encode_block(
+				rgba, width, height, bx * 4, by * 4,
+				dst^[block_offset + block_index * 8:],
+			)
+			block_index += 1
+		}
+	}
+}

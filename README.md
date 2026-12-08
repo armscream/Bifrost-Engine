@@ -56,17 +56,35 @@ asset_converter <source.gltf|.glb> <output.bmesh> [--project <project.toml>]
 
 `rune` will compile the vendored meshoptimizer C++ source into `meshoptimizer.lib` via `cl.exe` (MSVC Build Tools required on Windows), then build the Odin binary.
 
+Attribute-aware LOD simplification only runs when the lib was actually rebuilt from the vendored source: a successful rebuild removes the `meshopt_stale` marker next to `asset_converter.exe`, and the converter keeps position-only LODs while that marker is present. After a rebuild you can prove the attribute path on a deterministic grid with:
+
+```
+asset_converter --self-test-meshopt
+```
+
 ### Quantization settings
 
-The tool reads `[renderer_settings]` from `Project/config/project.toml` for defaults. The runtime renderer reads the same settings, so the tool and the runtime agree on every byte of the produced `.bmesh`. The settings honored by the tool include:
+The tool reads the `[asset_pipeline]` table from `Project/config/project.toml` for defaults (legacy `[renderer_settings]` cook keys are migrated). The runtime renderer reads the same settings, so the tool and the runtime agree on every byte of the produced `.bmesh`. The settings honored by the tool include:
 
-- `vertex_quantization.position` / `.uv` / `.tangent` (U8 / U16 / F32)
+- `vertex_quant_position` / `vertex_quant_uv` / `vertex_quant_tangent` (U8 / U16 / F32)
 - `index_buffer_format` (U16 / U32)
 - `oct_encoded_normals` (when U8/U16 positions, normals are octahedral-encoded)
-- `mesh_optimization.vertex_cache_reordering` / `.triangle_stripification`
+- `mesh_vertex_cache_reordering` / `mesh_triangle_stripification`
 - `lod_count` / `lod_simplification`
-- `animation_quantization.rotation` / `.translation` / `.scale`
+- `anim_quant_rotation` / `anim_quant_translation` / `anim_quant_scale`
 - `bone_weight_format`
+
+Skins are cooked compactly: four joint indices packed as u8 and four weights as unorm8 (8 bytes/vertex). Older wide-skin files are still read.
+
+### Meshlet cooking
+
+`meshlet_build = true` makes the converter emit GPU mesh-shader clusters. The cook clamps `meshlet_max_vertices` / `meshlet_max_triangles` to the runtime shader limits (`Meshlet.mesh`: 64 vertices, 64 primitives) and writes the cluster descriptors, meshlet vertex/triangle indices, per-cluster AABB + normal cone, and a draw table per LOD. The loader uploads them once and selects the meshlet pipeline per mesh; `.bmesh` files without the payload keep rendering through the traditional pipeline. `meshlet_cone_weight` controls how strongly the clusterizer favours cone culling.
+
+### Low-VRAM texture defaults
+
+- `texture_compression = "BC"` picks BC5 for normal maps, BC1 for opaque colour / ORM / emissive, and BC7 for textures that carry alpha. BC1 is half the VRAM of BC7; use the editor texture import dialog to force BC7 for hero / close-up art.
+- `virtual_textures = true` keeps textures over `max_texture_size` at full resolution and flags them as virtual-texture candidates instead of clamping them.
+- `texture_max_size_normal` / `_metallic_roughness` / `_occlusion` / `_emissive` cap secondary maps independently of `max_texture_size` (0 inherits the global cap).
 
 All of these come from `project.toml`; the editor's import cook and standalone scripted runs use the same settings.
 

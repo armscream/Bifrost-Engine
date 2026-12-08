@@ -3,7 +3,8 @@
 // Minimal PNG decoder for the offline texture baker.
 //
 // Scope:
-//   - truecolor / truecolor+alpha / grayscale / grayscale+alpha at 8 bpp
+//   - truecolor / truecolor+alpha / grayscale / grayscale+alpha at 8 or 16 bpp
+//     (16-bit samples are downconverted to 8-bit by taking the high byte)
 //   - palette (color type 3) at 1 / 2 / 4 / 8 bpp, with optional tRNS
 //   - color types: 0, 2, 3, 4, 6  (see PNG spec)
 //   - interlace = 0 (no Adam7)
@@ -169,9 +170,9 @@ png_decode_rgba8_from_bytes :: proc(data: []u8, allocator := context.allocator) 
 					return
 				}
 				header.channels = 1
-			} else if header.bit_depth != 8 {
+			} else if header.bit_depth != 8 && header.bit_depth != 16 {
 				result.error   = .Unsupported
-				result.message = fmt.tprintf("bit_depth %d (only 8 supported for color type %d)", header.bit_depth, header.color_type)
+				result.message = fmt.tprintf("bit_depth %d (only 8 and 16 supported for color type %d)", header.bit_depth, header.color_type)
 				return
 			}
 			if header.channels == 0 {
@@ -339,6 +340,42 @@ png_expand_row :: proc(
 			dst[x*4+1] = rgb + 1 < len(palette) ? palette[rgb+1] : 0
 			dst[x*4+2] = rgb + 2 < len(palette) ? palette[rgb+2] : 0
 			dst[x*4+3] = alpha
+		}
+		return
+	}
+
+	// 16-bit samples are big-endian; keep the high byte. The RGBA8 bake path
+	// has no 16-bit texture slot, so the low byte is dropped.
+	if bit_depth == 16 {
+		switch color_type {
+		case 0: // grayscale -> RGBA
+			for x in 0 ..< width {
+				dst[x*4+0] = src[x*2+0]
+				dst[x*4+1] = src[x*2+0]
+				dst[x*4+2] = src[x*2+0]
+				dst[x*4+3] = 255
+			}
+		case 4: // grayscale + alpha -> RGBA
+			for x in 0 ..< width {
+				dst[x*4+0] = src[x*4+0]
+				dst[x*4+1] = src[x*4+0]
+				dst[x*4+2] = src[x*4+0]
+				dst[x*4+3] = src[x*4+2]
+			}
+		case 2: // RGB -> RGBA
+			for x in 0 ..< width {
+				dst[x*4+0] = src[x*6+0]
+				dst[x*4+1] = src[x*6+2]
+				dst[x*4+2] = src[x*6+4]
+				dst[x*4+3] = 255
+			}
+		case 6: // RGBA -> RGBA
+			for x in 0 ..< width {
+				dst[x*4+0] = src[x*8+0]
+				dst[x*4+1] = src[x*8+2]
+				dst[x*4+2] = src[x*8+4]
+				dst[x*4+3] = src[x*8+6]
+			}
 		}
 		return
 	}

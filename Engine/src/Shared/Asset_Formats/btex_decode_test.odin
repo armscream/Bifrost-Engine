@@ -45,6 +45,34 @@ test_btex_decode_bc5_palette :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_btex_decode_bc1_four_colour :: proc(t: ^testing.T) {
+	// c0 = pure red, c1 = pure blue, c0 > c1 so the four-colour palette is
+	// used. Every index is 2, the (2*c0 + c1)/3 interpolation.
+	block: [8]u8
+	c0 := u16(0xF800)
+	c1 := u16(0x001F)
+	block[0] = u8(c0)
+	block[1] = u8(c0 >> 8)
+	block[2] = u8(c1)
+	block[3] = u8(c1 >> 8)
+	bits := u32(0xAAAAAAAA) // every two-bit index is 2
+	for i in 0 ..< 4 {
+		block[4 + i] = u8(bits >> uint(i * 8))
+	}
+
+	out := make([]u8, 4 * 4 * 4)
+	defer delete(out)
+	testing.expect(t, btex_decode_bc1(block[:], out, 4, 4), "the block should decode")
+	for i in 0 ..< 16 {
+		at := i * 4
+		testing.expect_value(t, out[at + 0], u8(170))
+		testing.expect_value(t, out[at + 1], u8(0))
+		testing.expect_value(t, out[at + 2], u8(85))
+		testing.expect_value(t, out[at + 3], u8(255))
+	}
+}
+
+@(test)
 test_btex_decode_bc7_mode6_flat_block :: proc(t: ^testing.T) {
 	// Eight 7 bit endpoints of 64 with a parity bit of 0 decode to 128, and
 	// every index is 0, so the whole block is one neutral grey.

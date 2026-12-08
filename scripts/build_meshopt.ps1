@@ -12,11 +12,27 @@ $ErrorActionPreference = "Stop"
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $repoRoot  = Split-Path -Parent $scriptDir
 
-$vcvars = "C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
-if (-not (Test-Path $vcvars)) {
-    Write-Host "[meshopt] ERROR: vcvars64.bat not found at $vcvars" -ForegroundColor Red
+# Locate a vcvars64.bat: honour an existing dev-prompt env, then the common
+# standalone Build Tools install, then the Program Files layouts.
+$vcvarsCandidates = @()
+if ($env:VCINSTALLDIR) {
+    $vcvarsCandidates += (Join-Path $env:VCINSTALLDIR "Auxiliary\Build\vcvars64.bat")
+}
+$vcvarsCandidates += @(
+    "C:\BuildTools\VC\Auxiliary\Build\vcvars64.bat",
+    "C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\VC\Auxiliary\Build\vcvars64.bat",
+    "C:\Program Files\Microsoft Visual Studio\18\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
+)
+$vcvars = $null
+foreach ($candidate in $vcvarsCandidates) {
+    if ($candidate -and (Test-Path $candidate)) { $vcvars = $candidate; break }
+}
+
+if (-not $vcvars) {
+    Write-Host "[meshopt] ERROR: vcvars64.bat not found in the usual locations" -ForegroundColor Red
     exit 1
 }
+Write-Host "[meshopt] Using $vcvars"
 
 $srcDir  = Join-Path $repoRoot "Engine\src\dependencies\meshoptimizer\src"
 $objDir  = Join-Path $repoRoot "Project\bin\Tools\meshopt_obj"
@@ -77,29 +93,20 @@ $rspLines = @(
     "/Ob2"
     "/std:c++17"
     "/MD"
+    "/D NDEBUG"
     "/nologo"
 )
 $rspLines += "/Fo`"$objDir\\`""
 $rspLines += $cppFiles | ForEach-Object { '"' + $_ + '"' }
 Set-Content -Path $rspFile -Value ($rspLines -join "`r`n") -Encoding ASCII
 
-$p = Start-Process -FilePath "cl.exe" `
-    -ArgumentList "@`"$rspFile`"" `
-    -WorkingDirectory $srcDir `
-    -NoNewWindow -Wait -PassThru `
-    -RedirectStandardOutput "$objDir\cl_stdout.log" `
-    -RedirectStandardError  "$objDir\cl_stderr.log"
-
-if ($p.ExitCode -ne 0) {
-    Write-Host "[meshopt] cl.exe failed with exit code $($p.ExitCode)" -ForegroundColor Red
-    if (Test-Path "$objDir\cl_stderr.log") {
-        Get-Content "$objDir\cl_stderr.log" -Tail 30
-    }
-    if (Test-Path "$objDir\cl_stdout.log") {
-        Write-Host "--- stdout (last 20 lines) ---"
-        Get-Content "$objDir\cl_stdout.log" -Tail 20
-    }
-    exit $p.ExitCode
+Push-Location $srcDir
+& cl.exe "@$rspFile"
+$clRc = $LASTEXITCODE
+Pop-Location
+if ($clRc -ne 0) {
+    Write-Host "[meshopt] cl.exe failed with exit code $clRc" -ForegroundColor Red
+    exit $clRc
 }
 
 # ------------------------------------------------------------------------
@@ -121,18 +128,11 @@ $libRspLines = @(
 $libRspLines += $objFiles | ForEach-Object { '"' + $_ + '"' }
 Set-Content -Path $libRsp -Value ($libRspLines -join "`r`n") -Encoding ASCII
 
-$p = Start-Process -FilePath "lib.exe" `
-    -ArgumentList "@`"$libRsp`"" `
-    -NoNewWindow -Wait -PassThru `
-    -RedirectStandardOutput "$objDir\lib_stdout.log" `
-    -RedirectStandardError  "$objDir\lib_stderr.log"
-
-if ($p.ExitCode -ne 0) {
-    Write-Host "[meshopt] lib.exe failed with exit code $($p.ExitCode)" -ForegroundColor Red
-    if (Test-Path "$objDir\lib_stderr.log") {
-        Get-Content "$objDir\lib_stderr.log" -Tail 30
-    }
-    exit $p.ExitCode
+& lib.exe "@$libRsp"
+$libRc = $LASTEXITCODE
+if ($libRc -ne 0) {
+    Write-Host "[meshopt] lib.exe failed with exit code $libRc" -ForegroundColor Red
+    exit $libRc
 }
 
 $size = (Get-Item $outLib).Length

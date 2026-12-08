@@ -50,6 +50,13 @@ Asset_Pipeline_Settings :: struct {
 	texture_encoder:        Texture_Encoder_Kind,
 	generate_mips:          bool,
 	max_texture_size:       u32,
+	// Per-slot resolution caps. 0 means "use max_texture_size". Base colour
+	// always uses max_texture_size; these bound the secondary maps that rarely
+	// need full resolution and dominate open-world VRAM.
+	texture_max_size_normal:             u32,
+	texture_max_size_metallic_roughness: u32,
+	texture_max_size_occlusion:          u32,
+	texture_max_size_emissive:           u32,
 	// Cook textures over max_texture_size at full resolution and flag them
 	// virtual-texture candidates instead of clamping them down.
 	virtual_textures:       bool,
@@ -129,7 +136,11 @@ DEFAULT_ASSET_PIPELINE_SETTINGS := Asset_Pipeline_Settings {
 	texture_encoder       = .Auto,
 	generate_mips         = true,
 	max_texture_size      = 2048,
-	virtual_textures      = false,
+	texture_max_size_normal             = 0,
+	texture_max_size_metallic_roughness = 0,
+	texture_max_size_occlusion          = 0,
+	texture_max_size_emissive           = 0,
+	virtual_textures      = true,
 	colour_space          = .sRGB,
 	normal_map_green_flip = false,
 
@@ -204,6 +215,25 @@ asset_pipeline_settings_from_lib :: proc(lib_ctx: ^Lib_Context) -> ^Asset_Pipeli
 	ps := project_settings_from_lib(lib_ctx)
 	if ps == nil do return nil
 	return &ps.asset_pipeline
+}
+
+// texture_max_size_for_slot returns the pixel cap for a texture slot. Slot
+// order matches Texture_Slot in the texture baker and BMAT_SLOT_* in the
+// format package: 0 base colour, 1 normal, 2 metallic-roughness, 3 emissive,
+// 4 occlusion. A zero cap falls back to max_texture_size, and a cap above it
+// is clamped down so the global ceiling always wins.
+texture_max_size_for_slot :: proc(s: ^Asset_Pipeline_Settings, slot: int) -> u32 {
+	if s == nil do return 2048
+	base := max(s.max_texture_size, 1)
+	cap: u32
+	switch slot {
+	case 1: cap = s.texture_max_size_normal
+	case 2: cap = s.texture_max_size_metallic_roughness
+	case 3: cap = s.texture_max_size_emissive
+	case 4: cap = s.texture_max_size_occlusion
+	}
+	if cap == 0 || cap > base do return base
+	return cap
 }
 
 // vertex_quantization_view returns the three vertex quant levels as a
@@ -363,6 +393,18 @@ asset_pipeline_settings_canonical_text :: proc(s: ^Asset_Pipeline_Settings) -> s
 	// hash (and do not recook) after this setting was added.
 	if s.virtual_textures {
 		append(&lines, "virtual_textures=true")
+	}
+	if s.texture_max_size_normal != 0 {
+		append(&lines, fmt.tprintf("texture_max_size_normal=%d", s.texture_max_size_normal))
+	}
+	if s.texture_max_size_metallic_roughness != 0 {
+		append(&lines, fmt.tprintf("texture_max_size_metallic_roughness=%d", s.texture_max_size_metallic_roughness))
+	}
+	if s.texture_max_size_occlusion != 0 {
+		append(&lines, fmt.tprintf("texture_max_size_occlusion=%d", s.texture_max_size_occlusion))
+	}
+	if s.texture_max_size_emissive != 0 {
+		append(&lines, fmt.tprintf("texture_max_size_emissive=%d", s.texture_max_size_emissive))
 	}
 	append(&lines, fmt.tprintf("colour_space=%s", colour_space_to_string(s.colour_space)))
 	append(&lines, fmt.tprintf("normal_map_green_flip=%v", s.normal_map_green_flip))

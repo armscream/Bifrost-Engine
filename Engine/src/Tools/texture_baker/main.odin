@@ -67,6 +67,7 @@ package main
 
 import "core:c"
 import "core:fmt"
+import "core:hash"
 import "core:log"
 import "core:mem"
 import "core:os"
@@ -472,19 +473,23 @@ Texture_Encode_Plan :: struct {
 // texture_encode_plan maps the project settings plus the texture slot onto
 // the encoding the baker uses.
 //
-//   texture_compression = None   -> raw RGBA8
-//   texture_compression = BC     -> BC7 for colour / ORM / emissive,
-//                                   BC5 for normal maps
-//   texture_compression = ASTC   -> no in-tree encoder; falls back to BC
-//   texture_compression = ETC2   -> no in-tree encoder; falls back to BC
+//   texture_compression = None        -> raw RGBA8
+//   texture_compression = BC, normal  -> BC5 (R = X, G = Y)
+//   texture_compression = BC, alpha   -> BC7 (smooth alpha)
+//   texture_compression = BC, opaque  -> BC1 (half the VRAM of BC7)
+//   texture_compression = ASTC/ETC2   -> no in-tree encoder; falls back to BC
 //
-// texture_encoder = None forces the raw RGBA8 debug path.
+// BC1 is the default for opaque colour / ORM / emissive because it is the
+// low-VRAM choice for open world. Hero / close-up textures pass has_alpha or
+// override the encoder per asset (BC7) from the import dialog.
 //
-// The second return value is a note the caller may report; it is empty
-// when the plan matches the settings exactly.
+// texture_encoder = None forces the raw RGBA8 debug path. The second return
+// value is a note the caller may report; it is empty when the plan matches the
+// settings exactly.
 texture_encode_plan :: proc(
 	slot: int,
 	ap: ^Core.Asset_Pipeline_Settings,
+	has_alpha := false,
 ) -> (plan: Texture_Encode_Plan, note: string) {
 	plan.format = u32(BTEX_FORMAT_RGBA8)
 	plan.block_format = false
@@ -509,10 +514,13 @@ texture_encode_plan :: proc(
 		return plan, ""
 	}
 
-	if slot == int(Texture_Slot.Normal) {
+	switch {
+	case slot == int(Texture_Slot.Normal):
 		plan.format = u32(BTEX_FORMAT_BC5)
-	} else {
+	case has_alpha:
 		plan.format = u32(BTEX_FORMAT_BC7)
+	case:
+		plan.format = u32(BTEX_FORMAT_BC1)
 	}
 	plan.block_format = true
 	return plan, note
@@ -522,10 +530,21 @@ texture_encode_plan :: proc(
 btex_format_name :: proc(format: u32) -> string {
 	switch format {
 	case u32(BTEX_FORMAT_RGBA8): return "RGBA8"
+	case u32(BTEX_FORMAT_BC1):   return "BC1"
 	case u32(BTEX_FORMAT_BC7):   return "BC7"
 	case u32(BTEX_FORMAT_BC5):   return "BC5"
 	}
 	return "unknown"
+}
+
+// image_has_alpha reports whether any texel is not fully opaque. Opaque maps
+// stay on the small BC1 path; anything with an alpha edge keeps BC7 so the
+// cutout does not band.
+image_has_alpha :: proc(rgba: []u8) -> bool {
+	for i := 3; i < len(rgba); i += 4 {
+		if rgba[i] != 255 do return true
+	}
+	return false
 }
 
 // flip_normal_green mirrors the green channel of every texel. The glTF
@@ -618,11 +637,14 @@ bake_png_to_btex :: proc(
 	// whichever buffer `pixels` ends up owning. (An earlier `defer delete`
 	// inside this block freed the clamped buffer while the mip chain still read
 	// it, which faulted on any texture larger than max_texture_size.)
-	max_size := max(ap.max_texture_size, 1)
+	max_size := Core.texture_max_size_for_slot(ap, slot)
+	global_max := max(ap.max_texture_size, 1)
 	over_limit := width > max_size || height > max_size
-	// An opted-in virtual texture keeps full resolution; the flag travels in the
-	// .btex header so the loader can stream it as a VT candidate.
-	virtual_texture := ap.virtual_textures && over_limit
+	// Only textures over the GLOBAL limit become virtual textures. A secondary
+	// slot over its own smaller cap still clamps, so a per-slot cap is never
+	// defeated by keeping the full-resolution image around.
+	over_global := width > global_max || height > global_max
+	virtual_texture := ap.virtual_textures && over_global
 	if over_limit && !virtual_texture {
 		fmt.printf("texture_baker: %s exceeds max_texture_size=%d; clamping\n", name, max_size)
 		clamped_w, clamped_h := u32(max_size), u32(max_size)
@@ -656,10 +678,11 @@ bake_png_to_btex :: proc(
 	defer delete(mip_chain)
 	mip_chain_rgba8(pixels[:], width, height, mip_count, &mip_chain, context.allocator)
 
-	// Determine the encoding from the project settings. BC7 covers
-	// baseColor / emissive / metallicRoughness / occlusion, BC5 is used
-	// for normal maps (R = X, G = Y).
-	plan, plan_note := texture_encode_plan(slot, ap)
+	// Determine the encoding from the project settings. Normal maps use BC5
+	// (R = X, G = Y); opaque colour / ORM / emissive use BC1; anything with an
+	// alpha edge uses BC7.
+	has_alpha := image_has_alpha(pixels[:])
+	plan, plan_note := texture_encode_plan(slot, ap, has_alpha)
 	format := plan.format
 
 	// Per-mip encoding: BC7 / BC5 replace the RGBA8 payload in
@@ -677,9 +700,12 @@ bake_png_to_btex :: proc(
 			expected_level := int(btex_mip_storage_size(w, h, format))
 			before := len(encoded)
 
-			if format == u32(BTEX_FORMAT_BC7) {
+			switch format {
+			case u32(BTEX_FORMAT_BC7):
 				bc7_encode_blocks(level_data, int(w), int(h), &encoded, context.allocator)
-			} else {
+			case u32(BTEX_FORMAT_BC1):
+				bc1_encode_blocks(level_data, int(w), int(h), &encoded, context.allocator)
+			case:
 				r, g := split_rgba_into_channels(level_data, w, h, context.allocator)
 				defer delete(r)
 				defer delete(g)
@@ -783,6 +809,66 @@ clamp_rgba8 :: proc(
 		}
 	}
 	return out, target_w, target_h
+}
+
+// ============================================================================
+// Material optimization
+// ============================================================================
+//
+// Materials themselves are tiny; the VRAM is in the textures they bind. Two
+// cheap cook-time wins:
+//   - prune a slot whose .btex is missing so the runtime never chases a
+//     nonexistent asset;
+//   - repoint byte-identical .btex references at one canonical path, so the
+//     loader uploads a single GPU image for every duplicate. The duplicate
+//     files are left on disk because a merge cook can still reference them.
+// Materials that differ only by scalar factors therefore end up sharing one
+// texture set (the factors stay per-material because they change shading).
+
+texture_bytes_hash :: proc(data: []u8) -> u64 {
+	return hash.fnv64a(data)
+}
+
+@(private)
+optimize_material_textures :: proc(groups: []Material_Group, out_dir: string) -> (pruned, deduped: int) {
+	canonical := make(map[u64]string, context.allocator)
+	defer delete(canonical)
+
+	for &g in groups {
+		for slot in 0 ..< len(SLOT_FILE_SUFFIX) {
+			src := g.texture_paths[slot]
+			if len(src) == 0 do continue
+
+			abs, join_err := filepath.join({out_dir, src}, context.allocator)
+			if join_err != nil {
+				fmt.eprintfln("[materials] dropping texture slot %q (bad path)", src)
+				g.texture_paths[slot] = ""
+				pruned += 1
+				continue
+			}
+			data, read_err := os.read_entire_file(abs, context.allocator)
+			delete(abs, context.allocator)
+			if read_err != nil {
+				fmt.eprintfln("[materials] dropping texture slot %q (missing .btex)", src)
+				g.texture_paths[slot] = ""
+				pruned += 1
+				continue
+			}
+
+			h := texture_bytes_hash(data)
+			delete(data, context.allocator)
+			if canon, ok := canonical[h]; ok {
+				if canon != src {
+					g.texture_paths[slot] = canon
+					deduped += 1
+				}
+			} else {
+				// Borrowed from the group slice; stays valid for the whole plan.
+				canonical[h] = src
+			}
+		}
+	}
+	return
 }
 
 // ============================================================================
@@ -1028,6 +1114,11 @@ main :: proc() {
 	baked_ok, baked_failed: int
 	if textures_present {
 		baked_ok, baked_failed = bake_textures_dir(textures_dir, cli.output_dir, ap, gltf_slots)
+	}
+
+	pruned, deduped := optimize_material_textures(groups, cli.output_dir)
+	if pruned > 0 || deduped > 0 {
+		fmt.printfln("[materials] pruned %d missing slot(s), deduped %d texture file(s)", pruned, deduped)
 	}
 
 	if !emit_bmat(groups, cli.output_dir, ap, cli.merge) {

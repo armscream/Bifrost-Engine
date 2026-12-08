@@ -28,18 +28,6 @@ import "core:strings"
 import Core "../../Core"
 import cook "../asset_cook"
 
-// meshopt_lib_stale reports whether the build system left a marker next to
-// the tool indicating that meshoptimizer.lib is older than its C++ sources.
-// The marker is written by Project/rbs/asset_converter_build.odin.
-@(private)
-meshopt_lib_stale :: proc() -> bool {
-	dir, dir_err := os.get_executable_directory(context.temp_allocator)
-	if dir_err != nil do return false
-	marker, join_err := filepath.join({dir, "meshopt_stale"}, context.temp_allocator)
-	if join_err != nil do return false
-	return os.exists(marker)
-}
-
 // ============================================================================
 // Main
 // ============================================================================
@@ -47,9 +35,15 @@ meshopt_lib_stale :: proc() -> bool {
 main :: proc() {
 	context.logger = log.create_console_logger()
 
+	// `--self-test-meshopt` proves the vendored attribute simplifier before a
+	// cook trusts it; see meshopt_selftest.odin. It runs standalone.
+	if len(os.args) > 1 && os.args[1] == "--self-test-meshopt" {
+		os.exit(run_meshopt_selftest() ? 0 : 1)
+	}
+
 	source, output, project_path, merge, lod_count, ok := parse_cli_args(os.args[1:])
 	if !ok {
-		fmt.eprintln("usage: asset_converter <source.gltf|.glb> <output.bmesh> [--project <project.toml>] [--merge-meshes] [--lod-count <n>]")
+		fmt.eprintln("usage: asset_converter <source.gltf|.glb> <output.bmesh> [--project <project.toml>] [--merge-meshes] [--lod-count <n>] [--self-test-meshopt]")
 		os.exit(2)
 	}
 	run_cli(source, output, project_path, merge, lod_count)
@@ -117,6 +111,26 @@ import_source_for_manifest :: proc(source, project_path: string) -> string {
 	return abs_source
 }
 
+// MESHOPT_STALE_MARKER mirrors Project/rbs/asset_converter_build.odin. The
+// build writes it next to this executable when the static lib cannot be
+// refreshed from the vendored C++ source; while it exists the attribute
+// simplifier is not trusted and the cook stays on position-only LODs.
+MESHOPT_STALE_MARKER :: "meshopt_stale"
+
+// meshopt_lib_is_stale reports whether the meshoptimizer.lib behind this
+// executable was NOT rebuilt successfully. A missing executable directory is
+// treated as stale so an unproven lib never reaches the attribute simplifier.
+@(private)
+meshopt_lib_is_stale :: proc() -> bool {
+	exe_dir, dir_err := os.get_executable_directory(context.allocator)
+	if dir_err != nil do return true
+	defer delete(exe_dir)
+	marker, join_err := filepath.join({exe_dir, MESHOPT_STALE_MARKER}, context.allocator)
+	if join_err != nil do return true
+	defer delete(marker)
+	return os.exists(marker)
+}
+
 // run_cli performs a single glTF -> .bmesh conversion with the loaded
 // project settings and prints a one-line summary to stdout.
 run_cli :: proc(source, output, project_path: string, merge: bool, lod_count: u32) {
@@ -133,13 +147,13 @@ run_cli :: proc(source, output, project_path: string, merge: bool, lod_count: u3
 	ap := Core.asset_pipeline_settings_get()
 	if lod_count > 0 do ap.lod_count = lod_count
 
-	// The build system leaves this marker when the meshoptimizer static lib
-	// is older than its C++ sources and cl.exe was unavailable to rebuild it.
-	// The attribute-aware simplifier in that binary crashes on some meshes, so
-	// fall back to position-only LODs until MSVC refreshes the lib.
-	if ap.mesh_simplify_attributes && meshopt_lib_stale() {
-		fmt.println("asset_converter: meshoptimizer.lib is stale; using position-only LODs")
-		fmt.println("                 (install MSVC Build Tools; the build detects it and restores attribute LODs)")
+	// Attribute-aware LODs require a meshoptimizer.lib that was rebuilt from the
+	// vendored source. The build profile removes MESHOPT_STALE_MARKER on a
+	// successful rebuild and writes it when it cannot (for example, no MSVC),
+	// so a stale lib falls back to the position-only simplifier + clustering
+	// path instead of calling the attribute simplifier.
+	if ap.mesh_simplify_attributes && meshopt_lib_is_stale() {
+		fmt.println("asset_converter: meshoptimizer.lib could not be rebuilt from source; using position-only LODs")
 		ap.mesh_simplify_attributes = false
 	}
 
