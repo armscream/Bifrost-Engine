@@ -959,6 +959,10 @@ Debug_View :: enum u8 {
 	// Appended after Custom so the existing ordinals (and the shader constants
 	// that mirror them) never shift.
 	Unlit,
+	// CullingBounds draws the culling frustum and each instance's world AABB,
+	// coloured by the frustum test. Can be frozen so the camera can move around
+	// the captured frustum / culled set.
+	CullingBounds,
 }
 
 Renderer_Debug_Settings :: struct {
@@ -1084,6 +1088,27 @@ Shadow_Quality :: enum u8 {
 	High,
 }
 
+// Terrain_Quality is the menu-friendly terrain presets. Inherit (the zero value)
+// uses the authored mesh LOD distance and skips the runtime distance cull, so a
+// zero-initialized settings struct never hides the terrain. Off is a debug hide
+// (the mesh stays resident but draws nothing), not a preset a menu should offer.
+// The presets define LOD0 in chunk units and the view distance in chunks; use
+// graphics_settings_set_terrain_quality / _terrain_quality.
+Terrain_Quality :: enum u8 {
+	Inherit,
+	Off,
+	Low,
+	Medium,
+	High,
+	Custom,
+}
+
+// TERRAIN_QUALITY_DEFAULT_CHUNK_EDGE is the fallback chunk edge (metres) used
+// when a caller applies a preset without knowing the authored chunk edge. A
+// real renderer applies with the mesh's `chunk_edge`, so this only matters for
+// settings menus that predate a loaded terrain.
+TERRAIN_QUALITY_DEFAULT_CHUNK_EDGE :: f32(64.0)
+
 // Graphics_Settings is the user-facing graphics configuration: the knobs a
 // game's options menu exposes. The renderer mirrors it into
 // GPU_Runtime_Settings and applies it through the renderer service. Fields
@@ -1176,6 +1201,16 @@ Graphics_Settings :: struct {
 	// --- READ-ONLY DISPLAY ---
 	// 0 = descriptor sets, 1 = VK_EXT_descriptor_buffer. Informational only.
 	descriptor_backend:   u32,
+
+	// --- TERRAIN (applied live) ---
+	// Terrain draw distance / LOD override. `terrain_view_distance` is in metres
+	// and `terrain_lod0_chunks` is the LOD0 band in chunk units (thresholds then
+	// double per level). A zero `terrain_lod0_chunks` or `terrain_view_distance`
+	// falls back to the authored mesh LOD distance (the editor preview path).
+	terrain_quality:      Terrain_Quality,
+	terrain_view_distance: f32,
+	terrain_lod0_chunks:   f32,
+	terrain_lod_count:     u32,
 }
 
 // graphics_settings_vsync_enabled reports whether vertical sync is on.
@@ -1210,6 +1245,70 @@ graphics_settings_set_shadow_quality :: proc(settings: ^Graphics_Settings, quali
 	case .Low:    settings.shadow_pcf_taps = 1
 	case .Medium: settings.shadow_pcf_taps = 4
 	case .High:   settings.shadow_pcf_taps = 9
+	}
+}
+
+// graphics_settings_terrain_quality returns the stored terrain preset. A menu
+// that lets the player edit the raw fields should switch the preset to .Custom
+// when it does so.
+graphics_settings_terrain_quality :: #force_inline proc(settings: ^Graphics_Settings) -> Terrain_Quality {
+	if settings == nil do return .Off
+	return settings.terrain_quality
+}
+
+// graphics_settings_set_terrain_quality maps a preset to the terrain LOD / view
+// distance fields. `chunk_edge` (metres) converts the preset's chunk-unit view
+// distance so it stays independent of `cell_size`. The terrain view distance is
+// the single view-distance authority: fog and shadow distance derive from it too.
+// Camera far planes and the spatial streaming radius remain authored project
+// values and should be kept at or beyond it. .Custom leaves the fields untouched.
+graphics_settings_set_terrain_quality :: proc(
+	settings: ^Graphics_Settings,
+	quality: Terrain_Quality,
+	chunk_edge: f32 = 0,
+) {
+	if settings == nil do return
+	settings.terrain_quality = quality
+	if quality == .Custom do return
+
+	edge := chunk_edge > 0 ? chunk_edge : TERRAIN_QUALITY_DEFAULT_CHUNK_EDGE
+	lod0_chunks: f32
+	view_chunks: f32
+	lod_count:   u32 = 4
+	switch quality {
+	case .Inherit:
+		lod0_chunks = 0
+		view_chunks = 0
+		lod_count   = 0
+	case .Off:
+		lod0_chunks = 0
+		view_chunks = 0
+		lod_count   = 0
+	case .Low:
+		lod0_chunks = 1
+		view_chunks = 16
+	case .Medium:
+		lod0_chunks = 2
+		view_chunks = 24
+	case .High:
+		lod0_chunks = 2
+		view_chunks = 32
+	case .Custom:
+		return
+	}
+
+	settings.terrain_lod0_chunks = lod0_chunks
+	settings.terrain_lod_count   = lod_count
+	settings.terrain_view_distance = view_chunks * edge
+
+	// Single view-distance authority: when terrain is drawn to a view distance,
+	// the fog and shadow far planes must not stop short of it or the edge shows
+	// as a void.
+	if view_chunks > 0 {
+		settings.fog_max_distance = settings.terrain_view_distance
+		if settings.shadow_max_distance <= 0 || settings.shadow_max_distance > settings.terrain_view_distance {
+			settings.shadow_max_distance = settings.terrain_view_distance
+		}
 	}
 }
 
@@ -1441,6 +1540,11 @@ Renderer_Service_ABI :: struct {
 	// command per visible chunk and records a single draw call.
 	terrain_mesh_set:   proc(desc: ^Terrain_Mesh_Desc) -> bool,
 	terrain_mesh_clear: proc(),
+	// Culling debug freeze, appended so the ABI is never reordered. While the
+	// CullingBounds view is active, freezing keeps the captured frustum and
+	// per-instance AABBs in place so the editor camera can fly around them.
+	set_culling_debug_frozen: proc(frozen: bool),
+	get_culling_debug_frozen: proc() -> bool,
 }
 
 @(private)
@@ -1581,6 +1685,19 @@ engine_renderer_debug_settings :: proc(out: ^Renderer_Debug_Settings) -> bool {
 engine_renderer_set_debug_view :: proc(view: Debug_View) {
 	svc := renderer_service()
 	if svc != nil do svc.set_debug_view(view)
+}
+
+// engine_renderer_set_culling_debug_frozen pins or releases the CullingBounds
+// debug snapshot so the camera can be moved independently of the capture.
+engine_renderer_set_culling_debug_frozen :: proc(frozen: bool) {
+	svc := renderer_service()
+	if svc != nil && svc.set_culling_debug_frozen != nil do svc.set_culling_debug_frozen(frozen)
+}
+
+engine_renderer_get_culling_debug_frozen :: proc() -> bool {
+	svc := renderer_service()
+	if svc == nil || svc.get_culling_debug_frozen == nil do return false
+	return svc.get_culling_debug_frozen()
 }
 
 engine_renderer_get_debug_view :: proc() -> Debug_View {
