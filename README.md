@@ -78,7 +78,7 @@ Skins are cooked compactly: four joint indices packed as u8 and four weights as 
 
 ### Meshlet cooking
 
-`meshlet_build = true` makes the converter emit GPU mesh-shader clusters. The cook clamps `meshlet_max_vertices` / `meshlet_max_triangles` to the runtime shader limits (`Meshlet.mesh`: 64 vertices, 64 primitives) and writes the cluster descriptors, meshlet vertex/triangle indices, per-cluster AABB + normal cone, and a draw table per LOD. The loader uploads them once and selects the meshlet pipeline per mesh; `.bmesh` files without the payload keep rendering through the traditional pipeline. `meshlet_cone_weight` controls how strongly the clusterizer favours cone culling.
+`meshlet_build = true` makes the converter emit GPU mesh-shader clusters. The cook clamps `meshlet_max_vertices` / `meshlet_max_triangles` to the runtime shader limits (`Meshlet.mesh`: 64 vertices, 64 primitives) and writes the cluster descriptors, meshlet vertex/triangle indices, per-cluster AABB + normal cone, and a draw table per LOD. The loader uploads them once and selects the meshlet pipeline per mesh; `.bmesh` files without the payload keep rendering through the traditional pipeline. Meshlet meshes skip the traditional index upload (the LOD table keeps the cooked counts for culling), so the cluster payload is the only index data they occupy. `meshlet_cone_weight` controls how strongly the clusterizer favours cone culling.
 
 ### Low-VRAM texture defaults
 
