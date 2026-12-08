@@ -12,7 +12,7 @@
 package Core
 
 EDITOR_EXTENSION_POINT_SERVICE_NAME :: "BF_Editor.ExtensionPoint"
-EDITOR_EXTENSION_POINT_VERSION      :: u32(11)
+EDITOR_EXTENSION_POINT_VERSION      :: u32(12)
 
 // Editor_Dock mirrors BF_Editor's DOCK enum. `Default` asks the editor to use
 // the tool's natural cell (Top for extension tools). `Center` docks the panel
@@ -255,4 +255,11 @@ Editor_Extension_Point :: struct {
 		command: ^Editor_External_Command,
 	) -> bool,
 	drop_external_commands: proc "c" (instance: rawptr, owner: rawptr),
+
+	// set_preview_mode makes the renderer skip every MapDB entity in the viewport
+	// while a tool shows its own preview through the overlay layers. Cameras,
+	// lights and the post chain keep running, so the preview composites normally.
+	// Returns false before the renderer is available.
+	set_preview_mode: proc "c" (instance: rawptr, active: bool) -> bool,
+	preview_mode: proc "c" (instance: rawptr) -> bool,
 }

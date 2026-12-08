@@ -195,19 +195,20 @@ Level_Object_ID :: distinct u128
   `Renderer_Service_ABI.active_camera_view_proj` and its existing `level_pointer_ray`.
 - Orthographic top/front/side views have landed in `BF_Editor`: projection picker, MMB
   pan and keyboard zoom. `Camera_Desc` already carried `orthographic` / `ortho_height`.
-  Mouse-wheel zoom still needs a wheel query; prefer appending `wheel` to
-  `UI_Pointer_State`, which already receives CalcUI wheel events, over changing the game
-  input ABI.
-- Add shift/ctrl/alt bits to `UI_Pointer_State` for click selection. CalcUI already tracks
-  `g.mods`; the facade just does not expose it. This is the blocker before host multi-select.
-- Add a `BF_Editor` preview mode that hides the MapDB scene and lets a tool publish a
-  preview through the viewport. `BF_Foliage` and PCG use this for map-free preview.
-- Host MapDB multi-selection and multi-object gizmo drags require new `BF_Editor`
-  selection/undo support. Extension-owned objects (brushes, spline points, PCG generators)
-  do **not** wait for that: the level extension keeps its own selection, publishes one
-  external gizmo at the group centroid and applies the delta to every selected object under
-  one coalesced undo command. That is a legitimate ownership model, not a fake host
-  selection.
+  Mouse-wheel zoom uses `UI_Pointer_State.wheel` for both ortho and perspective.
+- `UI_Pointer_State.mods` carries the shift/ctrl/alt bits from the last UI input
+  event. This unblocks host multi-select.
+- Map-free preview has landed: `Editor_Extension_Point.set_preview_mode` toggles
+  `Renderer_Service_ABI.set_preview_mode`, which extracts an empty explicit entity set.
+  Cameras, lights, the post chain and the overlay layers keep running. `BF_Foliage` and
+  PCG use this for map-free preview.
+- Host MapDB multi-selection has landed in `BF_Editor` (Shift adds, Ctrl toggles) along
+  with a multi-object translation gizmo and one grouped undo command. Rotation and scale
+  still drive the primary selection. Extension-owned objects (brushes, spline points, PCG
+  generators) do **not** wait for host rotation/scale: the level extension keeps its own
+  selection, publishes one external gizmo at the group centroid and applies the delta to
+  every selected object under one coalesced undo command. That is a legitimate ownership
+  model, not a fake host selection.
 - The level extension already owns viewport picking for the terrain through the single
   `set_pick_provider` slot. For now, chain brush/generator picking inside
   `BF_Editor_Level`'s provider; add a provider list only when a second extension actually
@@ -215,9 +216,9 @@ Level_Object_ID :: distinct u128
 - Layered line overlays have landed: `overlay_layer_lines_set` / `overlay_layer_lines_clear`
   over layers 0–7, with layer 0 as the original `overlay_lines_set`. Give each tool its own
   layer instead of appending to the level overlay.
-- Layered mesh previews are the locked path. Append `overlay_layer_mesh_set` /
-  `overlay_layer_mesh_clear` to the renderer ABI, make them work outside `ODIN_DEBUG`, and
-  give the terrain, brushes, PCG and foliage separate layers. Do not reuse the terrain
+- Layered mesh previews have landed: `overlay_layer_mesh_set` / `overlay_layer_mesh_clear`
+  over layers 0–7, built outside `ODIN_DEBUG`. Layer 0 stays the terrain surface; layer 1
+  is the solid brush preview. PCG and foliage take layers 2 and 3. Do not reuse the terrain
   triangle slot.
 
 ## 7. Brushes, CSG and full geometry tooling
@@ -560,12 +561,17 @@ Do not describe collision/LOD/streaming generation as if it already exists.
 - [done] Orthographic top/front/side views in `BF_Editor` (projection picker, MMB pan,
   keyboard zoom).
 - [done] `BF_DAG` external-node job helper for long editor jobs (`Core/editor_job.odin`).
-- Append `wheel` and shift/ctrl/alt bits to `UI_Pointer_State`; then add mouse-wheel zoom.
-- Map-free preview mode for tool-owned previews.
-- Layered preview meshes (`overlay_layer_mesh_set/clear`) that work outside `ODIN_DEBUG`.
-- Merge authoring objects into the level Hierarchy tab and add tool-local details panels.
-- Host multi-select and multi-object transform in `BF_Editor`; extension-local group
-  selection/gizmo for brushes, spline points and generators.
+- [done] Append `wheel` and shift/ctrl/alt bits to `UI_Pointer_State`; then add mouse-wheel zoom.
+- [done] Map-free preview mode for tool-owned previews (`set_preview_mode` on the editor
+  and renderer ABIs).
+- [done] Layered preview meshes (`overlay_layer_mesh_set/clear`) that work outside
+  `ODIN_DEBUG`; terrain on layer 0, brushes on layer 1.
+- [done] Merge authoring objects into the level Hierarchy tab (a `Brushes` group) and add a
+  tool-local brush details panel with undoable delete.
+- [done] Host multi-select (Shift add / Ctrl toggle) and multi-object translation in
+  `BF_Editor` with one grouped undo command.
+- Extension-local group selection/gizmo for brushes, spline points and generators (the
+  brush details and single selection exist; the shared group gizmo does not yet).
 
 ### Phase 3 — Brush/CSG geometry kernel
 

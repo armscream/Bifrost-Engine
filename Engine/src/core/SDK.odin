@@ -1319,6 +1319,15 @@ Renderer_Service_ABI :: struct {
 	// overwriting the level tool's layer 0. A zero count clears the layer.
 	overlay_layer_lines_set:   proc(layer: u32, vertices: [^]Overlay_Line_Vertex, count: u32) -> bool,
 	overlay_layer_lines_clear: proc(layer: u32),
+	// Layered overlay meshes, appended so the ABI is never reordered. Layer 0 is
+	// the terrain surface; layers 1..7 are generic previews drawn with the solid
+	// vertex-colour pipeline. A zero count clears the layer.
+	overlay_layer_mesh_set:   proc(layer: u32, vertices: [^]Overlay_Line_Vertex, count: u32) -> bool,
+	overlay_layer_mesh_clear: proc(layer: u32),
+	// set_preview_mode makes scene extraction skip every MapDB entity so an
+	// editor tool can publish a map-free preview through the overlay layers.
+	// Cameras, lights, the post chain and the overlays keep running.
+	set_preview_mode: proc(active: bool),
 }
 
 @(private)
