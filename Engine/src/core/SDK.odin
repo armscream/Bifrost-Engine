@@ -1291,8 +1291,10 @@ graphics_settings_set_terrain_quality :: proc(
 		lod0_chunks = 2
 		view_chunks = 24
 	case .High:
+		// Stage 2's fifth LOD lets High draw to 64 chunks.
 		lod0_chunks = 2
-		view_chunks = 32
+		view_chunks = 64
+		lod_count   = 5
 	case .Custom:
 		return
 	}
@@ -1319,51 +1321,46 @@ Overlay_Line_Vertex :: struct {
 	color:    [4]f32,
 }
 
-// TERRAIN_MESH_LOD_COUNT is the number of pre-baked LOD index ranges one
-// terrain chunk publishes. The renderer selects one per frame from camera
-// distance, so the CPU never rebuilds the mesh when the camera moves.
-TERRAIN_MESH_LOD_COUNT :: 4
+// TERRAIN_MESH_LOD_COUNT is the number of uniform power-of-two LOD index grids
+// one terrain chunk publishes. LOD l is a regular grid at step 2^l cells; the
+// renderer selects one per frame from camera distance and the vertex shader
+// morphs toward the next coarser grid, so the CPU never bakes positions.
+TERRAIN_MESH_LOD_COUNT :: 5
 
-// Terrain_Mesh_Chunk is one fixed tile of the terrain mega mesh. Its XZ bounds
-// are derived from `coord`, the mesh origin and the mesh chunk edge; only the
-// tile's height range is stored so the renderer can cull without an AABB per
-// chunk. Index ranges point into the shared mega index buffer.
+// Terrain_Mesh_Chunk is one fixed tile of the terrain. Its grid origin is
+// `coord * tile_cells` and its sample extent is `size` cells per axis. Index
+// ranges point into the shared LOD index template buffer; heights live in the
+// GPU height field, so topology never depends on heights and a sculpt edit is a
+// height-only upload.
 Terrain_Mesh_Chunk :: struct {
 	coord:       [2]i32,
+	size:        [2]u32,
 	min_y:       f32,
 	max_y:       f32,
 	first_index: [TERRAIN_MESH_LOD_COUNT]u32,
 	index_count: [TERRAIN_MESH_LOD_COUNT]u32,
-	// Page layout: this tile owns the contiguous vertex range
-	// [vertex_base, vertex_base + vertex_count) and the contiguous index range
-	// [index_base, index_base + index_span) in the shared mega buffers. Because
-	// a tile's vertex/index counts depend only on its size and stride (never on
-	// its heights), a sculpt edit can re-upload just the changed tiles instead of
-	// the whole mega mesh.
-	vertex_base:  u32,
-	vertex_count: u32,
-	index_base:   u32,
-	index_span:   u32,
 }
 
-// Terrain_Mesh_Desc publishes the whole authored terrain as one indexed mega
-// mesh. Vertices are shared through the index buffer and chunks are contiguous
-// index ranges, so the host records one indirect draw call for every visible
-// chunk instead of one call per chunk.
+// Terrain_Mesh_Desc publishes the authored terrain as a height field plus the
+// shared per-LOD index grids. Positions and normals are generated on the GPU
+// from `heights`; the renderer derives every chunk AABB from `coord`/`size`,
+// `origin` and `cell_size`.
 Terrain_Mesh_Desc :: struct {
-	vertices:     [^]Overlay_Line_Vertex,
-	vertex_count: u32,
+	// heights is a `height_width x height_width` row-major sample grid
+	// (`cells + 1` per axis): the single source of truth for terrain geometry.
+	heights:      [^]f32,
+	height_width: u32,
+	cell_size:    f32,
 	indices:      [^]u32,
 	index_count:  u32,
 	chunks:       [^]Terrain_Mesh_Chunk,
 	chunk_count:  u32,
-	// origin is the world position of the (0,0) chunk corner; chunk_edge is the
-	// world XZ size of one chunk tile. The renderer derives every chunk AABB
-	// from these two values and the chunk's coord.
-	origin:        [3]f32,
-	chunk_edge:    f32,
-	lod_distance:  f32,
-	auto_lod:      bool,
+	// origin is the world position of sample (0,0); chunk_edge is the world XZ
+	// size of one full chunk tile (tile_cells * cell_size).
+	origin:       [3]f32,
+	chunk_edge:   f32,
+	lod_distance: f32,
+	auto_lod:     bool,
 }
 
 // LOD_DISTANCE_SLOTS is the number of per-asset LOD ranges the renderer's model
