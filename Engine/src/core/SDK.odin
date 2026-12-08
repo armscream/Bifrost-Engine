@@ -1300,6 +1300,11 @@ Renderer_Service_ABI :: struct {
 	// on screen. While a tab or tool covers the viewport cell, the renderer skips
 	// the scene passes and only clears the swapchain before drawing the UI.
 	set_viewport_visible: proc(visible: bool),
+	// Layered overlay lines, appended so the ABI is never reordered. Editor
+	// tools that share the viewport publish into their own layer instead of
+	// overwriting the level tool's layer 0. A zero count clears the layer.
+	overlay_layer_lines_set:   proc(layer: u32, vertices: [^]Overlay_Line_Vertex, count: u32) -> bool,
+	overlay_layer_lines_clear: proc(layer: u32),
 }
 
 @(private)
