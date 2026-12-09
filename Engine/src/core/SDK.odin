@@ -1274,6 +1274,9 @@ graphics_settings_set_terrain_quality :: proc(
 	edge := chunk_edge > 0 ? chunk_edge : TERRAIN_QUALITY_DEFAULT_CHUNK_EDGE
 	lod0_chunks: f32
 	view_chunks: f32
+	// Chunk units are per authored tile, so the 64-cell tile makes one chunk four
+	// times wider than the old 16-cell tile. The counts below are the old physical
+	// distances divided by four, plus extra LOD levels on the higher presets.
 	lod_count:   u32 = 4
 	switch quality {
 	case .Inherit:
@@ -1285,16 +1288,18 @@ graphics_settings_set_terrain_quality :: proc(
 		view_chunks = 0
 		lod_count   = 0
 	case .Low:
-		lod0_chunks = 1
-		view_chunks = 16
-	case .Medium:
-		lod0_chunks = 2
-		view_chunks = 24
-	case .High:
-		// Stage 2's fifth LOD lets High draw to 64 chunks.
-		lod0_chunks = 2
-		view_chunks = 64
+		lod0_chunks = 0.25
+		view_chunks = 4
 		lod_count   = 5
+	case .Medium:
+		lod0_chunks = 0.5
+		view_chunks = 6
+		lod_count   = 6
+	case .High:
+		// Seven LOD levels coarsen to step 64 within the 16-page residency window.
+		lod0_chunks = 0.5
+		view_chunks = 16
+		lod_count   = 7
 	case .Custom:
 		return
 	}
@@ -1324,8 +1329,10 @@ Overlay_Line_Vertex :: struct {
 // TERRAIN_MESH_LOD_COUNT is the number of uniform power-of-two LOD index grids
 // one terrain chunk publishes. LOD l is a regular grid at step 2^l cells; the
 // renderer selects one per frame from camera distance and the vertex shader
-// morphs toward the next coarser grid, so the CPU never bakes positions.
-TERRAIN_MESH_LOD_COUNT :: 5
+// morphs toward the next coarser grid, so the CPU never bakes positions. A
+// 64-cell tile with seven levels coarsens from one sample per cell down to one
+// quad per tile (step 64).
+TERRAIN_MESH_LOD_COUNT :: 7
 
 // Terrain_Mesh_Chunk is one fixed tile of the terrain. Its grid origin is
 // `coord * tile_cells` and its sample extent is `size` cells per axis. Index
