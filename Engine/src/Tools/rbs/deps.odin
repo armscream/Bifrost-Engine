@@ -198,6 +198,32 @@ normalize_copy_path :: proc(path: string) -> string {
 	return out
 }
 
+// copy_is_reserved_name reports whether a file's base name is a Windows device
+// name (CON, PRN, AUX, NUL, COM1-9, LPT1-9). Such entries cannot be opened as
+// ordinary files: os.stat returns INVALID_FUNCTION, which used to abort the
+// whole asset mirror. A synced tree can contain one (a stray `nul`), so the
+// copier skips them instead of failing.
+@(private)
+copy_is_reserved_name :: proc(name: string) -> bool {
+	base := name
+	if dot := strings.index_byte(base, '.'); dot >= 0 do base = base[:dot]
+	base = strings.trim_right(base, " ")
+	if len(base) == 0 do return false
+	if strings.equal_fold(base, "con") || strings.equal_fold(base, "prn") ||
+	   strings.equal_fold(base, "aux") || strings.equal_fold(base, "nul") {
+		return true
+	}
+	if len(base) == 4 {
+		head := base[:3]
+		c := base[3]
+		if (strings.equal_fold(head, "com") || strings.equal_fold(head, "lpt")) &&
+		   c >= '1' && c <= '9' {
+			return true
+		}
+	}
+	return false
+}
+
 @(private)
 copy_collect :: proc(original_from, from, to: string, set: ^Copy_Item_Set, record_keep: bool) -> Error {
 	if os.is_dir(from) {
@@ -228,6 +254,10 @@ copy_collect :: proc(original_from, from, to: string, set: ^Copy_Item_Set, recor
 
 		for file in files {
 			defer os.file_info_delete(file, context.allocator)
+			if copy_is_reserved_name(file.name) {
+				fmt.eprintfln("  [skip] reserved device name in asset tree: %s", file.name)
+				continue
+			}
 			child_path, join_err := filepath.join({from, file.name}, context.allocator)
 			if join_err != nil do return join_err
 			child_norm, _ := strings.replace(child_path, "\\", "/", -1)

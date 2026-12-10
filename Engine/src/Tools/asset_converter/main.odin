@@ -41,28 +41,36 @@ main :: proc() {
 		os.exit(run_meshopt_selftest() ? 0 : 1)
 	}
 
-	source, output, project_path, merge, lod_count, ok := parse_cli_args(os.args[1:])
+	source, output, project_path, merge, merge_by_material, split_cells, lod_count, ok := parse_cli_args(os.args[1:])
 	if !ok {
-		fmt.eprintln("usage: asset_converter <source.gltf|.glb> <output.bmesh> [--project <project.toml>] [--merge-meshes] [--lod-count <n>] [--self-test-meshopt]")
+		fmt.eprintln("usage: asset_converter <source.gltf|.glb> <output.bmesh> [--project <project.toml>] [--merge-meshes] [--merge-by-material] [--no-cell-split] [--lod-count <n>] [--self-test-meshopt]")
 		os.exit(2)
 	}
-	run_cli(source, output, project_path, merge, lod_count)
+	run_cli(source, output, project_path, merge, merge_by_material, split_cells, lod_count)
 }
 
 // parse_cli_args parses the positional source/output pair, an optional
-// `--project <project.toml>`, `--merge-meshes`, and an optional `--lod-count n`
-// that overrides the project's baked LOD chain (the editor's Regenerate LODs).
+// `--project <project.toml>`, `--merge-meshes`, `--merge-by-material`, an
+// optional `--no-cell-split` (default: split a merged cook into per-cell
+// BMODEL_Model entries), and an optional `--lod-count n` that overrides the
+// project's baked LOD chain (the editor's Regenerate LODs).
 parse_cli_args :: proc(
 	args: []string,
-) -> (source, output, project: string, merge: bool, lod_count: u32, ok: bool) {
+) -> (
+	source, output, project: string,
+	merge, merge_by_material, split_cells: bool,
+	lod_count: u32,
+	ok: bool,
+) {
 	positional: [dynamic]string
 	defer delete(positional)
 
+	split_cells = true
 	i := 0
 	for i < len(args) {
 		switch args[i] {
 		case "--project":
-			if i + 1 >= len(args) do return "", "", "", false, 0, false
+			if i + 1 >= len(args) do return "", "", "", false, false, false, 0, false
 			project = args[i + 1]
 			i += 2
 			continue
@@ -70,8 +78,18 @@ parse_cli_args :: proc(
 			merge = true
 			i += 1
 			continue
+		case "--merge-by-material":
+			// Grouping only applies to the merged model, so it implies the merge.
+			merge = true
+			merge_by_material = true
+			i += 1
+			continue
+		case "--no-cell-split":
+			split_cells = false
+			i += 1
+			continue
 		case "--lod-count":
-			if i + 1 >= len(args) do return "", "", "", false, 0, false
+			if i + 1 >= len(args) do return "", "", "", false, false, false, 0, false
 			if parsed, parse_ok := strconv.parse_u64(args[i + 1]); parse_ok {
 				lod_count = u32(min(parsed, u64(Core.LOD_TARGET_ERROR_COUNT)))
 			}
@@ -82,8 +100,8 @@ parse_cli_args :: proc(
 		i += 1
 	}
 
-	if len(positional) < 2 do return "", "", "", false, 0, false
-	return positional[0], positional[1], project, merge, lod_count, true
+	if len(positional) < 2 do return "", "", "", false, false, false, 0, false
+	return positional[0], positional[1], project, merge, merge_by_material, split_cells, lod_count, true
 }
 
 // import_source_for_manifest returns the scene path stored in each .bmodel.
@@ -133,7 +151,11 @@ meshopt_lib_is_stale :: proc() -> bool {
 
 // run_cli performs a single glTF -> .bmesh conversion with the loaded
 // project settings and prints a one-line summary to stdout.
-run_cli :: proc(source, output, project_path: string, merge: bool, lod_count: u32) {
+run_cli :: proc(
+	source, output, project_path: string,
+	merge, merge_by_material, split_cells: bool,
+	lod_count: u32,
+) {
 	if len(project_path) > 0 {
 		if !Core.load_project_settings(project_path) {
 			fmt.eprintfln("asset_converter: could not load %s; using the built-in defaults", project_path)
@@ -167,6 +189,8 @@ run_cli :: proc(source, output, project_path: string, merge: bool, lod_count: u3
 		lods = cook.lod_config_from_settings(ap),
 		emit_skin = ap.emit_skinning,
 		merge_meshes = merge,
+		merge_by_material = merge_by_material,
+		split_cells = split_cells,
 		import_source = import_source,
 	}
 

@@ -919,6 +919,25 @@ Particle_Desc :: struct {
 	blend:         Particle_Blend,
 }
 
+// Terrain_Stats is the streaming page-inspector snapshot: how many height pages
+// are resident, the follow window's page extent, the resident chunk descriptor
+// count and the bounded GPU height memory. The renderer fills it from its
+// residency state so the editor can show what the streamer is doing without
+// reaching into renderer internals.
+Terrain_Stats :: struct {
+	resident_pages:  u32,
+	page_cap:        u32,
+	window_pages_x:  u32,
+	window_pages_z:  u32,
+	// resident_chunks is the resident tile descriptor count in the current frame
+	// slot; world_chunks is the total published tile count for the whole terrain.
+	resident_chunks: u32,
+	world_chunks:    u32,
+	lod_count:       u32,
+	page_bytes:      u64,
+	resident_bytes:  u64,
+}
+
 Renderer_Stats :: struct {
 	models:            u32,
 	meshes:            u32,
@@ -933,6 +952,7 @@ Renderer_Stats :: struct {
 	main_camera:       Entity_Handle,
 	viewport_w:        f32,
 	viewport_h:        f32,
+	terrain:           Terrain_Stats,
 }
 
 // Debug_View selects the debug visualization. Debug passes only exist in

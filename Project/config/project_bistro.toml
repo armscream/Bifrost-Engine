@@ -1,0 +1,22 @@
+# Bistro cook overrides.
+#
+# The attribute-aware LOD simplifier (meshopt_simplifyWithAttributes)
+# corrupts the heap on some of Bistro's meshes; position-only LODs are
+# stable. Everything else uses the project defaults.
+project_name = "Bistro"
+asset_root = "import"
+startup_map = "Bistro"
+spatial_settings = { cubic = false, chunk_size = 16, cell_size = 4.0 }
+
+[asset_pipeline]
+mesh_simplify_attributes = false
+# Aggressive LOD chain: LOD3 = 0.4^3 = 6.4% of LOD0 (was 0.6^3 = 21.6%).
+# Far/distant geometry collapses hard; the runtime screen-error selector still
+# only picks these levels when the projected error stays within budget.
+lod_simplification = 0.4
+max_texture_size = 2048
+texture_max_size_normal = 2048
+texture_max_size_metallic_roughness = 2048
+texture_max_size_occlusion = 2048
+texture_max_size_emissive = 2048
+virtual_textures = false

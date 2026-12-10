@@ -62,6 +62,16 @@ Conversion_Settings :: struct {
 	// glTF mesh becomes its own model (parts stay separable in the editor).
 	merge_meshes: bool,
 
+	// merge_by_material collapses the merged model's per-primitive submeshes into
+	// one submesh per material. A scene with thousands of one-primitive meshes
+	// otherwise emits a draw per primitive; grouping cuts that to one per material.
+	merge_by_material: bool,
+
+	// split_cells emits one BMODEL_Model entry per spatial merge cell (see
+	// MERGE_CELL_SIZE) inside the single merged .bmodel, so the runtime can load,
+	// upload and evict each cell independently. Only meaningful with a merged cook.
+	split_cells: bool,
+
 	// import_source is the scene path stored in each .bmodel so the editor can
 	// reimport/regenerate LODs from the manifest. Empty stores nothing.
 	import_source: string,
@@ -242,6 +252,9 @@ Cook_State_Ptr :: struct {
 	bmesh_source:  string,
 	bmat:          ^Bmat_Lookup,
 	skin:          bool,
+	// merge_by_material defers submesh creation until every instance is cooked,
+	// then groups the primitives by material (see merge_cooked_by_material).
+	merge_by_material: bool,
 }
 
 // Entry point
@@ -257,6 +270,33 @@ Mesh_Cook :: struct {
 	bounds_max: [3]f32,
 	has_bounds: bool,
 	inputs:     [dynamic]Model_Mesh_Input,
+	// cell_groups, when non-empty, splits this model into per-cell BMODEL_Model
+	// entries written to one .bmodel. `inputs` is left empty in that case.
+	cell_groups: [dynamic]Mesh_Cell_Group,
+}
+
+// Mesh_Cell_Group is one spatial cell of a merged model: a named slice of the
+// merged submeshes written as its own BMODEL_Model entry.
+@(private)
+Mesh_Cell_Group :: struct {
+	name:       string,
+	bounds_min: [3]f32,
+	bounds_max: [3]f32,
+	inputs:     [dynamic]Model_Mesh_Input,
+}
+
+@(private)
+Cell_Coord :: struct {
+	cx, cy, cz: i32,
+}
+
+@(private)
+mesh_cook_destroy :: proc(meta: ^Mesh_Cook) {
+	for &group in meta.cell_groups {
+		delete(group.inputs)
+	}
+	delete(meta.cell_groups)
+	delete(meta.inputs)
 }
 
 convert_asset :: proc(settings: Conversion_Settings) -> Conversion_Result {
@@ -392,7 +432,7 @@ convert_asset :: proc(settings: Conversion_Settings) -> Conversion_Result {
 
 	metas: [dynamic]Mesh_Cook
 	defer {
-		for &m in metas do delete(m.inputs)
+		for &m in metas do mesh_cook_destroy(&m)
 		delete(metas)
 	}
 
@@ -413,6 +453,7 @@ convert_asset :: proc(settings: Conversion_Settings) -> Conversion_Result {
 		bmesh_source  = bmesh_source,
 		bmat          = &bmat,
 		skin          = skinned,
+		merge_by_material = settings.merge_meshes && settings.merge_by_material,
 	}
 
 	if settings.merge_meshes {
@@ -428,8 +469,16 @@ convert_asset :: proc(settings: Conversion_Settings) -> Conversion_Result {
 			if inst.mesh_index < 0 || inst.mesh_index >= len(doc.meshes) do continue
 			cook_mesh_primitives(&doc, inst.mesh_index, inst.world, settings, &state, &merged)
 		}
-		if len(merged.inputs) == 0 {
-			delete(merged.inputs)
+		if state.merge_by_material {
+			merge_cooked_by_material(&state, &merged)
+		}
+		// A static merged scene is by far the largest single model; split it into
+		// per-cell BMODEL_Model entries so the loader streams it in bounded pieces.
+		if state.merge_by_material && settings.split_cells {
+			split_merged_into_cells(&merged)
+		}
+		if len(merged.inputs) == 0 && len(merged.cell_groups) == 0 {
+			mesh_cook_destroy(&merged)
 		} else {
 			append(&metas, merged)
 		}
@@ -517,15 +566,33 @@ convert_asset :: proc(settings: Conversion_Settings) -> Conversion_Result {
 			failure_msg = fmt.tprintf("join model path: %v", mjoin_err)
 			continue
 		}
-		model_ok, model_msg := cook.cook_write_bmodel(
-			bmodel_path,
-			meta.model_name,
-			meta.bounds_min,
-			meta.bounds_max,
-			meta.inputs[:],
-			skel_source,
-			settings.import_source,
-		)
+		model_ok: bool
+		model_msg: string
+		if len(meta.cell_groups) > 0 {
+			groups := make([]cook.Cook_Model_Group, len(meta.cell_groups), context.allocator)
+			for group, gi in meta.cell_groups {
+				groups[gi] = cook.Cook_Model_Group {
+					name       = group.name,
+					bounds_min = group.bounds_min,
+					bounds_max = group.bounds_max,
+					meshes     = group.inputs[:],
+				}
+			}
+			model_ok, model_msg = cook.cook_write_bmodel_groups(
+				bmodel_path, groups[:], skel_source, settings.import_source,
+			)
+			delete(groups)
+		} else {
+			model_ok, model_msg = cook.cook_write_bmodel(
+				bmodel_path,
+				meta.model_name,
+				meta.bounds_min,
+				meta.bounds_max,
+				meta.inputs[:],
+				skel_source,
+				settings.import_source,
+			)
+		}
 		if !model_ok {
 			any_fail = true
 			failure_msg = model_msg
@@ -679,6 +746,15 @@ cook_mesh_primitives :: proc(
 		state.converted_any^ = true
 		if cooked_res.stats.vertex_count > 0 do state.best_stats^ = cooked_res.stats
 
+		// state.cooked owns the primitive arrays; append before the merge branch so
+		// the deferred destroy still frees them.
+		append(state.cooked, cooked_res)
+		if state.merge_by_material {
+			// The merged model groups primitives by material after every instance is
+			// cooked, so this primitive contributes no submesh of its own.
+			continue
+		}
+
 		material_source := ""
 		material_index := MATERIAL_INDEX_INVALID
 		if len(cooked_res.material_name) > 0 {
@@ -717,9 +793,240 @@ cook_mesh_primitives :: proc(
 			if cooked_res.bounds.pos_max[axis] > meta.bounds_max[axis] do meta.bounds_max[axis] = cooked_res.bounds.pos_max[axis]
 		}
 		meta.has_bounds = true
-
-		append(state.cooked, cooked_res)
 	}
+}
+
+// MERGE_CELL_SIZE groups merged primitives by spatial cell as well as material.
+// Grouping by material alone gives every submesh the whole-scene AABB, which
+// defeats frustum / Hi-Z culling and LOD selection, so the GPU then draws the
+// whole scene every frame (measured as very slow). A per-cell bucket keeps each
+// submesh's AABB tight while still collapsing thousands of primitives into a
+// few hundred submeshes. 64 m matches the default runtime chunk edge.
+MERGE_CELL_SIZE :: f32(64.0)
+
+// Merge_Group_Key is the (spatial cell, material) bucket a merged primitive
+// lands in. The material string is borrowed from the cooked primitive.
+Merge_Group_Key :: struct {
+	cx, cy, cz: i32,
+	material:   string,
+}
+
+@(private)
+merge_cell_coord :: proc(v: f32) -> i32 {
+	return i32(math.floor(f64(v / MERGE_CELL_SIZE)))
+}
+
+// merge_cooked_by_material collapses the merged model's per-primitive submeshes
+// into one submesh per (spatial cell, material). Each merged submesh concatenates
+// its primitives' vertices and rebases every LOD's indices by the running vertex
+// base, so the shared .bmesh writer sees a normal submesh. Bucketing by cell as
+// well as material cuts the model's draw count while keeping each submesh's AABB
+// small enough that the cull and LOD selection still reject off-screen geometry.
+@(private)
+merge_cooked_by_material :: proc(state: ^Cook_State_Ptr, meta: ^Mesh_Cook) {
+	if len(state.cooked) == 0 do return
+
+	group_of := make(map[Merge_Group_Key]int, context.allocator)
+	defer delete(group_of)
+	members := make([dynamic][dynamic]int, 0, 16, context.allocator)
+	defer {
+		for &m in members do delete(m)
+		delete(members)
+	}
+
+	for &c, i in state.cooked {
+		key := Merge_Group_Key {
+			cx       = merge_cell_coord((c.bounds.pos_min[0] + c.bounds.pos_max[0]) * 0.5),
+			cy       = merge_cell_coord((c.bounds.pos_min[1] + c.bounds.pos_max[1]) * 0.5),
+			cz       = merge_cell_coord((c.bounds.pos_min[2] + c.bounds.pos_max[2]) * 0.5),
+			material = c.material_name,
+		}
+		gi, found := group_of[key]
+		if !found {
+			gi = len(members)
+			group_of[key] = gi
+			append(&members, make([dynamic]int, 0, 8, context.allocator))
+		}
+		append(&members[gi], i)
+	}
+
+	merged_prims := make([dynamic]Cooked_Primitive, 0, len(members), context.allocator)
+	defer delete(merged_prims)
+
+	for &group in members {
+		if len(group) == 0 do continue
+		name := state.cooked[group[0]].material_name
+
+		lod_count := 1
+		total_vertices := 0
+		total_indices := 0
+		bounds := Mesh_Bounds {
+			pos_min = {1e30, 1e30, 1e30},
+			pos_max = {-1e30, -1e30, -1e30},
+			uv_min  = {1e30, 1e30},
+			uv_max  = {-1e30, -1e30},
+		}
+		for i in group {
+			c := &state.cooked[i]
+			lod_count = max(lod_count, int(c.lod_count))
+			total_vertices += len(c.records)
+			if len(c.lod_indices) > 0 do total_indices += len(c.lod_indices[0])
+			for axis in 0 ..< 3 {
+				bounds.pos_min[axis] = min(bounds.pos_min[axis], c.bounds.pos_min[axis])
+				bounds.pos_max[axis] = max(bounds.pos_max[axis], c.bounds.pos_max[axis])
+			}
+			for axis in 0 ..< 2 {
+				bounds.uv_min[axis] = min(bounds.uv_min[axis], c.bounds.uv_min[axis])
+				bounds.uv_max[axis] = max(bounds.uv_max[axis], c.bounds.uv_max[axis])
+			}
+		}
+
+		merged := Cooked_Primitive {
+			ok            = true,
+			message       = "ok",
+			records       = make([]Vertex_Record, total_vertices, context.allocator),
+			lod_indices   = make([dynamic][]u32, 0, lod_count, context.allocator),
+			lod_errors    = make([dynamic]f32, lod_count, context.allocator),
+			bounds        = bounds,
+			material_name = name,
+			lod_count     = u32(lod_count),
+		}
+
+		per_level := make([][dynamic]u32, lod_count, context.allocator)
+		for l in 0 ..< lod_count {
+			per_level[l] = make([dynamic]u32, 0, total_indices, context.allocator)
+		}
+		// The inner arrays are handed to merged.lod_indices below; only the outer
+		// slice is freed here.
+		defer delete(per_level)
+
+		vertex_base: u32 = 0
+		for i in group {
+			c := &state.cooked[i]
+			if len(c.records) > 0 {
+				dst := int(vertex_base)
+				copy(merged.records[dst:dst + len(c.records)], c.records)
+			}
+			if len(c.lod_indices) > 0 {
+				for l in 0 ..< lod_count {
+					// A primitive with a shorter chain repeats its coarsest level so
+					// higher LODs keep every primitive's geometry.
+					src_level := min(l, len(c.lod_indices) - 1)
+					for x in c.lod_indices[src_level] {
+						append(&per_level[l], x + vertex_base)
+					}
+					err: f32 = 0
+					if src_level < len(c.lod_errors) do err = c.lod_errors[src_level]
+					if err > merged.lod_errors[l] do merged.lod_errors[l] = err
+				}
+			}
+			vertex_base += u32(len(c.records))
+		}
+		for l in 0 ..< lod_count {
+			append(&merged.lod_indices, per_level[l][:])
+		}
+
+		append(&merged_prims, merged)
+	}
+
+	for &merged in merged_prims {
+		append(state.submeshes, Submesh_Input {
+			records       = merged.records,
+			lod_indices   = merged.lod_indices[:],
+			lod_errors    = merged.lod_errors[:],
+			bounds        = merged.bounds,
+			material_name = merged.material_name,
+		})
+
+		material_source := ""
+		material_index := MATERIAL_INDEX_INVALID
+		if len(merged.material_name) > 0 {
+			material_source = "materials/materials.bmat"
+			material_index = bmat_lookup_find(state.bmat, merged.material_name)
+		}
+		append(&meta.inputs, Model_Mesh_Input {
+			bmesh_source    = state.bmesh_source,
+			material_source = material_source,
+			slot            = state.submesh_index^,
+			lod_count       = merged.lod_count,
+			bounds_min      = merged.bounds.pos_min,
+			bounds_max      = merged.bounds.pos_max,
+			skin            = state.skin,
+			material_index  = material_index,
+		})
+		state.submesh_index^ += 1
+
+		for axis in 0 ..< 3 {
+			meta.bounds_min[axis] = min(meta.bounds_min[axis], merged.bounds.pos_min[axis])
+			meta.bounds_max[axis] = max(meta.bounds_max[axis], merged.bounds.pos_max[axis])
+		}
+		meta.has_bounds = true
+	}
+
+	// Hand ownership of the merged arrays to state.cooked so the existing destroy
+	// loop frees them after the writer runs.
+	for &merged in merged_prims {
+		append(state.cooked, merged)
+	}
+}
+
+// split_merged_into_cells buckets a merged model's submeshes into spatial cells
+// (the same MERGE_CELL_SIZE bucketing merge_cooked_by_material uses) and records
+// one Mesh_Cell_Group per non-empty cell. The .bmodel writer then emits one
+// BMODEL_Model per group, so the runtime loads, uploads and evicts each cell
+// independently while the file stays a single .bmodel. Consumes merged.inputs.
+@(private)
+split_merged_into_cells :: proc(merged: ^Mesh_Cook, allocator := context.allocator) {
+	if len(merged.inputs) == 0 do return
+
+	group_of := make(map[Cell_Coord]int, allocator)
+	defer delete(group_of)
+	members := make([dynamic][dynamic]int, 0, 16, allocator)
+	keys := make([dynamic]Cell_Coord, 0, 16, allocator)
+	defer {
+		for &m in members do delete(m)
+		delete(members)
+		delete(keys)
+	}
+
+	for &input, i in merged.inputs {
+		key := Cell_Coord {
+			cx = merge_cell_coord((input.bounds_min[0] + input.bounds_max[0]) * 0.5),
+			cy = merge_cell_coord((input.bounds_min[1] + input.bounds_max[1]) * 0.5),
+			cz = merge_cell_coord((input.bounds_min[2] + input.bounds_max[2]) * 0.5),
+		}
+		gi, found := group_of[key]
+		if !found {
+			gi = len(members)
+			group_of[key] = gi
+			append(&members, make([dynamic]int, 0, 8, allocator))
+			append(&keys, key)
+		}
+		append(&members[gi], i)
+	}
+
+	for &group, gi in members {
+		if len(group) == 0 do continue
+		key := keys[gi]
+		cell := Mesh_Cell_Group {
+			name       = fmt.aprintf("%s_cell_%d_%d_%d", merged.model_name, key.cx, key.cy, key.cz),
+			bounds_min = {1e30, 1e30, 1e30},
+			bounds_max = {-1e30, -1e30, -1e30},
+			inputs     = make([dynamic]Model_Mesh_Input, 0, len(group), allocator),
+		}
+		for i in group {
+			input := merged.inputs[i]
+			append(&cell.inputs, input)
+			for axis in 0 ..< 3 {
+				cell.bounds_min[axis] = min(cell.bounds_min[axis], input.bounds_min[axis])
+				cell.bounds_max[axis] = max(cell.bounds_max[axis], input.bounds_max[axis])
+			}
+		}
+		append(&merged.cell_groups, cell)
+	}
+
+	delete(merged.inputs)
+	merged.inputs = nil
 }
 
 // node_local_matrix returns a node's local transform from TRS or a matrix.

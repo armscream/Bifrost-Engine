@@ -140,11 +140,15 @@ UI_Widget_Pressed :: proc "c" (user: rawptr, widget: u64)
 
 // UI_Gizmo3D_Mode and UI_Gizmo3D_Space mirror CalcUI's gizmo enums. The mode
 // picks the handles; the space picks whether they follow the world axes or the
-// selected object's rotation.
+// selected object's rotation. `Off` is editor-only (CalcUI has no such mode):
+// the editor hides the widget instead of showing handles, so clicking an object
+// does not spawn a gizmo. Its ordinal stays after the handles so the direct
+// CalcUI cast below remains valid for Translate/Rotate/Scale.
 UI_Gizmo3D_Mode :: enum u32 {
 	Translate,
 	Rotate,
 	Scale,
+	Off,
 }
 
 UI_Gizmo3D_Space :: enum u32 {
@@ -210,6 +214,8 @@ UI_Pointer_State :: struct {
 	// Keyboard modifiers held on the last UI input event. Bits follow the
 	// UI_MOD_* constants. Click selection uses these.
 	mods:          u32,
+	// Wheel delta accumulated over the input frame. Positive is scroll up.
+	wheel:         f32,
 }
 
 UI_Widget_Service :: struct {
@@ -337,6 +343,16 @@ UI_Widget_Service :: struct {
 	) -> u64,
 	get_selected: proc(instance: rawptr, ctx_raw: rawptr, widget: u64) -> i32,
 	set_selected: proc(instance: rawptr, ctx_raw: rawptr, widget: u64, index: i32),
+	// set_combo_items replaces a combo box's item list. The inspector uses it to
+	// show only the LOD levels a model actually baked. The strings are borrowed
+	// for the duration of the call.
+	set_combo_items: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		items: [^]UI_Widget_String,
+		item_count: u32,
+	) -> bool,
 
 	make_slider: proc(
 		instance: rawptr,

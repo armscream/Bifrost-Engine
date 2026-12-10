@@ -35,11 +35,32 @@ coerce :: proc(s: string, from, to: Value_Type) -> string {
 }
 
 @(private = "file")
+Emit_Ctx :: struct {
+	cache:      map[^Expr]string,
+	statements: strings.Builder,
+	next_id:    int,
+}
+
+// materializable marks the expensive sample ops that are worth computing once.
+// The lowering memoises a node output, so several wires reference the same Expr
+// pointer and the second use reuses the local instead of re-sampling.
+@(private = "file")
+materializable :: proc(op: Op) -> bool {
+	#partial switch op {
+	case .Texture_Sample, .Splat_Map, .Variation_Sample, .Variation_Normal,
+	     .Noise_2D, .Triplanar_Sample, .Triplanar_Normal:
+		return true
+	}
+	return false
+}
+
+@(private = "file")
 gen_impl :: proc(
 	b: ^strings.Builder,
 	e: ^Expr,
 	samplers: []Sampler,
 	bindless_arrays: bool,
+	ec: ^Emit_Ctx,
 ) -> string {
 	if e == nil do return "0.0"
 	#partial switch e.op {
@@ -54,7 +75,7 @@ gen_impl :: proc(
 	case .Terrain_Height: return "v_world.y"
 	case .Terrain_Slope:  return "(1.0 - v_normal.y)"
 	case .Texture_Sample:
-		uv := e.a != nil ? gen(b, e.a, samplers, bindless_arrays) : "v_uv"
+		uv := e.a != nil ? gen(b, e.a, samplers, bindless_arrays, ec) : "v_uv"
 		if bindless_arrays {
 			// A resolved sampler packs the texture and sampler array indices
 			// (GPU_Texture.bindless_index). Unresolved slots sample white so the
@@ -66,38 +87,96 @@ gen_impl :: proc(
 		}
 		return fmt.sbprintf(b, "texture(bf_sampler%d, %s)", int(e.sampler), uv)
 	case .Splat_Map:
-		uv := e.a != nil ? gen(b, e.a, samplers, bindless_arrays) : "v_uv"
+		uv := e.a != nil ? gen(b, e.a, samplers, bindless_arrays, ec) : "v_uv"
 		return fmt.sbprintf(b, "texture(bf_splat, %s)", uv)
+	case .Variation_Sample, .Variation_Normal:
+		uv := e.a != nil ? gen(b, e.a, samplers, bindless_arrays, ec) : "v_uv"
+		access: string
+		if bindless_arrays {
+			index := u32(0)
+			if int(e.sampler) < len(samplers) do index = samplers[e.sampler].bindless
+			if index == 0 {
+				if e.op == .Variation_Normal do return "vec3(0.0, 0.0, 1.0)"
+				return "vec4(1.0)"
+			}
+			access = fmt.tprintf("uint(%d)", index)
+		} else {
+			access = fmt.tprintf("bf_sampler%d", int(e.sampler))
+		}
+		fn := e.op == .Variation_Normal ? "bf_var_normal" : "bf_var_sample"
+		return fmt.sbprintf(
+			b, "%s(%s, %s, %.6g, %.6g, %.6g, %d)",
+			fn, access, uv, f64(e.f[0]), f64(e.f[1]), f64(e.f[2]), int(e.component),
+		)
+	case .Noise_2D:
+		pos := e.a != nil ? gen(b, e.a, samplers, bindless_arrays, ec) : "v_uv"
+		if e.a != nil {
+			#partial switch e.a.type {
+			case .Vec3: pos = fmt.tprintf("(%s).xz", pos)
+			case .Vec4: pos = fmt.tprintf("(%s).xy", pos)
+			case .F32:  pos = fmt.tprintf("vec2(%s)", pos)
+			case .Vec2:
+			}
+		}
+		return fmt.sbprintf(
+			b, "bf_noise_fbm((%s) * %.6g, %d, %.6g)",
+			pos, f64(e.f[0]), int(e.component), f64(e.f[1]),
+		)
+	case .Triplanar_Sample, .Triplanar_Normal:
+		world := e.a != nil ? gen(b, e.a, samplers, bindless_arrays, ec) : "v_world"
+		normal := e.b != nil ? gen(b, e.b, samplers, bindless_arrays, ec) : "v_normal"
+		access: string
+		if bindless_arrays {
+			index := u32(0)
+			if int(e.sampler) < len(samplers) do index = samplers[e.sampler].bindless
+			if index == 0 {
+				if e.op == .Triplanar_Normal do return "vec3(0.0, 0.0, 1.0)"
+				return "vec4(1.0)"
+			}
+			access = fmt.tprintf("uint(%d)", index)
+		} else {
+			access = fmt.tprintf("bf_sampler%d", int(e.sampler))
+		}
+		fn := e.op == .Triplanar_Normal ? "bf_triplanar_normal" : "bf_triplanar"
+		return fmt.sbprintf(
+			b, "%s(%s, %s, %s, %.6g)", fn, access, world, normal, f64(e.f[0]),
+		)
+	case .View_Distance:
+		world := e.a != nil ? gen(b, e.a, samplers, bindless_arrays, ec) : "v_world"
+		return fmt.sbprintf(b, "bf_view_distance(%s)", world)
+	case .Curvature:
+		n := e.a != nil ? gen(b, e.a, samplers, bindless_arrays, ec) : "v_normal"
+		return fmt.sbprintf(b, "bf_curvature(%s)", n)
 	case .One_Minus:
-		a := gen(b, e.a, samplers, bindless_arrays)
+		a := gen(b, e.a, samplers, bindless_arrays, ec)
 		return fmt.sbprintf(b, "(1.0 - %s)", coerce(a, e.a != nil ? e.a.type : .F32, e.type))
-	case .Sqrt:  return fmt.sbprintf(b, "sqrt(%s)", gen(b, e.a, samplers, bindless_arrays))
-	case .Abs:   return fmt.sbprintf(b, "abs(%s)", gen(b, e.a, samplers, bindless_arrays))
-	case .Sin:   return fmt.sbprintf(b, "sin(%s)", gen(b, e.a, samplers, bindless_arrays))
-	case .Cos:   return fmt.sbprintf(b, "cos(%s)", gen(b, e.a, samplers, bindless_arrays))
-	case .Fract: return fmt.sbprintf(b, "fract(%s)", gen(b, e.a, samplers, bindless_arrays))
-	case .Floor: return fmt.sbprintf(b, "floor(%s)", gen(b, e.a, samplers, bindless_arrays))
-	case .Normalize: return fmt.sbprintf(b, "normalize(%s)", gen(b, e.a, samplers, bindless_arrays))
+	case .Sqrt:  return fmt.sbprintf(b, "sqrt(%s)", gen(b, e.a, samplers, bindless_arrays, ec))
+	case .Abs:   return fmt.sbprintf(b, "abs(%s)", gen(b, e.a, samplers, bindless_arrays, ec))
+	case .Sin:   return fmt.sbprintf(b, "sin(%s)", gen(b, e.a, samplers, bindless_arrays, ec))
+	case .Cos:   return fmt.sbprintf(b, "cos(%s)", gen(b, e.a, samplers, bindless_arrays, ec))
+	case .Fract: return fmt.sbprintf(b, "fract(%s)", gen(b, e.a, samplers, bindless_arrays, ec))
+	case .Floor: return fmt.sbprintf(b, "floor(%s)", gen(b, e.a, samplers, bindless_arrays, ec))
+	case .Normalize: return fmt.sbprintf(b, "normalize(%s)", gen(b, e.a, samplers, bindless_arrays, ec))
 	case .Split:
-		a := gen(b, e.a, samplers, bindless_arrays)
+		a := gen(b, e.a, samplers, bindless_arrays, ec)
 		c := component_char(int(e.component))
 		return fmt.sbprintf(b, "(%s).%c", a, c)
 	case .Swizzle:
-		a := gen(b, e.a, samplers, bindless_arrays)
+		a := gen(b, e.a, samplers, bindless_arrays, ec)
 		return fmt.sbprintf(b, "(%s).%s", a, e.text)
 	case .Compose:
 		if e.c != nil {
 			return fmt.sbprintf(b, "vec3(%s, %s, %s)",
-				gen(b, e.a, samplers, bindless_arrays),
-				gen(b, e.b, samplers, bindless_arrays),
-				gen(b, e.c, samplers, bindless_arrays))
+				gen(b, e.a, samplers, bindless_arrays, ec),
+				gen(b, e.b, samplers, bindless_arrays, ec),
+				gen(b, e.c, samplers, bindless_arrays, ec))
 		}
 		if e.b != nil {
 			return fmt.sbprintf(b, "vec2(%s, %s)",
-				gen(b, e.a, samplers, bindless_arrays),
-				gen(b, e.b, samplers, bindless_arrays))
+				gen(b, e.a, samplers, bindless_arrays, ec),
+				gen(b, e.b, samplers, bindless_arrays, ec))
 		}
-		return gen(b, e.a, samplers, bindless_arrays)
+		return gen(b, e.a, samplers, bindless_arrays, ec)
 	case .Custom:
 		return fmt.sbprintf(b, "(%s)", e.text)
 	case .Add, .Sub, .Mul, .Div, .Min, .Max:
@@ -110,42 +189,42 @@ gen_impl :: proc(
 		case .Min: op = "min"
 		case .Max: op = "max"
 		}
-		left := coerce(gen(b, e.a, samplers, bindless_arrays), e.a != nil ? e.a.type : .F32, t)
-		right := coerce(gen(b, e.b, samplers, bindless_arrays), e.b != nil ? e.b.type : .F32, t)
+		left := coerce(gen(b, e.a, samplers, bindless_arrays, ec), e.a != nil ? e.a.type : .F32, t)
+		right := coerce(gen(b, e.b, samplers, bindless_arrays, ec), e.b != nil ? e.b.type : .F32, t)
 		if e.op == .Min || e.op == .Max {
 			return fmt.sbprintf(b, "%s(%s, %s)", op, left, right)
 		}
 		return fmt.sbprintf(b, "(%s %s %s)", left, op, right)
 	case .Pow:
 		return fmt.sbprintf(b, "pow(%s, %s)",
-			gen(b, e.a, samplers, bindless_arrays),
-			gen(b, e.b, samplers, bindless_arrays))
+			gen(b, e.a, samplers, bindless_arrays, ec),
+			gen(b, e.b, samplers, bindless_arrays, ec))
 	case .Lerp:
 		t := e.type
-		a := coerce(gen(b, e.a, samplers, bindless_arrays), e.a != nil ? e.a.type : .F32, t)
-		bb := coerce(gen(b, e.b, samplers, bindless_arrays), e.b != nil ? e.b.type : .F32, t)
-		tt := gen(b, e.c, samplers, bindless_arrays)
+		a := coerce(gen(b, e.a, samplers, bindless_arrays, ec), e.a != nil ? e.a.type : .F32, t)
+		bb := coerce(gen(b, e.b, samplers, bindless_arrays, ec), e.b != nil ? e.b.type : .F32, t)
+		tt := gen(b, e.c, samplers, bindless_arrays, ec)
 		return fmt.sbprintf(b, "mix(%s, %s, %s)", a, bb, tt)
 	case .Clamp:
 		t := e.type
-		a := coerce(gen(b, e.a, samplers, bindless_arrays), e.a != nil ? e.a.type : .F32, t)
-		lo := gen(b, e.b, samplers, bindless_arrays)
-		hi := gen(b, e.c, samplers, bindless_arrays)
+		a := coerce(gen(b, e.a, samplers, bindless_arrays, ec), e.a != nil ? e.a.type : .F32, t)
+		lo := gen(b, e.b, samplers, bindless_arrays, ec)
+		hi := gen(b, e.c, samplers, bindless_arrays, ec)
 		return fmt.sbprintf(b, "clamp(%s, %s, %s)", a, lo, hi)
 	case .Smoothstep:
 		t := e.type
-		x := coerce(gen(b, e.c, samplers, bindless_arrays), e.c != nil ? e.c.type : .F32, t)
+		x := coerce(gen(b, e.c, samplers, bindless_arrays, ec), e.c != nil ? e.c.type : .F32, t)
 		return fmt.sbprintf(b, "smoothstep(%s, %s, %s)",
-			gen(b, e.a, samplers, bindless_arrays),
-			gen(b, e.b, samplers, bindless_arrays), x)
+			gen(b, e.a, samplers, bindless_arrays, ec),
+			gen(b, e.b, samplers, bindless_arrays, ec), x)
 	case .Dot:
 		return fmt.sbprintf(b, "dot(%s, %s)",
-			gen(b, e.a, samplers, bindless_arrays),
-			gen(b, e.b, samplers, bindless_arrays))
+			gen(b, e.a, samplers, bindless_arrays, ec),
+			gen(b, e.b, samplers, bindless_arrays, ec))
 	case .Cross:
 		return fmt.sbprintf(b, "cross(%s, %s)",
-			gen(b, e.a, samplers, bindless_arrays),
-			gen(b, e.b, samplers, bindless_arrays))
+			gen(b, e.a, samplers, bindless_arrays, ec),
+			gen(b, e.b, samplers, bindless_arrays, ec))
 	}
 	return "0.0"
 }
@@ -159,27 +238,46 @@ gen :: proc(
 	e: ^Expr,
 	samplers: []Sampler,
 	bindless_arrays: bool,
+	ec: ^Emit_Ctx,
 ) -> string {
+	if e == nil do return "0.0"
+	if ec != nil && materializable(e.op) {
+		if cached, ok := ec.cache[e]; ok do return cached
+	}
 	local := strings.builder_make(context.temp_allocator)
 	// The builder starts empty, so gen_impl's return is exactly this node: a
 	// written expression (sbprintf returns the whole fresh builder) or a literal
 	// for the input ops that do not write.
-	return gen_impl(&local, e, samplers, bindless_arrays)
+	s := gen_impl(&local, e, samplers, bindless_arrays, ec)
+	if ec != nil && materializable(e.op) {
+		name := strings.clone(fmt.tprintf("bf_t%d", ec.next_id), context.temp_allocator)
+		ec.next_id += 1
+		fmt.sbprintf(&ec.statements, "    %s %s = %s;\n", type_name(e.type), name, s)
+		ec.cache[e] = name
+		return name
+	}
+	return s
 }
 
 // emit_expr returns standalone GLSL for one IR expression (no declarations).
 // The caller owns the result; the graph editor's expression preview and the
 // importer tests use it.
 emit_expr :: proc(e: ^Expr, samplers: []Sampler, bindless_arrays := false) -> string {
-	return strings.clone(gen(nil, e, samplers, bindless_arrays))
+	return strings.clone(gen(nil, e, samplers, bindless_arrays, nil))
 }
 
 // vec3_of emits an expression as a vec3, widening scalars/vec2 and truncating a
 // vec4 to rgb so a surface slot accepts any value type the graph provides.
 @(private = "file")
-vec3_of :: proc(e: ^Expr, expr: ^strings.Builder, samplers: []Sampler, bindless: bool) -> string {
+vec3_of :: proc(
+	e: ^Expr,
+	expr: ^strings.Builder,
+	samplers: []Sampler,
+	bindless: bool,
+	ec: ^Emit_Ctx,
+) -> string {
 	if e == nil do return "vec3(0.8)"
-	value := gen(expr, e, samplers, bindless)
+	value := gen(expr, e, samplers, bindless, ec)
 	switch e.type {
 	case .F32:  return fmt.tprintf("vec3(%s)", value)
 	case .Vec2: return fmt.tprintf("vec3(%s, 0.0)", value)
@@ -196,11 +294,192 @@ float_of :: proc(
 	samplers: []Sampler,
 	bindless: bool,
 	fallback: string,
+	ec: ^Emit_Ctx,
 ) -> string {
 	if e == nil do return fallback
-	value := gen(expr, e, samplers, bindless)
+	value := gen(expr, e, samplers, bindless, ec)
 	if e.type == .F32 do return value
 	return fmt.tprintf("(%s).x", value)
+}
+
+// emit_variation_helpers declares the texture-variation sampling functions.
+// The bindless flavour fetches through bf_texture(uint, uv); the classic
+// flavour takes a sampler2D. Both expose bf_var_sample/bf_var_normal, so the
+// expression emitter is backend-agnostic.
+@(private = "file")
+emit_variation_helpers :: proc(out: ^strings.Builder, bindless: bool) {
+	sig := bindless ? "uint t" : "sampler2D t"
+	fetch := bindless ? "bf_texture(t, uv)" : "texture(t, uv)"
+	fmt.sbprintln(out, "vec2 bf_var_hash2(vec2 p) {")
+	fmt.sbprintln(out, "    p = vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3)));")
+	fmt.sbprintln(out, "    return fract(sin(p) * 43758.5453);")
+	fmt.sbprintln(out, "}")
+	fmt.sbprint(out, "vec4 bf_var_fetch(", sig, ", vec2 uv) { return ", fetch, "; }\n", sep = "")
+	fmt.sbprint(out, "vec3 bf_var_normal_fetch(", sig, ", vec2 uv, float ca, float sa) {\n", sep = "")
+	fmt.sbprintln(out, "    vec3 n = bf_var_fetch(t, uv).xyz * 2.0 - 1.0;")
+	fmt.sbprintln(out, "    n.xy = mat2(ca, -sa, sa, ca) * n.xy;")
+	fmt.sbprintln(out, "    return n;")
+	fmt.sbprintln(out, "}")
+
+	// mode: 0 off, 1 bombing (offset), 2 stochastic (offset + rotate), 3 macro.
+	fmt.sbprint(
+		out, "vec4 bf_var_sample(", sig,
+		", vec2 uv, float cells, float strength, float seed, int mode) {\n",
+		sep = "",
+	)
+	fmt.sbprintln(out, "    if (mode <= 0) return bf_var_fetch(t, uv);")
+	fmt.sbprintln(out, "    float n = max(cells, 1.0);")
+	fmt.sbprintln(out, "    float s = clamp(strength, 0.0, 1.0);")
+	fmt.sbprintln(out, "    if (mode == 3) {")
+	fmt.sbprintln(out, "        float a = 0.6, ca = cos(a), sa = sin(a);")
+	fmt.sbprintln(out, "        vec2 uv2 = mat2(ca, sa, -sa, ca) * uv * 0.371 + vec2(seed * 0.137, seed * 0.271);")
+	fmt.sbprintln(out, "        return mix(bf_var_fetch(t, uv), bf_var_fetch(t, uv2), s * 0.5);")
+	fmt.sbprintln(out, "    }")
+	fmt.sbprintln(out, "    vec2 p = uv * n;")
+	fmt.sbprintln(out, "    vec2 base = floor(p);")
+	fmt.sbprintln(out, "    vec2 f = fract(p);")
+	fmt.sbprintln(out, "    vec4 acc = vec4(0.0);")
+	fmt.sbprintln(out, "    float wsum = 0.0;")
+	fmt.sbprintln(out, "    for (int y = 0; y < 2; ++y) {")
+	fmt.sbprintln(out, "        for (int x = 0; x < 2; ++x) {")
+	fmt.sbprintln(out, "            vec2 corner = vec2(float(x), float(y));")
+	fmt.sbprintln(out, "            vec2 r = bf_var_hash2(base + corner + seed * 7.13);")
+	fmt.sbprintln(out, "            float w = (x == 0 ? 1.0 - f.x : f.x) * (y == 0 ? 1.0 - f.y : f.y);")
+	fmt.sbprintln(out, "            w = max(w, 1e-4);")
+	fmt.sbprintln(out, "            vec2 local = f - corner + (r - 0.5) * s;")
+	fmt.sbprintln(out, "            if (mode >= 2) {")
+	fmt.sbprintln(out, "                float ang = r.x * 6.2831853;")
+	fmt.sbprintln(out, "                float ca = cos(ang), sa = sin(ang);")
+	fmt.sbprintln(out, "                local = mat2(ca, sa, -sa, ca) * local;")
+	fmt.sbprintln(out, "            }")
+	fmt.sbprintln(out, "            vec2 suv = (base + corner + local) / n;")
+	fmt.sbprintln(out, "            acc += bf_var_fetch(t, suv) * w;")
+	fmt.sbprintln(out, "            wsum += w;")
+	fmt.sbprintln(out, "        }")
+	fmt.sbprintln(out, "    }")
+	fmt.sbprintln(out, "    return acc / max(wsum, 1e-5);")
+	fmt.sbprintln(out, "}")
+
+	fmt.sbprint(
+		out, "vec3 bf_var_normal(", sig,
+		", vec2 uv, float cells, float strength, float seed, int mode) {\n",
+		sep = "",
+	)
+	fmt.sbprintln(out, "    if (mode <= 0) return bf_var_normal_fetch(t, uv, 1.0, 0.0);")
+	fmt.sbprintln(out, "    float n = max(cells, 1.0);")
+	fmt.sbprintln(out, "    float s = clamp(strength, 0.0, 1.0);")
+	fmt.sbprintln(out, "    if (mode == 3) {")
+	fmt.sbprintln(out, "        float a = 0.6, ca = cos(a), sa = sin(a);")
+	fmt.sbprintln(out, "        vec2 uv2 = mat2(ca, sa, -sa, ca) * uv * 0.371 + vec2(seed * 0.137, seed * 0.271);")
+	fmt.sbprintln(out, "        vec3 n0 = bf_var_normal_fetch(t, uv, 1.0, 0.0);")
+	fmt.sbprintln(out, "        vec3 n1 = bf_var_normal_fetch(t, uv2, ca, sa);")
+	fmt.sbprintln(out, "        return normalize(mix(n0, n1, s * 0.5) + vec3(0.0, 0.0, 1e-4));")
+	fmt.sbprintln(out, "    }")
+	fmt.sbprintln(out, "    vec2 p = uv * n;")
+	fmt.sbprintln(out, "    vec2 base = floor(p);")
+	fmt.sbprintln(out, "    vec2 f = fract(p);")
+	fmt.sbprintln(out, "    vec3 acc = vec3(0.0);")
+	fmt.sbprintln(out, "    float wsum = 0.0;")
+	fmt.sbprintln(out, "    for (int y = 0; y < 2; ++y) {")
+	fmt.sbprintln(out, "        for (int x = 0; x < 2; ++x) {")
+	fmt.sbprintln(out, "            vec2 corner = vec2(float(x), float(y));")
+	fmt.sbprintln(out, "            vec2 r = bf_var_hash2(base + corner + seed * 7.13);")
+	fmt.sbprintln(out, "            float w = (x == 0 ? 1.0 - f.x : f.x) * (y == 0 ? 1.0 - f.y : f.y);")
+	fmt.sbprintln(out, "            w = max(w, 1e-4);")
+	fmt.sbprintln(out, "            vec2 local = f - corner + (r - 0.5) * s;")
+	fmt.sbprintln(out, "            float ca = 1.0, sa = 0.0;")
+	fmt.sbprintln(out, "            if (mode >= 2) {")
+	fmt.sbprintln(out, "                float ang = r.x * 6.2831853;")
+	fmt.sbprintln(out, "                ca = cos(ang); sa = sin(ang);")
+	fmt.sbprintln(out, "                local = mat2(ca, sa, -sa, ca) * local;")
+	fmt.sbprintln(out, "            }")
+	fmt.sbprintln(out, "            vec2 suv = (base + corner + local) / n;")
+	fmt.sbprintln(out, "            acc += bf_var_normal_fetch(t, suv, ca, sa) * w;")
+	fmt.sbprintln(out, "            wsum += w;")
+	fmt.sbprintln(out, "        }")
+	fmt.sbprintln(out, "    }")
+	fmt.sbprintln(out, "    return normalize(acc / max(wsum, 1e-5) + vec3(0.0, 0.0, 1e-4));")
+	fmt.sbprintln(out, "}")
+}
+
+// emit_noise_helpers declares fractal value noise for macro variation and
+// masks. It is sampler-independent.
+@(private = "file")
+emit_noise_helpers :: proc(out: ^strings.Builder) {
+	fmt.sbprintln(out, "float bf_noise_hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }")
+	fmt.sbprintln(out, "float bf_noise_value(vec2 p) {")
+	fmt.sbprintln(out, "    vec2 i = floor(p), f = fract(p);")
+	fmt.sbprintln(out, "    f = f * f * (3.0 - 2.0 * f);")
+	fmt.sbprintln(out, "    float a = bf_noise_hash(i);")
+	fmt.sbprintln(out, "    float b = bf_noise_hash(i + vec2(1.0, 0.0));")
+	fmt.sbprintln(out, "    float c = bf_noise_hash(i + vec2(0.0, 1.0));")
+	fmt.sbprintln(out, "    float d = bf_noise_hash(i + vec2(1.0, 1.0));")
+	fmt.sbprintln(out, "    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);")
+	fmt.sbprintln(out, "}")
+	fmt.sbprintln(out, "float bf_noise_fbm(vec2 p, int octaves, float seed) {")
+	fmt.sbprintln(out, "    float sum = 0.0, amp = 0.5, freq = 1.0;")
+	fmt.sbprintln(out, "    for (int i = 0; i < octaves; ++i) {")
+	fmt.sbprintln(out, "        sum += amp * bf_noise_value(p * freq + seed);")
+	fmt.sbprintln(out, "        freq *= 2.0;")
+	fmt.sbprintln(out, "        amp *= 0.5;")
+	fmt.sbprintln(out, "    }")
+	fmt.sbprintln(out, "    return sum;")
+	fmt.sbprintln(out, "}")
+}
+
+// emit_triplanar_helpers declares world-aligned projection for cliffs. The
+// colour output is a standard abs(normal)^4 blend; the normal output remaps each
+// projection's tangent normal into world space and blends it the same way
+// (approximate, like most real-time triplanar normal blends).
+@(private = "file")
+emit_triplanar_helpers :: proc(out: ^strings.Builder, bindless: bool) {
+	sig := bindless ? "uint t" : "sampler2D t"
+	fetch := bindless ? "bf_texture(t, uv)" : "texture(t, uv)"
+	fmt.sbprint(out, "vec4 bf_tri_fetch(", sig, ", vec2 uv) { return ", fetch, "; }\n", sep = "")
+	fmt.sbprint(out, "vec4 bf_triplanar(", sig, ", vec3 world, vec3 normal, float scale) {\n", sep = "")
+	fmt.sbprintln(out, "    vec3 w = pow(abs(normalize(normal)), vec3(4.0));")
+	fmt.sbprintln(out, "    w /= max(w.x + w.y + w.z, 1e-4);")
+	fmt.sbprintln(out, "    return bf_tri_fetch(t, world.yz * scale) * w.x")
+	fmt.sbprintln(out, "         + bf_tri_fetch(t, world.xz * scale) * w.y")
+	fmt.sbprintln(out, "         + bf_tri_fetch(t, world.xy * scale) * w.z;")
+	fmt.sbprintln(out, "}")
+	fmt.sbprint(out, "vec3 bf_triplanar_normal(", sig, ", vec3 world, vec3 normal, float scale) {\n", sep = "")
+	fmt.sbprintln(out, "    vec3 w = pow(abs(normalize(normal)), vec3(4.0));")
+	fmt.sbprintln(out, "    w /= max(w.x + w.y + w.z, 1e-4);")
+	fmt.sbprintln(out, "    vec3 tx = bf_tri_fetch(t, world.zy * scale).xyz * 2.0 - 1.0;")
+	fmt.sbprintln(out, "    vec3 ty = bf_tri_fetch(t, world.xz * scale).xyz * 2.0 - 1.0;")
+	fmt.sbprintln(out, "    vec3 tz = bf_tri_fetch(t, world.xy * scale).xyz * 2.0 - 1.0;")
+	fmt.sbprintln(out, "    vec3 nx = vec3(tx.z, tx.x, tx.y);")
+	fmt.sbprintln(out, "    vec3 ny = vec3(ty.x, ty.z, ty.y);")
+	fmt.sbprintln(out, "    vec3 nz = vec3(tz.x, tz.y, tz.z);")
+	fmt.sbprintln(out, "    return normalize(nx * w.x + ny * w.y + nz * w.z + vec3(0.0, 0.0, 1e-4));")
+	fmt.sbprintln(out, "}")
+}
+
+// emit_surface_helpers declares the curvature mask and the view-distance helper.
+// The distance body differs per emitter: only the terrain fragment has the eye
+// push constant, so the classic fragment degrades it to zero.
+@(private = "file")
+emit_surface_helpers :: proc(out: ^strings.Builder, has_eye: bool) {
+	fmt.sbprintln(out, "float bf_curvature(vec3 n) {")
+	fmt.sbprintln(out, "    vec3 nn = normalize(n);")
+	fmt.sbprintln(out, "    return clamp(length(dFdx(nn)) + length(dFdy(nn)), 0.0, 1.0);")
+	fmt.sbprintln(out, "}")
+	fmt.sbprintln(out, "float bf_view_distance(vec3 world) {")
+	if has_eye {
+		fmt.sbprintln(out, "    return length(world - vec3(pc.eye_xy, pc.eye_z));")
+	} else {
+		fmt.sbprintln(out, "    return 0.0;")
+	}
+	fmt.sbprintln(out, "}")
+}
+
+@(private = "file")
+emit_ctx_make :: proc() -> Emit_Ctx {
+	return Emit_Ctx {
+		cache      = make(map[^Expr]string, 8, context.temp_allocator),
+		statements = strings.builder_make(context.temp_allocator),
+	}
 }
 
 // emit_fragment returns a self-contained GLSL fragment. `allocator` owns the
@@ -209,6 +488,7 @@ emit_fragment :: proc(m: ^Material, allocator := context.allocator) -> string {
 	out := strings.builder_make(allocator)
 	expr := strings.builder_make(context.temp_allocator)
 	samplers := m != nil ? m.samplers : nil
+	ec := emit_ctx_make()
 
 	fmt.sbprintln(&out, "#version 460")
 	fmt.sbprintln(&out, "// Generated by Bifrost Shader_Graph; variant = bucket + feature bits.")
@@ -225,6 +505,18 @@ emit_fragment :: proc(m: ^Material, allocator := context.allocator) -> string {
 		if .Splat in m.features || uses_op(m.surface, .Splat_Map) {
 			fmt.sbprintln(&out, "uniform sampler2D bf_splat;")
 		}
+		if uses_op(m.surface, .Variation_Sample) || uses_op(m.surface, .Variation_Normal) {
+			emit_variation_helpers(&out, false)
+		}
+		if uses_op(m.surface, .Noise_2D) {
+			emit_noise_helpers(&out)
+		}
+		if uses_op(m.surface, .Triplanar_Sample) || uses_op(m.surface, .Triplanar_Normal) {
+			emit_triplanar_helpers(&out, false)
+		}
+		if uses_op(m.surface, .Curvature) || uses_op(m.surface, .View_Distance) {
+			emit_surface_helpers(&out, false)
+		}
 	}
 
 	fmt.sbprintln(&out, "void main() {")
@@ -232,12 +524,14 @@ emit_fragment :: proc(m: ^Material, allocator := context.allocator) -> string {
 	alpha := "1.0"
 	if m != nil {
 		if m.surface.base_colour != nil {
-			base = vec3_of(m.surface.base_colour, &expr, samplers, false)
+			base = vec3_of(m.surface.base_colour, &expr, samplers, false, &ec)
 		}
 		if m.surface.opacity != nil {
-			alpha = gen(&expr, m.surface.opacity, samplers, false)
+			alpha = gen(&expr, m.surface.opacity, samplers, false, &ec)
 		}
 	}
+	stmts := strings.to_string(ec.statements)
+	if len(stmts) > 0 do strings.write_string(&out, stmts)
 	fmt.sbprintf(&out, "    vec3 bf_base = %s;\n", base)
 	fmt.sbprintf(&out, "    float bf_alpha = %s;\n", alpha)
 	fmt.sbprintln(&out, "    out_colour = vec4(bf_base, bf_alpha);")
@@ -255,10 +549,18 @@ emit_terrain_fragment :: proc(m: ^Material, allocator := context.allocator) -> s
 	out := strings.builder_make(allocator)
 	expr := strings.builder_make(context.temp_allocator)
 	samplers := m != nil ? m.samplers : nil
+	ec := emit_ctx_make()
 
 	needs_bindless := false
 	if m != nil {
 		for s in m.samplers do if s.bindless != 0 do needs_bindless = true
+		// Variation samples through the bindless fetch even before the asset is
+		// resolved (an unresolved index emits a neutral literal), so the helper
+		// and its bf_texture dependency must exist for the terrain fragment.
+		if uses_op(m.surface, .Variation_Sample) || uses_op(m.surface, .Variation_Normal) ||
+		   uses_op(m.surface, .Triplanar_Sample) || uses_op(m.surface, .Triplanar_Normal) {
+			needs_bindless = true
+		}
 	}
 
 	// POM/SPOM sample a height field and march the surface UV along the view
@@ -268,7 +570,7 @@ emit_terrain_fragment :: proc(m: ^Material, allocator := context.allocator) -> s
 	pom_body := "0.0"
 	pom_depth := f32(0.04)
 	if has_pom {
-		pom_body = float_of(m.surface.pom, &expr, samplers, needs_bindless, "0.0")
+		pom_body = float_of(m.surface.pom, &expr, samplers, needs_bindless, "0.0", nil)
 		pom_body, _ = strings.replace_all(
 			pom_body, "v_uv", "bf_pom_uv", context.temp_allocator,
 		)
@@ -326,6 +628,19 @@ emit_terrain_fragment :: proc(m: ^Material, allocator := context.allocator) -> s
 		fmt.sbprintln(&out, "}")
 	}
 
+	if m != nil && (uses_op(m.surface, .Variation_Sample) || uses_op(m.surface, .Variation_Normal)) {
+		emit_variation_helpers(&out, true)
+	}
+	if m != nil && uses_op(m.surface, .Noise_2D) {
+		emit_noise_helpers(&out)
+	}
+	if m != nil && (uses_op(m.surface, .Triplanar_Sample) || uses_op(m.surface, .Triplanar_Normal)) {
+		emit_triplanar_helpers(&out, true)
+	}
+	if m != nil && (uses_op(m.surface, .Curvature) || uses_op(m.surface, .View_Distance)) {
+		emit_surface_helpers(&out, true)
+	}
+
 	fmt.sbprintln(&out, "layout(location = 0) in vec2 v_uv;")
 	fmt.sbprintln(&out, "layout(location = 1) in vec3 v_world;")
 	fmt.sbprintln(&out, "layout(location = 2) in vec3 v_normal;")
@@ -337,21 +652,13 @@ emit_terrain_fragment :: proc(m: ^Material, allocator := context.allocator) -> s
 		fmt.sbprintln(&out, "    return clamp(bf_h, 0.0, 1.0);")
 		fmt.sbprintln(&out, "}")
 
-		// 8-step linear march plus a 4-step secant refine for SPOM.
+		// World-aligned heightfield march: the terrain UV is world XZ, so the
+		// parallax offset is the view ray projected onto the ground plane. Using
+		// world position alone (no screen-space derivatives) keeps the result
+		// continuous across chunk seams and LOD boundaries.
 		fmt.sbprintln(&out, "vec2 bf_pom(vec2 bf_pom_start, vec3 bf_pom_eye, vec3 bf_pom_world) {")
-		fmt.sbprintln(&out, "    vec3 bf_pom_n = normalize(v_normal);")
-		fmt.sbprintln(&out, "    vec3 bf_pom_dp1 = dFdx(bf_pom_world);")
-		fmt.sbprintln(&out, "    vec3 bf_pom_dp2 = dFdy(bf_pom_world);")
-		fmt.sbprintln(&out, "    vec2 bf_pom_duv1 = dFdx(bf_pom_start);")
-		fmt.sbprintln(&out, "    vec2 bf_pom_duv2 = dFdy(bf_pom_start);")
-		fmt.sbprintln(&out, "    vec3 bf_pom_p2 = cross(bf_pom_dp2, bf_pom_n);")
-		fmt.sbprintln(&out, "    vec3 bf_pom_p1 = cross(bf_pom_n, bf_pom_dp1);")
-		fmt.sbprintln(&out, "    vec3 bf_pom_T = bf_pom_p2 * bf_pom_duv1.x + bf_pom_p1 * bf_pom_duv2.x;")
-		fmt.sbprintln(&out, "    vec3 bf_pom_B = bf_pom_p2 * bf_pom_duv1.y + bf_pom_p1 * bf_pom_duv2.y;")
-		fmt.sbprintln(&out, "    float bf_pom_inv = inversesqrt(max(max(dot(bf_pom_T, bf_pom_T), dot(bf_pom_B, bf_pom_B)), 1e-8));")
-		fmt.sbprintln(&out, "    mat3 bf_pom_tbn = mat3(bf_pom_T * bf_pom_inv, bf_pom_B * bf_pom_inv, bf_pom_n);")
-		fmt.sbprintln(&out, "    vec3 bf_pom_v = normalize(bf_pom_tbn * (bf_pom_eye - bf_pom_world));")
-		fmt.sbprintf(&out, "    vec2 bf_pom_off = bf_pom_v.xy / max(abs(bf_pom_v.z), 0.05) * %.6g;\n", f64(pom_depth))
+		fmt.sbprintln(&out, "    vec3 bf_pom_ray = bf_pom_eye - bf_pom_world;")
+		fmt.sbprintf(&out, "    vec2 bf_pom_off = bf_pom_ray.xz / max(abs(bf_pom_ray.y), 0.05) * %.6g;\n", f64(pom_depth))
 		fmt.sbprintln(&out, "    vec2 bf_pom_uv = bf_pom_start;")
 		fmt.sbprintln(&out, "    float bf_pom_layer = 0.0;")
 		fmt.sbprintln(&out, "    for (int bf_pom_i = 0; bf_pom_i < 8; ++bf_pom_i) {")
@@ -380,20 +687,20 @@ emit_terrain_fragment :: proc(m: ^Material, allocator := context.allocator) -> s
 	normal_tangent := "vec3(0.0, 0.0, 1.0)"
 	if m != nil {
 		if m.surface.base_colour != nil {
-			base = vec3_of(m.surface.base_colour, &expr, samplers, needs_bindless)
+			base = vec3_of(m.surface.base_colour, &expr, samplers, needs_bindless, &ec)
 		}
 		if m.surface.opacity != nil {
-			alpha = float_of(m.surface.opacity, &expr, samplers, needs_bindless, "1.0")
+			alpha = float_of(m.surface.opacity, &expr, samplers, needs_bindless, "1.0", &ec)
 		}
 		if m.surface.emissive != nil {
-			emissive = vec3_of(m.surface.emissive, &expr, samplers, needs_bindless)
+			emissive = vec3_of(m.surface.emissive, &expr, samplers, needs_bindless, &ec)
 		}
-		metallic = float_of(m.surface.metallic, &expr, samplers, needs_bindless, "0.0")
-		roughness = float_of(m.surface.roughness, &expr, samplers, needs_bindless, "0.8")
-		ao = float_of(m.surface.ao, &expr, samplers, needs_bindless, "1.0")
-		specular = float_of(m.surface.specular, &expr, samplers, needs_bindless, "0.5")
+		metallic = float_of(m.surface.metallic, &expr, samplers, needs_bindless, "0.0", &ec)
+		roughness = float_of(m.surface.roughness, &expr, samplers, needs_bindless, "0.8", &ec)
+		ao = float_of(m.surface.ao, &expr, samplers, needs_bindless, "1.0", &ec)
+		specular = float_of(m.surface.specular, &expr, samplers, needs_bindless, "0.5", &ec)
 		if m.surface.normal_tangent != nil {
-			normal_tangent = vec3_of(m.surface.normal_tangent, &expr, samplers, needs_bindless)
+			normal_tangent = vec3_of(m.surface.normal_tangent, &expr, samplers, needs_bindless, &ec)
 		}
 	}
 
@@ -410,6 +717,14 @@ emit_terrain_fragment :: proc(m: ^Material, allocator := context.allocator) -> s
 		normal_tangent, _ = strings.replace_all(
 			normal_tangent, "v_uv", "bf_uv", context.temp_allocator,
 		)
+	}
+
+	// Materialised samples go before the surface assignments, after bf_uv so the
+	// POM rewrite below can retarget them at the marched UV.
+	stmts := strings.to_string(ec.statements)
+	if len(stmts) > 0 {
+		if has_pom do stmts, _ = strings.replace_all(stmts, "v_uv", "bf_uv", context.temp_allocator)
+		strings.write_string(&out, stmts)
 	}
 
 	fmt.sbprintf(&out, "    vec3 bf_base = %s;\n", base)

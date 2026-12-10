@@ -106,9 +106,57 @@ test_emit_terrain_fragment_uses_bindless_samplers :: proc(t: ^testing.T) {
 	testing.expect(t, !strings.contains(glsl, "uniform sampler2D bf_sampler"))
 }
 
+// Texture variation re-samples a bindless texture through the emitted helper and
+// carries a matching rotated-normal variant, so colour and normal maps stay
+// aligned. The helpers must be emitted before main() or the shader will not
+// compile.
+build_variation_material :: proc(b: ^Builder) -> Material {
+	samplers := make([dynamic]Sampler, 0, 1, b.alloc)
+	append(&samplers, Sampler {
+		path     = builder_own(b, "import/textures/rock.btex"),
+		linear   = true,
+		repeat   = true,
+		bindless = (1 << 24) | 3,
+	})
+	uv := input(b, .UV)
+	return Material {
+		bucket   = {domain = .Terrain, material_class = .Opaque, cull = .None},
+		surface  = {
+			base_colour    = variation_sample(b, 0, uv, 1, 8, 0.5, 0),
+			normal_tangent = variation_normal(b, 0, uv, 2, 8, 0.5, 0),
+			roughness      = noise_2d(b, uv, 0.05, 0, 3),
+		},
+		samplers = samplers[:],
+	}
+}
+
+@(test)
+test_emit_variation_and_noise_helpers :: proc(t: ^testing.T) {
+	b: Builder
+	builder_init(&b)
+	defer builder_destroy(&b)
+
+	m := build_variation_material(&b)
+	glsl := emit_terrain_fragment(&m)
+	defer delete(glsl)
+
+	testing.expectf(t, strings.contains(glsl, "vec4 bf_var_sample(uint t,"), "glsl:\n%s", glsl)
+	testing.expect(t, strings.contains(glsl, "vec3 bf_var_normal(uint t,"))
+	testing.expect(t, strings.contains(glsl, "bf_var_sample(uint("))
+	testing.expect(t, strings.contains(glsl, "bf_var_normal(uint("))
+	testing.expect(t, strings.contains(glsl, "bf_var_hash2"))
+	testing.expect(t, strings.contains(glsl, "bf_noise_fbm("))
+	testing.expect(t, strings.contains(glsl, "float bf_noise_value"))
+	// Helpers are declared ahead of main(), which is where they are called.
+	help := strings.index(glsl, "vec4 bf_var_sample(uint t,")
+	main := strings.index(glsl, "void main()")
+	testing.expect(t, help >= 0 && main > help, "helpers must precede main")
+}
+
 // POM treats the POM/SPOM input as a height field: it must emit a height
 // function sampled at the marched UV with explicit LOD, then re-sample the
-// surface at that offset.
+// surface at that offset. The march is world-aligned, so it uses no screen-space
+// derivatives and stays continuous across terrain chunk seams.
 @(test)
 test_emit_terrain_fragment_marches_pom_height :: proc(t: ^testing.T) {
 	b: Builder
@@ -137,6 +185,8 @@ test_emit_terrain_fragment_marches_pom_height :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(glsl, "vec2 bf_uv = bf_pom("))
 	testing.expect(t, strings.contains(glsl, "bf_texture_lod("))
 	testing.expect(t, strings.contains(glsl, "bf_pom_uv"))
+	testing.expect(t, strings.contains(glsl, "bf_pom_ray.xz"))
+	testing.expect(t, !strings.contains(glsl, "bf_pom_tbn"))
 }
 
 @(test)

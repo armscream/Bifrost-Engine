@@ -17,3 +17,7 @@ Project/config/editor.toml.tmp
 *.log
 *.py
 *.png
+*.bin
+*.spv
+*nul
+*.lateflagbak

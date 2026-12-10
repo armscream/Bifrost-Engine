@@ -44,6 +44,12 @@ Baker_CLI :: struct {
 	// apply_lights only re-applies `lights_path` to an existing bmap, skipping
 	// the glTF import. Used to relight a map without re-cooking geometry.
 	apply_lights: bool,
+	// merge_scene emits one entity referencing the converter's merged model
+	// (--merge-by-material cook) instead of one entity per glTF node.
+	merge_scene:  bool,
+	// merged_model is the .bmodel source the merged entity references. Empty
+	// derives "models/<gltf stem>.bmodel".
+	merged_model: string,
 }
 
 parse_cli :: proc(args: []string) -> (Baker_CLI, bool) {
@@ -91,6 +97,25 @@ parse_cli :: proc(args: []string) -> (Baker_CLI, bool) {
 			i += 1
 			continue
 		}
+		if arg == "--merge-by-material" || arg == "--merge" {
+			cli.merge_scene = true
+			i += 1
+			continue
+		}
+		if arg == "--merged-model" {
+			if i + 1 >= len(args) {
+				fmt.eprintln("bmap_baker: --merged-model needs a value")
+				return cli, false
+			}
+			cli.merged_model = args[i + 1]
+			i += 2
+			continue
+		}
+		if len(arg) > 15 && arg[:15] == "--merged-model=" {
+			cli.merged_model = arg[15:]
+			i += 1
+			continue
+		}
 		if len(arg) > 9 && arg[:9] == "--lights=" {
 			cli.lights_path = arg[9:]
 			i += 1
@@ -109,7 +134,7 @@ parse_cli :: proc(args: []string) -> (Baker_CLI, bool) {
 		return cli, true
 	}
 	if len(positional) < 2 {
-		fmt.eprintln("usage: bmap_baker <gltf_path> <bmap_path> [--name=<map_name>] [--project <project.toml>] [--lights <spec.txt>]")
+		fmt.eprintln("usage: bmap_baker <gltf_path> <bmap_path> [--name=<map_name>] [--project <project.toml>] [--lights <spec.txt>] [--merge-by-material] [--merged-model <source>]")
 		fmt.eprintln("       bmap_baker --apply-lights <bmap_path> --lights <spec.txt>")
 		return cli, false
 	}
@@ -194,7 +219,9 @@ main :: proc() {
 		}
 	}
 
-	res := MapDB.mapdb_bake_gltf_to_file(cli.gltf_path, cli.bmap_path, cli.map_name)
+	res := MapDB.mapdb_bake_gltf_to_file_ex(
+		cli.gltf_path, cli.bmap_path, cli.map_name, cli.merge_scene, cli.merged_model,
+	)
 	if res.error != .None {
 		fmt.eprintf("error: bake failed: %v (%s)\n", res.error, res.message)
 		os.exit(1)

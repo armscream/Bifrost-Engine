@@ -165,6 +165,7 @@ GLTF_Node :: struct {
 	name:           string,
 	mesh:           int, // -1 if none
 	skin:           int, // -1 if none
+	light:          int, // KHR_lights_punctual index, -1 if none
 	children:       [dynamic]int,
 	translation:    [3]f32,
 	rotation:       [4]f32, // quaternion (x, y, z, w)
@@ -179,6 +180,25 @@ GLTF_Node :: struct {
 GLTF_Scene :: struct {
 	name:  string,
 	nodes: [dynamic]int,
+}
+
+// KHR_lights_punctual light entry. Cones are in radians (glTF convention);
+// intensity is the authored photometric value (candela for point/spot, lux for
+// directional) and is carried through unchanged.
+GLTF_Light_Type :: enum u8 {
+	Directional,
+	Point,
+	Spot,
+}
+
+GLTF_Light :: struct {
+	name:       string,
+	color:      [3]f32,
+	intensity:  f32,
+	type:       GLTF_Light_Type,
+	range:      f32,
+	inner_cone: f32,
+	outer_cone: f32,
 }
 
 GLTF_Asset_Info :: struct {
@@ -261,6 +281,7 @@ GLTF_Document :: struct {
 	owned_buffer_data: [dynamic][]byte,
 	animations:    [dynamic]GLTF_Animation,
 	skins:         [dynamic]GLTF_Skin,
+	lights:        [dynamic]GLTF_Light,
 	// Owned cgltf parse tree; freed by gltf_document_destroy via cgltf.free.
 	// Held only as a handle for callers that need full access (rare).
 	cgltf_data: ^cgltf.data,

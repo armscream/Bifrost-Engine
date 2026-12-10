@@ -326,7 +326,10 @@ DEFAULT_RENDERER_SETTINGS := Renderer_Settings {
 	Window_Height = 720,
 	render_scale = 1.0,
 	lod_bias = 0.0,
-	shadow_pcf_taps = 9,
+	// Medium preset (shadow_pcf_taps 4 -> 3 cascades, 12 PCSS taps). See
+	// shadow_cascade_count_for_taps; higher presets cost a full caster re-render
+	// per cascade and are opt-in.
+	shadow_pcf_taps = 4,
 	shadow_max_distance = 200.0,
 	shadow_light_angular_deg = 0.53,
 	shadow_softness = 4.0,
@@ -335,7 +338,12 @@ DEFAULT_RENDERER_SETTINGS := Renderer_Settings {
 	asset_upload_budget_ms    = 4.0,
 	async_compute_cull = false,
 	static_shadow_cache = true,
-	depth_prepass = true,
+	// Temporal N-1 occlusion: cull against the previous frame's Hi-Z pyramid
+	// and rebuild it from this frame's depth at end of frame. The alternative
+	// (depth_prepass) renders the entire opaque frustum set a full extra time
+	// to seed a current-frame pyramid; measured ~3.4x slower on Bistro, so it is
+	// opt-in.
+	depth_prepass = false,
 	specular_antialiasing = true,
 	vsync = .Mailbox,
 	frame_rate_limit = 0,

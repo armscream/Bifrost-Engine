@@ -85,6 +85,28 @@ Op :: enum u8 {
 	Texture_Sample,
 	Splat_Map,
 
+	// Texture variation. One variant samples the texture through a repetition-
+	// breaking algorithm (bombing/stochastic/macro) and returns the blended
+	// sample; the other returns the tangent normal with each tap's rotation
+	// undone, so a normal map tiles together with the colour. `component` is the
+	// algorithm; `f` carries {cells, strength, seed}.
+	Variation_Sample,
+	Variation_Normal,
+
+	// Procedural value noise (fBm). `a` is the position, `f[0]` the frequency,
+	// `f[1]` the seed, `component` the octave count. Returns 0..1.
+	Noise_2D,
+
+	// Triplanar projection for steep surfaces. `a` is the world position, `b` the
+	// world normal, `sampler` the texture and `f[0]` the scale. The normal variant
+	// blends the three tangent-space normals into world space.
+	Triplanar_Sample,
+	Triplanar_Normal,
+
+	// Surface measurements. Both return 0..1.
+	View_Distance, // `a` = world position; metres from the terrain eye
+	Curvature,     // `a` = world normal; screen-space cavity approximation
+
 	// Arithmetic.
 	Add,
 	Sub,
@@ -262,6 +284,71 @@ texture_sample :: proc(b: ^Builder, sampler: u16, uv: ^Expr) -> ^Expr {
 	return bnode(b, Expr{op = .Texture_Sample, type = .Vec4, a = uv, sampler = sampler})
 }
 
+// variation_sample samples `sampler` at `uv` with the repetition-breaking
+// algorithm `algorithm` (see Variation_Algorithm).
+variation_sample :: proc(
+	b: ^Builder,
+	sampler: u16,
+	uv: ^Expr,
+	algorithm: u8,
+	cells, strength, seed: f32,
+) -> ^Expr {
+	return bnode(b, Expr{
+		op = .Variation_Sample, type = .Vec4, a = uv, sampler = sampler,
+		component = algorithm, f = {cells, strength, seed, 0},
+	})
+}
+
+// variation_normal is variation_sample for a tangent-space normal map: every tap
+// rotates its sampled normal back by that tap's UV rotation so the blended
+// normal matches the blended colour.
+variation_normal :: proc(
+	b: ^Builder,
+	sampler: u16,
+	uv: ^Expr,
+	algorithm: u8,
+	cells, strength, seed: f32,
+) -> ^Expr {
+	return bnode(b, Expr{
+		op = .Variation_Normal, type = .Vec3, a = uv, sampler = sampler,
+		component = algorithm, f = {cells, strength, seed, 0},
+	})
+}
+
+// noise_2d is fractal value noise in 0..1 for macro variation and masks.
+noise_2d :: proc(b: ^Builder, position: ^Expr, frequency, seed: f32, octaves: u8 = 1) -> ^Expr {
+	o := octaves
+	if o == 0 do o = 1
+	return bnode(b, Expr{
+		op = .Noise_2D, type = .F32, a = position, component = o,
+		f = {frequency, seed, 0, 0},
+	})
+}
+
+// triplanar_sample projects one texture along the world axes and blends by the
+// normal, so cliffs and steep slopes do not stretch. World space drives the UVs.
+triplanar_sample :: proc(b: ^Builder, sampler: u16, world, normal: ^Expr, scale: f32) -> ^Expr {
+	return bnode(b, Expr{
+		op = .Triplanar_Sample, type = .Vec4, a = world, b = normal, sampler = sampler,
+		f = {scale, 0, 0, 0},
+	})
+}
+
+triplanar_normal :: proc(b: ^Builder, sampler: u16, world, normal: ^Expr, scale: f32) -> ^Expr {
+	return bnode(b, Expr{
+		op = .Triplanar_Normal, type = .Vec3, a = world, b = normal, sampler = sampler,
+		f = {scale, 0, 0, 0},
+	})
+}
+
+view_distance :: proc(b: ^Builder, world: ^Expr) -> ^Expr {
+	return bnode(b, Expr{op = .View_Distance, type = .F32, a = world})
+}
+
+curvature :: proc(b: ^Builder, normal: ^Expr) -> ^Expr {
+	return bnode(b, Expr{op = .Curvature, type = .F32, a = normal})
+}
+
 splat_sample :: proc(b: ^Builder, uv: ^Expr) -> ^Expr {
 	return bnode(b, Expr{op = .Splat_Map, type = .Vec4, a = uv})
 }
@@ -288,7 +375,7 @@ component_char :: proc(i: int) -> u8 {
 // types bottom-up.
 op_result_type :: proc(op: Op, a, b2, c: ^Expr) -> Value_Type {
 	switch op {
-	case .F32, .Terrain_Height, .Time, .Dot, .Split:
+	case .F32, .Terrain_Height, .Time, .Dot, .Split, .Noise_2D, .View_Distance, .Curvature:
 		return .F32
 	case .Vec2:
 		return .Vec2
@@ -298,9 +385,9 @@ op_result_type :: proc(op: Op, a, b2, c: ^Expr) -> Value_Type {
 		return .Vec4
 	case .UV:
 		return .Vec2
-	case .World_Pos, .Normal, .Terrain_Slope, .Normalize, .Cross:
+	case .World_Pos, .Normal, .Terrain_Slope, .Normalize, .Cross, .Variation_Normal, .Triplanar_Normal:
 		return .Vec3
-	case .Texture_Sample, .Splat_Map, .Custom:
+	case .Texture_Sample, .Splat_Map, .Custom, .Variation_Sample, .Triplanar_Sample:
 		return .Vec4
 	case .Swizzle:
 		n := 0

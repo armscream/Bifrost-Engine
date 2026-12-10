@@ -109,6 +109,10 @@ gltf_document_init :: proc(doc: ^GLTF_Document, allocator := context.allocator) 
 		delete(s.name)
 	}
 	delete(doc.skins)
+	for &l in doc.lights {
+		delete(l.name)
+	}
+	delete(doc.lights)
 	for data in doc.owned_buffer_data {
 		delete(data, doc.allocator)
 	}
@@ -452,12 +456,26 @@ gltf_translate :: proc(parsed: ^cgltf.data, doc: ^GLTF_Document) -> GLTF_Parse_R
 		append(&doc.meshes, mrec)
 	}
 
+	//* lights (KHR_lights_punctual)
+	for &l in parsed.lights {
+		append(&doc.lights, GLTF_Light {
+			name       = own_string(l.name),
+			color      = {l.color[0], l.color[1], l.color[2]},
+			intensity  = l.intensity,
+			type       = cgltf_light_type_to(l.type),
+			range      = l.range,
+			inner_cone = l.spot_inner_cone_angle,
+			outer_cone = l.spot_outer_cone_angle,
+		})
+	}
+
 	//* nodes
 	for &n in parsed.nodes {
 		nrec := GLTF_Node {
 			name    = own_string(n.name),
 			mesh    = n.mesh != nil ? int(cgltf.mesh_index(parsed, n.mesh)) : -1,
 			skin    = n.skin != nil ? int(cgltf.skin_index(parsed, n.skin)) : -1,
+			light   = n.light != nil ? int(cgltf.light_index(parsed, n.light)) : -1,
 			scale   = {1, 1, 1},
 			rotation = {0, 0, 0, 1},
 		}
@@ -677,6 +695,16 @@ cgltf_type_to :: proc(t: cgltf.type) -> (GLTF_Type, bool) {
 	case .mat4:   return .Mat4, true
 	}
 	return .Scalar, false
+}
+
+@(private)
+cgltf_light_type_to :: proc(t: cgltf.light_type) -> GLTF_Light_Type {
+	#partial switch t {
+	case .directional: return .Directional
+	case .point:       return .Point
+	case .spot:        return .Spot
+	}
+	return .Point
 }
 
 @(private)

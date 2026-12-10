@@ -4,6 +4,11 @@
 // entry references one `.bmesh`, one `.bmat`, its primitive slot, LOD count and
 // local bounds. Geometry stays in `.bmesh`.
 //
+// A merged cook emits one BMODEL_Model entry per spatial cell inside a single
+// `.bmodel`. The runtime addresses a cell as `<source>#<index>`, so each cell
+// streams, uploads and evicts independently while the file remains one asset on
+// disk.
+//
 // The envelope is the shared container writer, so the section table is always
 // consistent with the payloads it describes.
 
@@ -15,8 +20,17 @@ import "core:mem"
 
 import formats "../../Shared/Asset_Formats"
 
-// cook_write_bmodel serializes one model manifest. `model_bounds_min/max` are
-// the union of the mesh-slot bounds in model-local space.
+// Cook_Model_Group is one BMODEL_Model entry: a named group of mesh slots with
+// its own bounds. A single-model cook uses one group; a merged cell cook uses
+// one group per cell.
+Cook_Model_Group :: struct {
+	name:       string,
+	bounds_min: [3]f32,
+	bounds_max: [3]f32,
+	meshes:     []Cook_Model_Mesh,
+}
+
+// cook_write_bmodel serializes one single-model manifest.
 cook_write_bmodel :: proc(
 	path: string,
 	model_name: string,
@@ -25,29 +39,86 @@ cook_write_bmodel :: proc(
 	skeleton_source: string = "",
 	import_source: string = "",
 ) -> (ok: bool, message: string) {
-	if len(meshes) == 0 do return false, "empty model"
+	group := Cook_Model_Group {
+		name       = model_name,
+		bounds_min = model_bounds_min,
+		bounds_max = model_bounds_max,
+		meshes     = meshes,
+	}
+	return cook_write_bmodel_groups(path, {group}, skeleton_source, import_source)
+}
+
+// cook_write_bmodel_groups serializes a manifest with one BMODEL_Model per
+// group. Each group's meshes are flattened into the shared mesh list in order,
+// so a group's `mesh_offset` is the running mesh count.
+cook_write_bmodel_groups :: proc(
+	path: string,
+	groups: []Cook_Model_Group,
+	skeleton_source: string = "",
+	import_source: string = "",
+) -> (ok: bool, message: string) {
+	mesh_total := 0
+	for group in groups do mesh_total += len(group.meshes)
+	if len(groups) == 0 || mesh_total == 0 do return false, "empty model"
 
 	strings: String_Table
 	string_table_init(&strings)
 	defer string_table_destroy(&strings)
 
-	name_off := string_table_add(&strings, model_name)
-	bmesh_offs := make([]u32, len(meshes), context.allocator)
-	defer delete(bmesh_offs)
-	mat_offs := make([]u32, len(meshes), context.allocator)
-	defer delete(mat_offs)
-	for mesh, i in meshes {
-		bmesh_offs[i] = string_table_add(&strings, mesh.bmesh_source)
-		if len(mesh.material_source) > 0 {
-			mat_offs[i] = string_table_add(&strings, mesh.material_source)
+	models := make([]formats.BMODEL_Model, len(groups), context.allocator)
+	defer delete(models)
+	mesh_records := make([]formats.BMODEL_Mesh, mesh_total, context.allocator)
+	defer delete(mesh_records)
+
+	mesh_cursor := 0
+	any_skin := false
+	for group, gi in groups {
+		group_skinned := false
+		for mesh, mi in group.meshes {
+			bmesh_off := string_table_add(&strings, mesh.bmesh_source)
+			mat_off: u32
+			if len(mesh.material_source) > 0 {
+				mat_off = string_table_add(&strings, mesh.material_source)
+			}
+			mesh_records[mesh_cursor + mi] = formats.BMODEL_Mesh {
+				bmesh_source_offset    = bmesh_off,
+				material_source_offset = mat_off,
+				slot                   = mesh.slot,
+				lod_count              = mesh.lod_count,
+				bounds_min             = mesh.bounds_min,
+				bounds_max             = mesh.bounds_max,
+				skin_flag              = mesh.skin ? 1 : 0,
+				material_index         = mesh.material_index,
+			}
+			if mesh.skin do group_skinned = true
 		}
+		model_flags := formats.BMODEL_FLAG_LITTLE_ENDIAN
+		if group_skinned {
+			model_flags |= formats.BMODEL_FLAG_SKINNED
+			any_skin = true
+		} else {
+			model_flags |= formats.BMODEL_FLAG_STATIC
+		}
+		models[gi] = formats.BMODEL_Model {
+			name_offset = string_table_add(&strings, group.name),
+			mesh_offset = u32(mesh_cursor),
+			mesh_count  = u32(len(group.meshes)),
+			flags       = model_flags,
+			bounds_min  = group.bounds_min,
+			bounds_max  = group.bounds_max,
+		}
+		mesh_cursor += len(group.meshes)
 	}
-	skeleton_records := make([dynamic]formats.BMODEL_Skeleton, 0, 1, context.allocator)
+
+	// A skinned model indexes its skeleton entry by model index, so emit one
+	// record per group (all pointing at the shared skeleton).
+	skeleton_records := make([dynamic]formats.BMODEL_Skeleton, 0, len(groups), context.allocator)
 	defer delete(skeleton_records)
 	if len(skeleton_source) > 0 {
-		append(&skeleton_records, formats.BMODEL_Skeleton {
-			source_offset = string_table_add(&strings, skeleton_source),
-		})
+		off := string_table_add(&strings, skeleton_source)
+		for _ in groups {
+			append(&skeleton_records, formats.BMODEL_Skeleton{source_offset = off})
+		}
 	}
 
 	import_record: formats.BMODEL_Import_Source
@@ -55,41 +126,16 @@ cook_write_bmodel :: proc(
 		import_record.source_offset = string_table_add(&strings, import_source)
 	}
 
-	flags := formats.BMODEL_FLAG_LITTLE_ENDIAN
-	for mesh in meshes {
-		if mesh.skin do flags |= formats.BMODEL_FLAG_SKINNED
-	}
-	if flags & formats.BMODEL_FLAG_SKINNED == 0 do flags |= formats.BMODEL_FLAG_STATIC
-
-	models := [1]formats.BMODEL_Model {
-		{
-			name_offset = name_off,
-			mesh_offset = 0,
-			mesh_count  = u32(len(meshes)),
-			flags       = flags,
-			bounds_min  = model_bounds_min,
-			bounds_max  = model_bounds_max,
-		},
-	}
-
-	mesh_records := make([]formats.BMODEL_Mesh, len(meshes), context.allocator)
-	defer delete(mesh_records)
-	for mesh, i in meshes {
-		mesh_records[i] = formats.BMODEL_Mesh {
-			bmesh_source_offset    = bmesh_offs[i],
-			material_source_offset = mat_offs[i],
-			slot                   = mesh.slot,
-			lod_count              = mesh.lod_count,
-			bounds_min             = mesh.bounds_min,
-			bounds_max             = mesh.bounds_max,
-			skin_flag              = mesh.skin ? 1 : 0,
-			material_index         = mesh.material_index,
-		}
+	file_flags := formats.BMODEL_FLAG_LITTLE_ENDIAN
+	if any_skin {
+		file_flags |= formats.BMODEL_FLAG_SKINNED
+	} else {
+		file_flags |= formats.BMODEL_FLAG_STATIC
 	}
 
 	hinfo := formats.BMODEL_Header {
-		model_count = 1,
-		mesh_count  = u32(len(meshes)),
+		model_count = u32(len(groups)),
+		mesh_count  = u32(mesh_total),
 	}
 
 	sections: [dynamic]formats.Container_Section_Data
@@ -97,7 +143,7 @@ cook_write_bmodel :: proc(
 	append(&sections,
 		formats.Container_Section_Data{id = formats.BMODEL_SECTION_STRINGS, data = strings.bytes[:]},
 		formats.Container_Section_Data{id = formats.BMODEL_SECTION_HEADER, data = mem.ptr_to_bytes(&hinfo)},
-		formats.Container_Section_Data{id = formats.BMODEL_SECTION_MODELS, data = mem.slice_to_bytes(models[:])},
+		formats.Container_Section_Data{id = formats.BMODEL_SECTION_MODELS, data = mem.slice_to_bytes(models)},
 		formats.Container_Section_Data{id = formats.BMODEL_SECTION_MESHES, data = mem.slice_to_bytes(mesh_records)},
 	)
 	if len(skeleton_records) > 0 {
@@ -117,12 +163,12 @@ cook_write_bmodel :: proc(
 		path,
 		formats.BMODEL_MAGIC,
 		formats.BMODEL_VERSION,
-		flags,
+		file_flags,
 		sections[:],
 	) {
 		return false, fmt.tprintf("write(%q) failed", path)
 	}
 
-	log.infof("[asset_cook] wrote %q (%d mesh slot(s))", path, len(meshes))
+	log.infof("[asset_cook] wrote %q (%d model(s), %d mesh slot(s))", path, len(groups), mesh_total)
 	return true, ""
 }
