@@ -103,11 +103,12 @@ Renderer_Settings :: struct {
 
 	// --- FRAME PIPELINING ---
 	// Run the upload + culling chain on the dedicated compute queue, ahead of
-	// the graphics submission, so it overlaps the previous frame's rendering.
-	// Requires a compute queue family separate from graphics and the renderer's
-	// per-slot buffer + Hi-Z double buffering (both are built in). Costs a
-	// queue hand-off per frame, so it only pays off once culling is a
-	// measurable share of the frame; startup-only (needs a renderer restart).
+	// the graphics submission. Enabled by default. The compute submission is
+	// serialised behind the previous graphics submission (single-buffered
+	// per-slot data), so it is safe on texture-streaming maps; BF_GPU_ASYNC_COMPUTE=0
+	// disables it. Requires a compute queue family separate from graphics;
+	// otherwise culling records on the graphics queue. Startup-only (needs a
+	// renderer restart).
 	async_compute_cull: bool,
 
 	// --- ASSET STREAMING ---
@@ -336,7 +337,7 @@ DEFAULT_RENDERER_SETTINGS := Renderer_Settings {
 	shadow_blend_band = 0.10,
 	asset_upload_budget_bytes = 33554432,
 	asset_upload_budget_ms    = 4.0,
-	async_compute_cull = false,
+	async_compute_cull = true,
 	static_shadow_cache = true,
 	// Temporal N-1 occlusion: cull against the previous frame's Hi-Z pyramid
 	// and rebuild it from this frame's depth at end of frame. The alternative
