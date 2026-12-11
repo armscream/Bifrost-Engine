@@ -793,6 +793,11 @@ Physics_Service_Result :: struct {
 Physics_Heightfield_Handle :: distinct u32
 PHYSICS_HEIGHTFIELD_HANDLE_INVALID :: Physics_Heightfield_Handle(0)
 
+// Physics_Body_Handle identifies a rigid body owned by the physics module. It is
+// the Box3D body id encoded as a u64, so it survives crossing the module ABI.
+Physics_Body_Handle :: distinct u64
+PHYSICS_BODY_HANDLE_INVALID :: Physics_Body_Handle(0)
+
 // Physics_Service_ABI mirrors BF_Box3D_Physics's Physics_Service. Field order,
 // types and sizes must stay in lockstep (the module asserts the layout).
 Physics_Service_ABI :: struct {
@@ -833,6 +838,25 @@ Physics_Service_ABI :: struct {
 		origin: [3]f32,
 		translation: [3]f32,
 	) -> (hit_y: f32, hit: bool),
+
+	// Bounds source and rigid-body entry points. These mirror the module's
+	// physics_box_aabb / physics_sphere_aabb / physics_box_body_create /
+	// physics_body_destroy / physics_body_aabb. Appended so older offsets stay
+	// valid.
+	box_aabb: proc(
+		position: mth.Vec3,
+		rotation: quaternion128,
+		half_extents: mth.Vec3,
+	) -> mth.AABB,
+	sphere_aabb: proc(center: mth.Vec3, radius: f32) -> mth.AABB,
+	box_body_create: proc(
+		position: mth.Vec3,
+		rotation: quaternion128,
+		half_extents: mth.Vec3,
+		is_dynamic: bool,
+	) -> Physics_Body_Handle,
+	body_destroy: proc(handle: Physics_Body_Handle) -> Physics_Service_Result,
+	body_aabb: proc(handle: Physics_Body_Handle) -> (aabb: mth.AABB, ok: bool),
 }
 
 @(private)
@@ -904,6 +928,48 @@ engine_physics_heightfield_raycast :: proc(
 	svc := physics_service()
 	if svc == nil || svc.heightfield_raycast == nil do return 0, false
 	return svc.heightfield_raycast(handle, origin, translation)
+}
+
+// engine_physics_box_aabb returns the AABB Box3D computes for a rotated box.
+engine_physics_box_aabb :: proc(
+	position: mth.Vec3,
+	rotation: quaternion128,
+	half_extents: mth.Vec3,
+) -> mth.AABB {
+	svc := physics_service()
+	if svc == nil || svc.box_aabb == nil do return {}
+	return svc.box_aabb(position, rotation, half_extents)
+}
+
+engine_physics_sphere_aabb :: proc(center: mth.Vec3, radius: f32) -> mth.AABB {
+	svc := physics_service()
+	if svc == nil || svc.sphere_aabb == nil do return {}
+	return svc.sphere_aabb(center, radius)
+}
+
+// engine_physics_box_body_create creates a static or dynamic box body and returns
+// its stable handle, or PHYSICS_BODY_HANDLE_INVALID when the module is missing.
+engine_physics_box_body_create :: proc(
+	position: mth.Vec3,
+	rotation: quaternion128,
+	half_extents: mth.Vec3,
+	is_dynamic: bool,
+) -> Physics_Body_Handle {
+	svc := physics_service()
+	if svc == nil || svc.box_body_create == nil do return PHYSICS_BODY_HANDLE_INVALID
+	return svc.box_body_create(position, rotation, half_extents, is_dynamic)
+}
+
+engine_physics_body_destroy :: proc(handle: Physics_Body_Handle) -> Physics_Service_Result {
+	svc := physics_service()
+	if svc == nil || svc.body_destroy == nil do return Physics_Service_Result{error = .Service_Missing}
+	return svc.body_destroy(handle)
+}
+
+engine_physics_body_aabb :: proc(handle: Physics_Body_Handle) -> (aabb: mth.AABB, ok: bool) {
+	svc := physics_service()
+	if svc == nil || svc.body_aabb == nil do return {}, false
+	return svc.body_aabb(handle)
 }
 
 // physics_raycast is the legacy shape-less stub; use
