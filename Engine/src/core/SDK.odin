@@ -1553,12 +1553,9 @@ Overlay_Line_Vertex :: struct {
 	color:    [4]f32,
 }
 
-// TERRAIN_MESH_LOD_COUNT is the number of uniform power-of-two LOD index grids
-// one terrain chunk publishes. LOD l is a regular grid at step 2^l cells; the
-// renderer selects one per frame from camera distance and the vertex shader
-// morphs toward the next coarser grid, so the CPU never bakes positions. A
-// 64-cell tile with seven levels coarsens from one sample per cell down to one
-// quad per tile (step 64).
+// TERRAIN_MESH_LOD_COUNT caps the authored terrain LOD-count setting and the
+// quality presets. The renderer is a clipmap now and does not select per-chunk
+// LODs; the value is kept so the settings and preset tables stay stable.
 TERRAIN_MESH_LOD_COUNT :: 7
 
 // TERRAIN_MAX_INSTANCES is the number of independent terrain renderer instances
@@ -1567,41 +1564,19 @@ TERRAIN_MESH_LOD_COUNT :: 7
 // shared micro-decal layer. BF_GPU asserts against this value.
 TERRAIN_MAX_INSTANCES :: 16
 
-// Terrain_Mesh_Chunk is one fixed tile of the terrain. Its grid origin is
-// `coord * tile_cells` and its sample extent is `size` cells per axis. Index
-// ranges point into the shared LOD index template buffer; heights live in the
-// GPU height field, so topology never depends on heights and a sculpt edit is a
-// height-only upload.
-Terrain_Mesh_Chunk :: struct {
-	coord:       [2]i32,
-	size:        [2]u32,
-	min_y:       f32,
-	max_y:       f32,
-	first_index: [TERRAIN_MESH_LOD_COUNT]u32,
-	index_count: [TERRAIN_MESH_LOD_COUNT]u32,
-}
-
-// Terrain_Mesh_Desc publishes the authored terrain as a whole-world height field
-// plus the shared per-LOD index grids and one descriptor per authored tile. The
-// current renderer is a camera-centred geometry clipmap: it derives its own
-// nested level grids and sampling from `heights`/`height_width`/`cell_size`/
-// `origin` only, so `indices`, `chunks` and `chunk_edge` remain in the ABI for the
-// authoring side and future multi-instance/multi-mesh work but are not consumed.
-// Positions and normals are generated on the GPU from `heights`.
+// Terrain_Mesh_Desc publishes one authored terrain region to a renderer instance.
+// It is a whole-world height field: the renderer builds a camera-centred clipmap
+// from `heights` and generates positions, normals and LOD transitions on the GPU.
+// The world's chunk grid (project Spatial_Settings) is independent: terrain
+// geometry does not carry or consume authored tile topology.
 Terrain_Mesh_Desc :: struct {
 	// heights is a `height_width x height_width` row-major sample grid
 	// (`cells + 1` per axis): the single source of truth for terrain geometry.
 	heights:      [^]f32,
 	height_width: u32,
 	cell_size:    f32,
-	indices:      [^]u32,
-	index_count:  u32,
-	chunks:       [^]Terrain_Mesh_Chunk,
-	chunk_count:  u32,
-	// origin is the world position of sample (0,0); chunk_edge is the world XZ
-	// size of one full chunk tile (tile_cells * cell_size).
+	// origin is the world position of sample (0,0).
 	origin:       [3]f32,
-	chunk_edge:   f32,
 	lod_distance: f32,
 	auto_lod:     bool,
 }
