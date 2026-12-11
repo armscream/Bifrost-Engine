@@ -1430,14 +1430,12 @@ Graphics_Settings :: struct {
 	descriptor_backend:   u32,
 
 	// --- TERRAIN (applied live) ---
-	// Terrain draw distance / LOD override. `terrain_view_distance` is in metres
-	// and `terrain_lod0_chunks` is the LOD0 band in chunk units (thresholds then
-	// double per level). A zero `terrain_lod0_chunks` or `terrain_view_distance`
-	// falls back to the authored mesh LOD distance (the editor preview path).
+	// Terrain draw distance in metres. The renderer's clipmap keeps level 0 (the
+	// near field) always and drops coarser levels whose ring starts beyond this
+	// distance; 0 disables the distance cull. The terrain view distance is the
+	// single view-distance authority: fog and shadow distance derive from it too.
 	terrain_quality:      Terrain_Quality,
 	terrain_view_distance: f32,
-	terrain_lod0_chunks:   f32,
-	terrain_lod_count:     u32,
 }
 
 // graphics_settings_vsync_enabled reports whether vertical sync is on.
@@ -1483,12 +1481,12 @@ graphics_settings_terrain_quality :: #force_inline proc(settings: ^Graphics_Sett
 	return settings.terrain_quality
 }
 
-// graphics_settings_set_terrain_quality maps a preset to the terrain LOD / view
-// distance fields. `chunk_edge` (metres) converts the preset's chunk-unit view
-// distance so it stays independent of `cell_size`. The terrain view distance is
-// the single view-distance authority: fog and shadow distance derive from it too.
-// Camera far planes and the spatial streaming radius remain authored project
-// values and should be kept at or beyond it. .Custom leaves the fields untouched.
+// graphics_settings_set_terrain_quality maps a preset to the terrain view
+// distance. `chunk_edge` (metres) converts the preset's chunk-unit view distance
+// so it stays independent of `cell_size`. The terrain view distance is the single
+// view-distance authority: fog and shadow distance derive from it too. Camera far
+// planes and the spatial streaming radius remain authored project values and
+// should be kept at or beyond it. .Custom leaves the fields untouched.
 graphics_settings_set_terrain_quality :: proc(
 	settings: ^Graphics_Settings,
 	quality: Terrain_Quality,
@@ -1499,40 +1497,22 @@ graphics_settings_set_terrain_quality :: proc(
 	if quality == .Custom do return
 
 	edge := chunk_edge > 0 ? chunk_edge : TERRAIN_QUALITY_DEFAULT_CHUNK_EDGE
-	lod0_chunks: f32
 	view_chunks: f32
-	// Chunk units are per authored tile, so the 64-cell tile makes one chunk four
-	// times wider than the old 16-cell tile. The counts below are the old physical
-	// distances divided by four, plus extra LOD levels on the higher presets.
-	lod_count:   u32 = 4
 	switch quality {
 	case .Inherit:
-		lod0_chunks = 0
 		view_chunks = 0
-		lod_count   = 0
 	case .Off:
-		lod0_chunks = 0
 		view_chunks = 0
-		lod_count   = 0
 	case .Low:
-		lod0_chunks = 0.25
 		view_chunks = 4
-		lod_count   = 5
 	case .Medium:
-		lod0_chunks = 0.5
 		view_chunks = 6
-		lod_count   = 6
 	case .High:
-		// Seven LOD levels coarsen to step 64 within the 16-page residency window.
-		lod0_chunks = 0.5
 		view_chunks = 16
-		lod_count   = 7
 	case .Custom:
 		return
 	}
 
-	settings.terrain_lod0_chunks = lod0_chunks
-	settings.terrain_lod_count   = lod_count
 	settings.terrain_view_distance = view_chunks * edge
 
 	// Single view-distance authority: when terrain is drawn to a view distance,
@@ -1552,11 +1532,6 @@ Overlay_Line_Vertex :: struct {
 	position: [3]f32,
 	color:    [4]f32,
 }
-
-// TERRAIN_MESH_LOD_COUNT caps the authored terrain LOD-count setting and the
-// quality presets. The renderer is a clipmap now and does not select per-chunk
-// LODs; the value is kept so the settings and preset tables stay stable.
-TERRAIN_MESH_LOD_COUNT :: 7
 
 // TERRAIN_MAX_INSTANCES is the number of independent terrain renderer instances
 // a document can publish. Each instance owns its own clipmap and per-frame GPU
