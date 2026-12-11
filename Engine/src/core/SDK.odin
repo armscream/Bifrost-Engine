@@ -1561,6 +1561,12 @@ Overlay_Line_Vertex :: struct {
 // quad per tile (step 64).
 TERRAIN_MESH_LOD_COUNT :: 7
 
+// TERRAIN_MAX_INSTANCES is the number of independent terrain renderer instances
+// a document can publish. Each instance owns its own clipmap and per-frame GPU
+// buffers, and draws independently; index 0 is the active region and owns the
+// shared micro-decal layer. BF_GPU asserts against this value.
+TERRAIN_MAX_INSTANCES :: 16
+
 // Terrain_Mesh_Chunk is one fixed tile of the terrain. Its grid origin is
 // `coord * tile_cells` and its sample extent is `size` cells per axis. Index
 // ranges point into the shared LOD index template buffer; heights live in the
@@ -1768,10 +1774,10 @@ Renderer_Service_ABI :: struct {
 	// editor tool can publish a map-free preview through the overlay layers.
 	// Cameras, lights, the post chain and the overlays keep running.
 	set_preview_mode: proc(active: bool),
-	// Indexed terrain mega mesh, appended so the ABI is never reordered. The
-	// renderer uploads the vertices/indices once per revision and derives each
-	// chunk's bounds from the chunk coord. Per-frame it writes one indirect draw
-	// command per visible chunk and records a single draw call.
+	// Terrain publish, appended so the ABI is never reordered. terrain_mesh_set
+	// publishes instance 0 (the active region); terrain_mesh_clear clears every
+	// instance. The renderer derives its camera-centred clipmap from the height
+	// field and draws it GPU-side.
 	terrain_mesh_set:   proc(desc: ^Terrain_Mesh_Desc) -> bool,
 	terrain_mesh_clear: proc(),
 	// Culling debug freeze, appended so the ABI is never reordered. While the
@@ -1799,6 +1805,12 @@ Renderer_Service_ABI :: struct {
 		strength: f32,
 	) -> bool,
 	terrain_decals_clear: proc(),
+	// Per-instance terrain publish, appended so the ABI is never reordered. Index
+	// 0 is the active region (and owns the micro-decal layer); higher indexes
+	// publish additional authored regions as independent renderer instances. A
+	// clear of an unused index is a no-op.
+	terrain_mesh_set_at:   proc(index: u32, desc: ^Terrain_Mesh_Desc) -> bool,
+	terrain_mesh_clear_at: proc(index: u32),
 }
 
 @(private)
