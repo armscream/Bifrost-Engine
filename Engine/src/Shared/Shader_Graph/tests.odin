@@ -55,6 +55,28 @@ test_emit_terrain_fragment_matches_pipeline_interface :: proc(t: ^testing.T) {
 	testing.expect(t, !strings.contains(glsl, "uniform sampler2D"))
 }
 
+// A graph terrain material must sample the same micro-decal normal-depth layer as
+// the static surface, so footprints/tracks show with either pipeline.
+@(test)
+test_emit_terrain_fragment_samples_micro_decals :: proc(t: ^testing.T) {
+	b: Builder
+	builder_init(&b)
+	defer builder_destroy(&b)
+
+	m := Material {
+		bucket  = {domain = .Terrain, material_class = .Opaque, cull = .None},
+		surface = {base_colour = vec3_expr(&b, 0.7, 0.7, 0.6)},
+	}
+	glsl := emit_terrain_fragment(&m)
+	defer delete(glsl)
+
+	testing.expect(t, strings.contains(glsl, "TerrainRootBuffer terrain;"))
+	testing.expect(t, !strings.contains(glsl, "TerrainVertexBuffer vertices;"))
+	testing.expect(t, strings.contains(glsl, "pc.terrain.decals.data"))
+	testing.expect(t, strings.contains(glsl, "bf_decal = bf_decal_sample(v_world.xz)"))
+	testing.expect(t, strings.contains(glsl, "bf_N = normalize(bf_N + vec3(bf_dn.x, 0.0, bf_dn.y)"))
+}
+
 @(test)
 test_emit_terrain_fragment_applies_emissive_and_guards_normals :: proc(t: ^testing.T) {
 	b: Builder
