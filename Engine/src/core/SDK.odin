@@ -767,8 +767,149 @@ audio_play :: proc(sound: rawptr) {
 }
 
 //* PHYSICS
+//
+// BF_Box3D_Physics registers a service vtable under PHYSICS_SERVICE_NAME. Core
+// mirrors that vtable (Physics_Service_ABI) because it cannot import the module.
+// The host calls the engine_physics_* wrappers; a missing module is reported as
+// Physics_Service_Error.Service_Missing instead of crashing.
+
+PHYSICS_SERVICE_NAME :: "BF_Box3D_Physics.World"
+
+Physics_Service_Error :: enum i32 {
+	None             = 0,
+	Service_Missing  = 1,
+	Not_Initialized  = 2,
+	Invalid_Argument = 3,
+	Create_Failed    = 4,
+}
+
+Physics_Service_Result :: struct {
+	error:   Physics_Service_Error,
+	message: string,
+}
+
+// Physics_Heightfield_Handle identifies a static terrain height-field owned by
+// the physics module. The value is stable across a rebuild.
+Physics_Heightfield_Handle :: distinct u32
+PHYSICS_HEIGHTFIELD_HANDLE_INVALID :: Physics_Heightfield_Handle(0)
+
+// Physics_Service_ABI mirrors BF_Box3D_Physics's Physics_Service. Field order,
+// types and sizes must stay in lockstep (the module asserts the layout).
+Physics_Service_ABI :: struct {
+	instance: rawptr,
+	destroy:  proc(instance: rawptr),
+
+	world_step: proc(time_step: f32, sub_steps: i32),
+
+	// heights is (cells+1)^2 row-major absolute world Y samples; it is copied
+	// before the height-field data is built, so the caller keeps ownership.
+	heightfield_create: proc(
+		origin: [3]f32,
+		cell_size: f32,
+		cells: u32,
+		heights: [^]f32,
+	) -> (Physics_Heightfield_Handle, Physics_Service_Result),
+
+	// heightfield_create_base_delta sums the static bake and deformation layer so
+	// physics sees `base + deltas`, matching terrain.heights.
+	heightfield_create_base_delta: proc(
+		origin: [3]f32,
+		cell_size: f32,
+		cells: u32,
+		base: [^]f32,
+		deltas: [^]f32,
+	) -> (Physics_Heightfield_Handle, Physics_Service_Result),
+
+	// heightfield_rebuild replaces the immutable Box3D field's heights in place and
+	// keeps the same handle (used when a terrain revision moves the surface).
+	heightfield_rebuild: proc(
+		handle: Physics_Heightfield_Handle,
+		heights: [^]f32,
+	) -> Physics_Service_Result,
+
+	heightfield_destroy: proc(handle: Physics_Heightfield_Handle) -> Physics_Service_Result,
+	heightfield_raycast: proc(
+		handle: Physics_Heightfield_Handle,
+		origin: [3]f32,
+		translation: [3]f32,
+	) -> (hit_y: f32, hit: bool),
+}
+
+@(private)
+physics_service :: proc() -> ^Physics_Service_ABI {
+	return service_abi(PHYSICS_SERVICE_NAME, Physics_Service_ABI)
+}
+
+// engine_physics_world_step advances the Box3D world. A no-op when the module is
+// not loaded, so gameplay systems can call it unconditionally.
+engine_physics_world_step :: proc(time_step: f32, sub_steps: i32 = 4) {
+	svc := physics_service()
+	if svc == nil || svc.world_step == nil do return
+	svc.world_step(time_step, sub_steps)
+}
+
+engine_physics_heightfield_create :: proc(
+	origin: [3]f32,
+	cell_size: f32,
+	cells: u32,
+	heights: [^]f32,
+) -> (Physics_Heightfield_Handle, Physics_Service_Result) {
+	svc := physics_service()
+	if svc == nil || svc.heightfield_create == nil {
+		return PHYSICS_HEIGHTFIELD_HANDLE_INVALID, Physics_Service_Result {
+			error = .Service_Missing,
+			message = "BF_Box3D_Physics.World not registered",
+		}
+	}
+	return svc.heightfield_create(origin, cell_size, cells, heights)
+}
+
+engine_physics_heightfield_create_base_delta :: proc(
+	origin: [3]f32,
+	cell_size: f32,
+	cells: u32,
+	base: [^]f32,
+	deltas: [^]f32,
+) -> (Physics_Heightfield_Handle, Physics_Service_Result) {
+	svc := physics_service()
+	if svc == nil || svc.heightfield_create_base_delta == nil {
+		return PHYSICS_HEIGHTFIELD_HANDLE_INVALID, Physics_Service_Result {
+			error = .Service_Missing,
+			message = "BF_Box3D_Physics.World not registered",
+		}
+	}
+	return svc.heightfield_create_base_delta(origin, cell_size, cells, base, deltas)
+}
+
+engine_physics_heightfield_rebuild :: proc(
+	handle: Physics_Heightfield_Handle,
+	heights: [^]f32,
+) -> Physics_Service_Result {
+	svc := physics_service()
+	if svc == nil || svc.heightfield_rebuild == nil do return Physics_Service_Result{error = .Service_Missing}
+	return svc.heightfield_rebuild(handle, heights)
+}
+
+engine_physics_heightfield_destroy :: proc(handle: Physics_Heightfield_Handle) -> Physics_Service_Result {
+	svc := physics_service()
+	if svc == nil || svc.heightfield_destroy == nil do return Physics_Service_Result{error = .Service_Missing}
+	return svc.heightfield_destroy(handle)
+}
+
+engine_physics_heightfield_raycast :: proc(
+	handle: Physics_Heightfield_Handle,
+	origin: [3]f32,
+	translation: [3]f32,
+) -> (hit_y: f32, hit: bool) {
+	svc := physics_service()
+	if svc == nil || svc.heightfield_raycast == nil do return 0, false
+	return svc.heightfield_raycast(handle, origin, translation)
+}
+
+// physics_raycast is the legacy shape-less stub; use
+// engine_physics_heightfield_raycast for a real query.
 physics_raycast :: proc() -> bool {
-	log.warn("[SDK] physics_raycast: physics module not loaded.")
+	log.warn("[SDK] physics_raycast: use engine_physics_heightfield_raycast instead.")
 	return false
 }
 
@@ -1572,6 +1713,26 @@ Renderer_Service_ABI :: struct {
 	// per-instance AABBs in place so the editor camera can fly around them.
 	set_culling_debug_frozen: proc(frozen: bool),
 	get_culling_debug_frozen: proc() -> bool,
+	// Terrain micro-decal normal-depth layer, appended so the ABI is never
+	// reordered. Configure sizes the world-space layer; stamp blends one
+	// footprint (position, radius, tangent normal XZ, visual depth, strength) into
+	// it. The layer perturbs shading only and never touches terrain heights.
+	terrain_decals_configure: proc(
+		origin_x: f32,
+		origin_z: f32,
+		span: f32,
+		resolution: u32,
+	) -> bool,
+	terrain_decal_stamp: proc(
+		world_x: f32,
+		world_z: f32,
+		radius: f32,
+		normal_x: f32,
+		normal_z: f32,
+		depth: f32,
+		strength: f32,
+	) -> bool,
+	terrain_decals_clear: proc(),
 }
 
 @(private)
@@ -1700,6 +1861,35 @@ engine_renderer_stats :: proc(out: ^Renderer_Stats) -> bool {
 	if svc == nil do return false
 	svc.stats(out)
 	return true
+}
+
+// engine_terrain_decals_configure sizes the world-space micro-decal normal-depth
+// layer. It is a no-op when unchanged; a bounds change clears the layer.
+engine_terrain_decals_configure :: proc(
+	origin_x, origin_z, span: f32,
+	resolution: u32,
+) -> bool {
+	svc := renderer_service()
+	if svc == nil || svc.terrain_decals_configure == nil do return false
+	return svc.terrain_decals_configure(origin_x, origin_z, span, resolution)
+}
+
+// engine_terrain_decal_stamp blends one footprint/track mark into the decal
+// layer. `normal_x`/`normal_z` is the shading-normal perturbation in world XZ;
+// `depth` is a 0..1 visual occlusion term; `strength` is the coverage weight.
+// The terrain height field is not modified.
+engine_terrain_decal_stamp :: proc(
+	world_x, world_z, radius: f32,
+	normal_x, normal_z, depth, strength: f32,
+) -> bool {
+	svc := renderer_service()
+	if svc == nil || svc.terrain_decal_stamp == nil do return false
+	return svc.terrain_decal_stamp(world_x, world_z, radius, normal_x, normal_z, depth, strength)
+}
+
+engine_terrain_decals_clear :: proc() {
+	svc := renderer_service()
+	if svc != nil && svc.terrain_decals_clear != nil do svc.terrain_decals_clear()
 }
 
 engine_renderer_debug_settings :: proc(out: ^Renderer_Debug_Settings) -> bool {

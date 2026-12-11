@@ -377,4 +377,7 @@ game_system_input :: proc(ctx: rawptr) {
 game_system_physics :: proc(ctx: rawptr) {
 	if ctx == nil do return
 	TICK_COUNT += 1
+	// Box3D is an optional module; the SDK wrapper is a no-op when it is not
+	// loaded. Terrain colliders are published by the level's terrain sync step.
+	Engine.engine_physics_world_step(LAST_DT, 4)
 }
