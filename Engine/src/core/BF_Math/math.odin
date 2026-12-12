@@ -153,6 +153,27 @@ mat4_decompose_trs :: proc(m: Mat4) -> (position: Vec3, rotation: quaternion128,
 	return
 }
 
+// mat4_transform_vec4 applies a matrix to a homogeneous vector without
+// dividing by w.
+mat4_transform_vec4 :: proc(m: Mat4, v: Vec4) -> Vec4 {
+	return {
+		m[0] * v[0] + m[4] * v[1] + m[8] * v[2] + m[12] * v[3],
+		m[1] * v[0] + m[5] * v[1] + m[9] * v[2] + m[13] * v[3],
+		m[2] * v[0] + m[6] * v[1] + m[10] * v[2] + m[14] * v[3],
+		m[3] * v[0] + m[7] * v[1] + m[11] * v[2] + m[15] * v[3],
+	}
+}
+
+// mat4_project_point projects a world point into normalized device coordinates.
+// `w` is the homogeneous depth before the divide; callers reject w <= 0 (behind
+// the camera) before using `ndc`.
+mat4_project_point :: proc(m: Mat4, p: Vec3) -> (ndc: Vec3, w: f32) {
+	clip := mat4_transform_vec4(m, {p[0], p[1], p[2], 1})
+	w = clip[3]
+	if abs(w) <= 1e-8 do return {}, w
+	return {clip[0] / w, clip[1] / w, clip[2] / w}, w
+}
+
 // mat4_unproject_point applies `inv` to a homogeneous point and divides by w.
 // Returns zero when w is ~0 (point at infinity).
 mat4_unproject_point :: proc(inv: Mat4, v: Vec4) -> Vec3 {

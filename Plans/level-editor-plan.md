@@ -25,6 +25,7 @@ text and calls `GUI.Widget_Set_Tooltip`; `ui_tooltip` / `level_tip` wrappers now
 Level panel sections, the Mode combo, the Scene Hierarchy and the Inspector. Hotkeys are a
 configurable table in `BF_Editor/hotkeys.odin` rendered in Editor Settings and persisted
 under `editor.toml` `[hotkeys]`; extension point v13 adds `add_hotkey` / `remove_hotkey`;
+v14 adds `viewport_count` / `viewport_info`.
 `BF_Editor_Level` registers Blender-style `1..5` mode shortcuts. Terrain mesh methods other
 than Default stay selectable but disable Generate with an explanatory tooltip. All remaining
 tooltip, hotkey, panel, Inspector, icon and viewport work is catalogued in §21.
@@ -44,7 +45,7 @@ greenfield "Level Editing Extension" or a new "Level Authoring SDK".
 | Area | Current state | Consequence for this plan |
 | --- | --- | --- |
 | Editor shell | `BF_Editor` module. Docks panels, owns camera, selection, Inspector, Viewport, Asset Browser, Folder Tree, Terminal and Play. | Level authoring is an extension of this, not a replacement. |
-| Extension API | `Core/editor_extension.odin` (v13): `add_tool`, dialog routing, log, viewport rect/pointer/active, one external gizmo target, one viewport pick provider, entity select/add/place/delete/duplicate, a level-sidecar IO handler, an external undo-command bridge (`push_external_command` / `drop_external_commands`), and `add_hotkey` / `remove_hotkey`. | Menus, viewport modes, split viewports and per-object icons still have no API. Asset drag/drop is internal to `BF_Editor` today. |
+| Extension API | `Core/editor_extension.odin` (v14): `add_tool`, dialog routing, log, viewport rect/pointer/active and per-index `viewport_count` / `viewport_info`, one external gizmo target, one viewport pick provider, entity select/add/place/delete/duplicate, a level-sidecar IO handler, an external undo-command bridge (`push_external_command` / `drop_external_commands`), and `add_hotkey` / `remove_hotkey`. | Split panes still need per-index pick/gizmo/icon providers; the renderer has one scene pass. Asset drag/drop is internal to `BF_Editor` today. |
 | Level document | `BF_MapDB` `.bmap`: entities, assets, chunks, lights, hierarchy. Sections are additive. | This is the current level document. It has no brush/spline/terrain/generator records. |
 | Extension data | `BF_Editor_Level` owns `LEVEL_TERRAIN`, `LEVEL_SPLAT`, `LEVEL_SURFACE`/`LEVEL_BRUSH`, graph state, and `.bgraph` files. Terrain, splat and brush layers round-trip through the editor-only `.blevel` sidecar. | Splines and generator records still need `.blevel` sections. |
 | Terrain | Heightfield, grid mesh, sculpt, splat, height curves, auto-LOD. RTIN and Voxel are listed as planned in `Document.odin`. | Do not plan against an RTIN module; there is no such module. |
@@ -177,6 +178,12 @@ identity of a generated item.
   entities. The level extension merges them into its Hierarchy tab for selection and
   details.
 - Opening a level loads `.bmap` then the matching `.blevel`.
+- The sidecar load is part of document identity (`level_doc_refresh`), not only the Open
+  menu action, so the boot map, a play child and an API load all restore their terrain.
+- Save writes the canonical `<project>/<asset_root>` sidecar and mirrors it next to the
+  live `bin/<profile>` map, so a restart's boot map sees the same terrain without waiting
+  for the build watcher. A Save As also updates the cached document path so the sidecar
+  is not dropped by the next identity refresh.
 - `.blevel` is **editor-only authoring data**. It is not loaded by the runtime game build.
 - The runtime/build output remains `.bmap` plus cooked assets.
 - Do not add authoring sections to `.bmap` unless a non-editor runtime consumer appears.
@@ -659,7 +666,8 @@ Configurable hotkeys [done]:
   renders one row each; specs persist in `editor.toml` `[hotkeys]`.
 - [done] Built-ins cover gizmo modes, snapping, delete/duplicate, undo/redo and level
   open/new/save/save-as.
-- [done] Extension point v13: `add_hotkey` / `remove_hotkey`.
+- [done] Extension point v13: `add_hotkey` / `remove_hotkey`; v14 appends
+  `viewport_count` / `viewport_info` for per-viewport routing.
 - [done] Blender-style `1..5` mode hotkeys registered by `BF_Editor_Level` as configurable
   bindings.
 
@@ -670,8 +678,8 @@ Remaining (detailed in §21):
   hotkeys; broader key parser.
 - [ ] Remaining terrain, splat and geometry authoring controls.
 - [ ] Inspector light/component/material editing (needs a MapDB ABI extension).
-- [ ] GLTF-light and invisible-object viewport icons plus a terrain-centre icon.
-- [ ] Blender-style split viewports with per-viewport projection/view/gizmo/overlay.
+- [x] GLTF-light and invisible-object viewport icons plus a terrain-centre icon.
+- [x] Split-viewport ABI and host reporting; renderer multi-view passes remain.
 
 ## 19. Acceptance criteria
 
@@ -813,25 +821,44 @@ and Inspector light editing; P2 geometry/splat authoring; P3 hotkeys and viewpor
   isolate/hide.
 - Viewport context menu (delete/duplicate/visibility) and tooltips on Place/Refresh/filter.
 
-### 21.7 Scene object icons (viewport and hierarchy)
+### 21.7 Scene object icons (viewport and hierarchy) [foundation landed]
 
-- GLTF-imported lights must appear in the Scene Hierarchy and render as billboard light
-  icons in the viewport.
-- A terrain-centre icon for the terrain authoring object.
-- Icons for other invisible/authoring objects (splines, generators, prefab instances,
-  geometry-less lights).
-- There is no icon system today: add an icon/billboard overlay path through the renderer or
-  a layered overlay billboard API; do not reuse the terrain triangle slot.
-- Verify the GLTF import/cook path actually creates `Map_DB_Entity_Desc{has_light}` entities
-  from imported lights before relying on it.
+- [done] `BF_Editor/icons.odin` projects MapDB objects into screen-space billboards
+  over the viewport cell: lights (`L`), prefab instances (`P`) and root nodes with no
+  render model and no children (`A`, the terrain/spline/generator slot). The list
+  rebuilds on `engine_mapdb_revision`; positions are re-projected every frame so a
+  moving light keeps its icon. Icons hide behind the camera, outside the cell, while
+  a graph tab covers the viewport and before a camera exists.
+- [done] The Scene Hierarchy tags the same rows (`[L]`, `[P]`, `[A]`) in
+  `BF_Editor_Level/Hierarchy.odin`, so both surfaces use one vocabulary.
+- [done] Verified the GLTF import path: `BF_MapDB/Import.odin` emits `has_light`
+  `Map_DB_Entity_Desc` entities for `KHR_lights_punctual` nodes in both the separate
+  and merged-geometry paths, so imported lights already reach the hierarchy.
+- [done] No terrain triangle slot is reused; icons are CalcUI rects/labels above the
+  scene and below the gizmo and viewport controls.
+- [ ] Per-icon selection/hover, distance scaling and occlusion fading.
+- [ ] Spline/generator-specific glyphs once those authoring object types exist; the
+  root-authoring `A` slot already covers them.
+- [ ] If hundreds of icons become expensive, replace the UI overlay with a layered
+  renderer billboard pass (the ABI layer path is already available).
 
-### 21.8 Split viewports (Blender-style)
+### 21.8 Split viewports (Blender-style) [ABI foundation landed]
 
-- N independent viewports, each with its own projection (perspective/orthographic),
-  orientation (top/front/side/user), shading/wireframe/debug view, gizmo and overlay state.
-- Per-viewport state must not rely on the single active cell in `editor_viewport_cell_rect`,
-  `editor_sync_scene_clip`, `camera.odin` or `editor_build_viewport_overlay`.
-- Every split gets its own widgets, gizmo and camera controls; selection stays shared.
-- Needs per-viewport pointer/rect routing and per-viewport extension hooks (today the
-  extension API assumes one viewport). This is primarily a host (`BF_Editor`) change; plan
-  the ABI additions before implementation.
+- [done] Core extension point v14 appends `viewport_count` and `viewport_info`, with
+  `Editor_Viewport_Info { rect, visible, focused, projection }`. The ABI is per-index
+  so split panes only grow the count; existing `viewport_rect` / `viewport_pointer`
+  keep their single-cell meaning.
+- [done] `BF_Editor` answers index 0 from the current viewport cell and the active
+  camera projection. No extension has to special-case the split state yet.
+- [ ] BF_GPU still renders one scene pass with one active camera and one normalized
+  scene clip. Independent panes need a renderer ABI that accepts N
+  `{rect, camera}` entries and repeats the scene + post chain per entry (or renders
+  each pane to an offscreen target). This is the blocking piece.
+- [ ] Editor-side layout: N panes with per-pane projection/orientation, debug view,
+  gizmo mode/space and overlay state; splitters; focus follows the last pointer
+  press inside a pane.
+- [ ] Pointer/ray routing: `editor_viewport_ray`, picking, body drag, camera
+  navigation and the shared gizmo read the focused pane instead of
+  `dock_viewport`.
+- [ ] Per-viewport extension hooks: pass the pane index to pick, gizmo and icon
+  providers; keep selection and undo shared.

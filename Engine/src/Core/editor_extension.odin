@@ -12,7 +12,7 @@
 package Core
 
 EDITOR_EXTENSION_POINT_SERVICE_NAME :: "BF_Editor.ExtensionPoint"
-EDITOR_EXTENSION_POINT_VERSION      :: u32(13)
+EDITOR_EXTENSION_POINT_VERSION      :: u32(14)
 
 // Editor_Dock mirrors BF_Editor's DOCK enum. `Default` asks the editor to use
 // the tool's natural cell (Top for extension tools). `Center` docks the panel
@@ -123,6 +123,17 @@ Editor_Pick_Provider :: proc "c" (
 	max_distance: f32,
 	out_entity_index: ^u32,
 ) -> bool
+
+// Editor_Viewport_Info describes one 3D viewport cell. Split viewports publish
+// one entry per pane; until the renderer can draw more than one camera the host
+// reports the single active cell at index 0. `projection` is the editor's
+// Editor_Camera_Projection value (0 perspective, 1..3 fixed orthographic views).
+Editor_Viewport_Info :: struct {
+	rect:       [4]f32,
+	visible:    bool,
+	focused:    bool,
+	projection: u8,
+}
 
 // Editor_Extension_Point is the service BF_Editor exposes. Procs take
 // `instance` so the editor can keep its state out of Core.
@@ -279,4 +290,14 @@ Editor_Extension_Point :: struct {
 	// remove_hotkey drops a binding registered through add_hotkey. Extensions
 	// call it before they unload so a stale callback is never dispatched.
 	remove_hotkey: proc "c" (instance: rawptr, key: Editor_String),
+
+	// Per-viewport routing, appended so the ABI is never reordered. An
+	// extension asks how many viewport cells exist and queries each cell's rect
+	// and focus state. Count is 1 until the host supports split panes.
+	viewport_count: proc "c" (instance: rawptr) -> u32,
+	viewport_info: proc "c" (
+		instance: rawptr,
+		index: u32,
+		out: ^Editor_Viewport_Info,
+	) -> bool,
 }

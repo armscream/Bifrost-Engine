@@ -7,6 +7,20 @@ package Core
 import "core:testing"
 import mth "BF_Math"
 
+@(test)
+test_mat4_project_point_preserves_homogeneous_depth :: proc(t: ^testing.T) {
+	ndc, w := mth.mat4_project_point(mth.MAT4_IDENTITY, {2, 4, 0})
+	testing.expect(t, test_near(ndc[0], 2))
+	testing.expect(t, test_near(ndc[1], 4))
+	testing.expect(t, test_near(w, 1), "identity keeps w at one")
+
+	moved := mth.mat4_from_trs({1, 2, 3}, quaternion(w = 1, x = 0, y = 0, z = 0), {1, 1, 1})
+	ndc, _ = mth.mat4_project_point(moved, {1, 1, 1})
+	testing.expect(t, test_near(ndc[0], 2))
+	testing.expect(t, test_near(ndc[1], 3))
+	testing.expect(t, test_near(ndc[2], 4))
+}
+
 @(private)
 test_near :: proc(a, b: f32) -> bool {
 	return abs(a - b) <= 1e-4
