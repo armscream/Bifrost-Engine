@@ -184,6 +184,15 @@ identity of a generated item.
   live `bin/<profile>` map, so a restart's boot map sees the same terrain without waiting
   for the build watcher. A Save As also updates the cached document path so the sidecar
   is not dropped by the next identity refresh.
+- Section 6 (`TERRAIN_EXTRA`) carries the data that is not part of the rendered surface:
+  the active region id, the brush sequence, per-layer surface rules, and the undeformed
+  base heightfield. On load, `deltas = heights - base`, so sculpting and undo work after
+  a restart; an older file without the section folds its saved surface into the base.
+- The material graph is a separate `.bgraph` asset. Its path round-trips in the terrain
+  section and a document load re-loads that graph and re-applies it to the terrain
+  pipeline; a missing or rejected graph falls back to the prototype surface rather than
+  leaving the previous document's shader active. A level save flushes a bound, applied
+  graph to its asset first, so the path restored later points at the edits the user saw.
 - `.blevel` is **editor-only authoring data**. It is not loaded by the runtime game build.
 - The runtime/build output remains `.bmap` plus cooked assets.
 - Do not add authoring sections to `.bmap` unless a non-editor runtime consumer appears.
