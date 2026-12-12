@@ -628,6 +628,7 @@ emit_terrain_fragment :: proc(m: ^Material, allocator := context.allocator) -> s
 	fmt.sbprintln(&out, "    TerrainDecalBuffer decals;")
 	fmt.sbprintln(&out, "    uvec2 pad;")
 	fmt.sbprintln(&out, "    vec4 decal;")
+	fmt.sbprintln(&out, "    vec4 bounds;")
 	fmt.sbprintln(&out, "};")
 	fmt.sbprintln(&out, "layout(push_constant) uniform PushConstants {")
 	fmt.sbprintln(&out, "    TerrainRootBuffer terrain;")
@@ -713,6 +714,11 @@ emit_terrain_fragment :: proc(m: ^Material, allocator := context.allocator) -> s
 	}
 
 	fmt.sbprintln(&out, "void main() {")
+	// Clip the clipmap surface to the authored world rectangle, matching the
+	// static Terrain.frag so generated materials stop at the authored extent too.
+	fmt.sbprintln(&out, "    vec4 bf_bounds = pc.terrain.bounds;")
+	fmt.sbprintln(&out, "    if (v_world.x < bf_bounds.x || v_world.z < bf_bounds.y ||")
+	fmt.sbprintln(&out, "        v_world.x > bf_bounds.z || v_world.z > bf_bounds.w) discard;")
 	if has_pom {
 		fmt.sbprintln(&out, "    vec2 bf_uv = bf_pom(v_uv, vec3(pc.eye_xy, pc.eye_z), v_world);")
 	} else {
