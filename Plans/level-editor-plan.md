@@ -19,6 +19,16 @@ glTF-independent cook API, `Asset_ID` on MapDB entities, `UI_Pointer_State` whee
 bits, host multi-selection, map-free preview mode, non-debug layered preview meshes, and the
 merged authoring hierarchy.
 
+**Landed (2026-12-12):** Editor tooltip ABI and the first coverage pass, plus configurable
+hotkeys. `UI_Widget_Service` gained an append-only `set_tooltip` (v20); BF_UI clones the
+text and calls `GUI.Widget_Set_Tooltip`; `ui_tooltip` / `level_tip` wrappers now cover the
+Level panel sections, the Mode combo, the Scene Hierarchy and the Inspector. Hotkeys are a
+configurable table in `BF_Editor/hotkeys.odin` rendered in Editor Settings and persisted
+under `editor.toml` `[hotkeys]`; extension point v13 adds `add_hotkey` / `remove_hotkey`;
+`BF_Editor_Level` registers Blender-style `1..5` mode shortcuts. Terrain mesh methods other
+than Default stay selectable but disable Generate with an explanatory tooltip. All remaining
+tooltip, hotkey, panel, Inspector, icon and viewport work is catalogued in §21.
+
 ## 1. Purpose
 
 Build the level authoring environment inside the existing **BF_Editor_Level extension**.
@@ -34,13 +44,15 @@ greenfield "Level Editing Extension" or a new "Level Authoring SDK".
 | Area | Current state | Consequence for this plan |
 | --- | --- | --- |
 | Editor shell | `BF_Editor` module. Docks panels, owns camera, selection, Inspector, Viewport, Asset Browser, Folder Tree, Terminal and Play. | Level authoring is an extension of this, not a replacement. |
-| Extension API | `Core/editor_extension.odin` (v11): `add_tool`, dialog routing, log, viewport rect/pointer/active, one external gizmo target, one viewport pick provider, entity select/add/place/delete/duplicate, a level-sidecar IO handler, and an external undo-command bridge (`push_external_command` / `drop_external_commands`). | Menus, viewport modes, multi-selection and layered mesh overlays still have no API. Asset drag/drop is internal to `BF_Editor` today. |
+| Extension API | `Core/editor_extension.odin` (v13): `add_tool`, dialog routing, log, viewport rect/pointer/active, one external gizmo target, one viewport pick provider, entity select/add/place/delete/duplicate, a level-sidecar IO handler, an external undo-command bridge (`push_external_command` / `drop_external_commands`), and `add_hotkey` / `remove_hotkey`. | Menus, viewport modes, split viewports and per-object icons still have no API. Asset drag/drop is internal to `BF_Editor` today. |
 | Level document | `BF_MapDB` `.bmap`: entities, assets, chunks, lights, hierarchy. Sections are additive. | This is the current level document. It has no brush/spline/terrain/generator records. |
 | Extension data | `BF_Editor_Level` owns `LEVEL_TERRAIN`, `LEVEL_SPLAT`, `LEVEL_SURFACE`/`LEVEL_BRUSH`, graph state, and `.bgraph` files. Terrain, splat and brush layers round-trip through the editor-only `.blevel` sidecar. | Splines and generator records still need `.blevel` sections. |
 | Terrain | Heightfield, grid mesh, sculpt, splat, height curves, auto-LOD. RTIN and Voxel are listed as planned in `Document.odin`. | Do not plan against an RTIN module; there is no such module. |
 | Brushes | `LEVEL_BRUSH` stores primitives / convex planes; `Brush.odin` derives world-space vertices, edges and faces, and the wireframe overlay is built from that topology. There are no face records yet. | CSG booleans, per-face material/UVs, primitive editing UI, mesh/collision output and the build pipeline are still pending. |
 | Hierarchy | `BF_Editor_Level/Hierarchy.odin` mirrors MapDB roots/children only. | No layers, groups, folders, visibility, lock, search or multi-select; level authoring objects cannot appear in the tree until the extension merges them. |
-| Inspector | `BF_Editor/selection.odin`: one MapDB entity, name, position, rotation, scale, model, chunk. | No component inspector, no extension-object inspector and no multi-object editing. Level tools need their own details panel. |
+| Inspector | `BF_Editor/selection.odin`: one MapDB entity, name, position, rotation, scale, model, chunk, plus render-model culling/LOD controls. | No light, component, material or render-model editing, no parenting UI and no multi-object editing: `Map_DB_Service_ABI` only exposes name/transform/parent plus add/remove. Level tools need their own details panel. |
+| Tooltips | ABI v20: `UI_Widget_Service.set_tooltip` clones text into BF_UI and calls `GUI.Widget_Set_Tooltip`; `ui_tooltip` / `level_tip` wrappers. First batch covers the Level panel sections, Mode combo, Scene Hierarchy and Inspector rows. | Viewport overlay, menu and Asset Browser tooltips still pending. |
+| Hotkeys | Configurable table in `BF_Editor/hotkeys.odin`; the Editor Settings dialog renders, validates and persists every row in `editor.toml` `[hotkeys]`. Extension point v13 exposes `add_hotkey` / `remove_hotkey`. Blender-style `1..5` mode shortcuts register from `BF_Editor_Level`. | Focus/view/gizmo/brush hotkeys, menu accelerator labels and a broader key parser are pending. |
 | Gizmo | `BF_Editor` owns one gizmo. An extension can publish exactly one external object through `set_gizmo_object`. | Host MapDB multi-object drags need new API. Extension-owned objects (brushes, spline points, generators) can use one external gizmo with an extension-local selection and group delta. |
 | Viewport | Perspective and orthographic camera support exists in `BF_GPU`. The editor camera has a perspective free-fly mode plus fixed-axis top/front/side views with a projection picker, MMB pan and keyboard zoom. Extensions can read `active_camera_view_proj` and the viewport rect/pointer. | Mouse-wheel zoom still needs a wheel query; prefer appending `wheel` and modifier bits to `UI_Pointer_State`, which already receives CalcUI wheel/key events. |
 | Overlays | Layered line buffers (`overlay_layer_lines_set/clear`, layers 0–7; layer 0 is the original `overlay_lines_set`) plus one global triangle list (`overlay_mesh_set`), scene-clipped. Terrain owns the triangle slot and the triangle path is terrain-specific and `ODIN_DEBUG`-only. | PCG can preview lines in its own layer. A foliage/PCG/brush preview triangle mesh needs a non-debug layered mesh API; this is a locked prerequisite, not a map-free workaround. |
@@ -630,6 +642,37 @@ Do not describe collision/LOD/streaming generation as if it already exists.
 - Socket authoring and queries.
 - Collision/nav/streaming build pipeline.
 
+### Phase 10 — Editor UX: tooltips, hotkeys, panels, viewport
+
+Tooltips [done]:
+
+- [done] Append `set_tooltip` to `UI_Widget_Service` (v20, append-only); BF_UI clones the
+  text and calls `GUI.Widget_Set_Tooltip`.
+- [done] `ui_tooltip` / `level_tip` wrappers; first coverage across the Level panel
+  sections, Mode combo, Scene Hierarchy and Inspector rows.
+- [done] Disabled controls explain their mode gating; unimplemented terrain mesh methods
+  keep Generate disabled with an explanatory tooltip.
+
+Configurable hotkeys [done]:
+
+- [done] `BF_Editor/hotkeys.odin`: one table for core and extension actions; Editor Settings
+  renders one row each; specs persist in `editor.toml` `[hotkeys]`.
+- [done] Built-ins cover gizmo modes, snapping, delete/duplicate, undo/redo and level
+  open/new/save/save-as.
+- [done] Extension point v13: `add_hotkey` / `remove_hotkey`.
+- [done] Blender-style `1..5` mode hotkeys registered by `BF_Editor_Level` as configurable
+  bindings.
+
+Remaining (detailed in §21):
+
+- [ ] Viewport overlay, menu and Asset Browser tooltips; accelerator labels on menu items.
+- [ ] Focus/frame, camera-view, gizmo-space/pivot/grid, terrain-brush and Escape-cancel
+  hotkeys; broader key parser.
+- [ ] Remaining terrain, splat and geometry authoring controls.
+- [ ] Inspector light/component/material editing (needs a MapDB ABI extension).
+- [ ] GLTF-light and invisible-object viewport icons plus a terrain-centre icon.
+- [ ] Blender-style split viewports with per-viewport projection/view/gizmo/overlay.
+
 ## 19. Acceptance criteria
 
 - A level opens as `.bmap` + editor-only `.blevel` and all authoring data round-trips.
@@ -677,3 +720,118 @@ Remaining:
 3. Location and ownership of the extracted cook library (`Shared/Asset_Cook` recommended).
 4. Prefab instance placement UI and the per-component override model.
 5. Host MapDB multi-selection and multi-gizmo API design in `BF_Editor`.
+6. Editor UX completion — tooltips, hotkeys, panel controls, Inspector, object icons and
+   split viewports. Tracked in §21.
+
+## 21. Editor UX remaining work
+
+Priority order: P0 finish tooltip coverage and fix misleading labels; P1 terrain authoring
+and Inspector light editing; P2 geometry/splat authoring; P3 hotkeys and viewport controls.
+
+### 21.1 Tooltips still to add
+
+- Viewport overlay: projection combo, the View/debug-view button (show the active view name),
+  the Transform combo, the Snap combo (state that it only affects translate, plus rotate and
+  scale snap), and Freeze.
+- Menu items, Asset Browser Place/Refresh/filter controls, and the hierarchy Add/Mesh
+  controls.
+- Newly added controls keep the same ABI path (`set_tooltip`, cloned text).
+- Remove misleading labels: `.bmat` reads only a base-colour override; the View button should
+  show the active debug view; Snap only affects translate; "Stamp" names two different tools.
+
+### 21.2 Hotkeys still to add or fix
+
+- Focus/frame selection and frame-all.
+- Camera-view shortcuts (perspective/Top/Front/Side) and debug-view/mode shortcuts.
+- Gizmo space (World/Local), pivot mode and grid toggle.
+- Terrain brush selection and brush size/strength (`[` / `]`).
+- Escape to cancel a gizmo drag or terrain stroke.
+- Menu accelerator labels driven by the current binding.
+- Broaden the parser to punctuation and numpad keys, or correct the on-screen hint.
+- Camera movement keys are hard-coded input actions; make them rebindable or document them.
+
+### 21.3 Level Tools panel — implemented but not exposed
+
+- Terrain lifecycle: Blank/new terrain, Clear, Delete, Regenerate from source and Reload
+  source (`level_terrain_reserve/clear/free`, `level_terrain_set_source`).
+- Region management: selector/list, duplicate, rename and resize after creation
+  (`level_terrain_region_set_active`; Add/Remove/Next already exist).
+- Sculpt noise: amplitude, frequency, octaves and seed. The `Terrain_Brush_Command` fields
+  exist but the editor never sets them, so noise is always off.
+- Squash rim: offset, width and gain. These are never set, so Squash currently behaves like
+  Lower with a different profile.
+- Sculpt depth cap and per-layer surface rules (softness, max depth) through
+  `level_terrain_set_surface_rule`.
+- Decal authoring: radius, depth, strength, orientation and a Track/Drag tool; decal undo
+  (Stamp/Clear push no undo command today).
+- Splat resolution (`level_splat_reserve`); per-layer clear/erase/invert (Fill and Reset
+  exist).
+- Bind an existing material graph (Browse/Bind/Unbind); the material box is read-only today.
+- Brush fill/wire visibility toggles, a dedicated terrain grid toggle, and terrain collider
+  status/toggle.
+- Prefab authoring UI; the `Prefab.odin` create/add-node/save/load/unpack API has no UI.
+
+### 21.4 Geometry section
+
+- Brush position/rotation/scale fields and/or gizmo editing (records already carry them).
+- Cylinder sides and stair step count.
+- Brush texture/material assignment.
+- Duplicate brush.
+- Clip and Subtract (`level_brush_clip`, `level_brush_subtract` exist, no UI).
+- Convex brush creation (`level_brush_add_convex`; `.Convex` is not in `LEVEL_BRUSH_TYPES`).
+- Brush visibility.
+
+### 21.5 Inspector
+
+- Light editing (colour, intensity, range, cone, cast shadow). It is read-only today and
+  needs a `Map_DB_Service_ABI` extension; the ABI only exposes name/transform/parent plus
+  add/remove.
+- Component list and add-component.
+- Material and render-model replacement.
+- Parenting field and hierarchy drag-reparent (`engine_mapdb_set_entity_parent` exists but is
+  unexposed).
+- Multi-selection: show "N selected" and edit shared values (it always reads the primary).
+- Euler-degree rotation display/toggle (rotation is quaternion XYZW only).
+- Transform conveniences: reset/zero, copy/paste and a local/world field indicator.
+- Units, ranges and the meaning of zero for transform/LOD fields.
+- Visibility / enabled / static flags (needs ABI).
+
+### 21.6 Viewport controls/widgets
+
+- Show the active debug-view name on the View button and tooltip every debug view (Hi-Z,
+  Meshlet, Custom, Culling Bounds, …).
+- Gizmo space World/Local toggle (hard-coded World today).
+- Pivot mode choice (currently the selection bounds centre).
+- Multi-selection rotate/scale currently affects only the primary; extend to all and
+  indicate it.
+- Rotate/scale snap intervals (`snap_rotate_deg`, `snap_scale`) have no UI.
+- Gizmo size control.
+- Focus/frame-selected and frame-all; on-screen camera hints.
+- Perspective pan (ortho-only today).
+- Camera speed and mouse sensitivity settings (fixed 12.0 / 0.003).
+- Selection: marquee/box select, select-all, overlap cycling, hierarchy multi-select and
+  isolate/hide.
+- Viewport context menu (delete/duplicate/visibility) and tooltips on Place/Refresh/filter.
+
+### 21.7 Scene object icons (viewport and hierarchy)
+
+- GLTF-imported lights must appear in the Scene Hierarchy and render as billboard light
+  icons in the viewport.
+- A terrain-centre icon for the terrain authoring object.
+- Icons for other invisible/authoring objects (splines, generators, prefab instances,
+  geometry-less lights).
+- There is no icon system today: add an icon/billboard overlay path through the renderer or
+  a layered overlay billboard API; do not reuse the terrain triangle slot.
+- Verify the GLTF import/cook path actually creates `Map_DB_Entity_Desc{has_light}` entities
+  from imported lights before relying on it.
+
+### 21.8 Split viewports (Blender-style)
+
+- N independent viewports, each with its own projection (perspective/orthographic),
+  orientation (top/front/side/user), shading/wireframe/debug view, gizmo and overlay state.
+- Per-viewport state must not rely on the single active cell in `editor_viewport_cell_rect`,
+  `editor_sync_scene_clip`, `camera.odin` or `editor_build_viewport_overlay`.
+- Every split gets its own widgets, gizmo and camera controls; selection stays shared.
+- Needs per-viewport pointer/rect routing and per-viewport extension hooks (today the
+  extension API assumes one viewport). This is primarily a host (`BF_Editor`) change; plan
+  the ABI additions before implementation.

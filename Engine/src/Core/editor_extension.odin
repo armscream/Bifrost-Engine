@@ -12,7 +12,7 @@
 package Core
 
 EDITOR_EXTENSION_POINT_SERVICE_NAME :: "BF_Editor.ExtensionPoint"
-EDITOR_EXTENSION_POINT_VERSION      :: u32(12)
+EDITOR_EXTENSION_POINT_VERSION      :: u32(13)
 
 // Editor_Dock mirrors BF_Editor's DOCK enum. `Default` asks the editor to use
 // the tool's natural cell (Top for extension tools). `Center` docks the panel
@@ -262,4 +262,21 @@ Editor_Extension_Point :: struct {
 	// Returns false before the renderer is available.
 	set_preview_mode: proc "c" (instance: rawptr, active: bool) -> bool,
 	preview_mode: proc "c" (instance: rawptr) -> bool,
+
+	// add_hotkey registers a configurable shortcut that Editor Settings lists and
+	// persists in editor.toml. The editor clones key/label/default_spec, so the
+	// caller's strings are only needed for the call. Re-registering the same key
+	// updates its label, default and callback without adding a duplicate.
+	add_hotkey: proc "c" (
+		instance: rawptr,
+		key: Editor_String,
+		label: Editor_String,
+		default_spec: Editor_String,
+		callback: UI_Widget_Pressed,
+		user: rawptr,
+	) -> bool,
+
+	// remove_hotkey drops a binding registered through add_hotkey. Extensions
+	// call it before they unload so a stale callback is never dispatched.
+	remove_hotkey: proc "c" (instance: rawptr, key: Editor_String),
 }

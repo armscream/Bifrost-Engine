@@ -11,7 +11,7 @@
 package Core
 
 UI_WIDGET_SERVICE_NAME    :: "BF_UI.Widgets"
-UI_WIDGET_SERVICE_VERSION :: u32(19)
+UI_WIDGET_SERVICE_VERSION :: u32(20)
 
 // UI_Asset_Kind selects the icon an asset-grid tile draws. It mirrors
 // CalcUI's Asset_Kind; the editor maps its browser kinds onto it.
@@ -647,4 +647,15 @@ UI_Widget_Service :: struct {
 	split_button_selected: proc(instance: rawptr, ctx_raw: rawptr, widget: u64) -> i32,
 	split_button_select: proc(instance: rawptr, ctx_raw: rawptr, widget: u64, index: i32),
 	split_button_open: proc(instance: rawptr, ctx_raw: rawptr, widget: u64) -> bool,
+
+	// set_tooltip sets the text shown after the pointer rests on a widget. The
+	// facade owns a copy, so callers may pass a temporary string. An empty text
+	// clears the tooltip.
+	set_tooltip: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		text: [^]u8,
+		text_len: u32,
+	),
 }
