@@ -43,12 +43,26 @@ Cook_Model_Mesh :: struct {
 	material_index:  u32,
 }
 
-// Cook_Skeleton_Joint is one joint of a cooked `.bSK` rig.
+// Cook_Model_Node is one named transform of a static model, cooked for socket
+// resolution. `name` is borrowed by cook_write_bmodel; `parent` is an index
+// into the model's node array, or COOK_NODE_ROOT for a root.
+COOK_NODE_ROOT :: u32(0xFFFFFFFF)
+Cook_Model_Node :: struct {
+	name:     string,
+	parent:   u32,
+	position: [3]f32,
+	rotation: [4]f32,
+	scale:    [3]f32,
+}
+
+// Cook_Skeleton_Joint is one joint of a cooked `.bSK` rig. `name` is the source
+// node name (usually the glTF node name) and is borrowed by cook_write_bsk.
 Cook_Skeleton_Joint :: struct {
 	node_index:   u32,
 	parent:       u32,
 	local:        mth.Mat4,
 	inverse_bind: mth.Mat4,
+	name:         string,
 }
 
 // Cook_Skeleton is the cooked rig shared by a skinned mesh and its clips.

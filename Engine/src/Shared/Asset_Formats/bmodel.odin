@@ -14,6 +14,7 @@
 //   4 MODEL_MESHES  BMODEL_Mesh[mesh_count], grouped by model.mesh_offset
 //   5 SKELETONS     BMODEL_Skeleton[model_count] (optional)
 //   6 IMPORT_SRC    BMODEL_Import_Source (optional)
+//   7 NODES         BMODEL_Node[node_count] (optional; named sockets on static models)
 //
 // The baked model name is derived from the glTF mesh name so the map, the
 // converter, and the loader cannot disagree.
@@ -25,7 +26,7 @@ import "base:runtime"
 BMODEL_MAGIC :: [4]u8{'B', 'M', 'O', 'D'}
 
 BMODEL_VERSION_MAJOR :: u32(1)
-BMODEL_VERSION_MINOR :: u32(2)
+BMODEL_VERSION_MINOR :: u32(3)
 BMODEL_VERSION_PATCH :: u32(0)
 
 BMODEL_VERSION :: u32(
@@ -50,6 +51,10 @@ BMODEL_SECTION_SKELETONS :: u32(5)
 // IMPORT_SOURCE is additive: it names the scene (glTF/GLB) this model was
 // cooked from, so the editor can reimport/regenerate LODs without asking.
 BMODEL_SECTION_IMPORT_SOURCE :: u32(6)
+// NODES is additive: a named node hierarchy for static models so a socket can
+// be resolved to a node transform. Skinned models use the .bSK joint names
+// instead. Readers skip it when absent.
+BMODEL_SECTION_NODES :: u32(7)
 
 BMODEL_File_Header :: File_Header
 BMODEL_Section_Header :: Section_Header
@@ -77,6 +82,17 @@ BMODEL_Import_Source :: struct #packed {
 	source_offset: u32,
 }
 
+// BMODEL_Node is one named transform of a static model. `parent` indexes the
+// same array (BMODEL_NODE_ROOT for a root). `rotation` is xyzw.
+BMODEL_NODE_ROOT :: u32(0xFFFFFFFF)
+BMODEL_Node :: struct #packed {
+	name_offset: u32,
+	parent:      u32,
+	position:    [3]f32,
+	rotation:    [4]f32,
+	scale:       [3]f32,
+}
+
 BMODEL_Mesh :: struct #packed {
 	bmesh_source_offset:    u32,
 	material_source_offset: u32,
@@ -99,6 +115,7 @@ Bmodel_View :: struct {
 	models:               []BMODEL_Model,
 	meshes:               []BMODEL_Mesh,
 	skeletons:            []BMODEL_Skeleton,
+	nodes:                []BMODEL_Node,
 	// import_source_offset points into STRINGS when the file carries an
 	// IMPORT_SOURCE section; has_import_source guards the empty case because
 	// offset 0 is a valid string-table entry (the model name).
@@ -170,6 +187,17 @@ bmodel_view_parse :: proc(
 
 	view.strings = container_section(&container, BMODEL_SECTION_STRINGS)
 
+	// Optional named nodes (static sockets). Missing = no sockets.
+	if node_bytes := container_section(&container, BMODEL_SECTION_NODES); len(node_bytes) > 0 {
+		if len(node_bytes) % size_of(BMODEL_Node) != 0 {
+			bmodel_view_destroy(&view)
+			return {}, false
+		}
+		node_count := len(node_bytes) / size_of(BMODEL_Node)
+		view.nodes = make([]BMODEL_Node, node_count, allocator)
+		runtime.mem_copy(raw_data(view.nodes), raw_data(node_bytes), len(node_bytes))
+	}
+
 	// Validate every model's mesh range exactly once.
 	for model in view.models {
 		if int(model.mesh_offset) + int(model.mesh_count) > mesh_count {
@@ -185,6 +213,7 @@ bmodel_view_destroy :: proc(view: ^Bmodel_View) {
 	if view.models != nil do delete(view.models, view.allocator)
 	if view.meshes != nil do delete(view.meshes, view.allocator)
 	if view.skeletons != nil do delete(view.skeletons, view.allocator)
+	if view.nodes != nil do delete(view.nodes, view.allocator)
 	container_destroy(&view.container, view.allocator)
 	view^ = {}
 }
@@ -213,4 +242,19 @@ bmodel_import_source :: proc(view: ^Bmodel_View) -> string {
 bmodel_skeleton_source :: proc(view: ^Bmodel_View, model_index: int) -> string {
 	if view == nil || model_index < 0 || model_index >= len(view.skeletons) do return ""
 	return string_at(view.strings, view.skeletons[model_index].source_offset)
+}
+
+// bmodel_node_name returns a named node's source name, or "".
+bmodel_node_name :: #force_inline proc(view: ^Bmodel_View, node_index: int) -> string {
+	if view == nil || node_index < 0 || node_index >= len(view.nodes) do return ""
+	return string_at(view.strings, view.nodes[node_index].name_offset)
+}
+
+// bmodel_find_node resolves a socket/node name to its index, or -1.
+bmodel_find_node :: proc(view: ^Bmodel_View, name: string) -> int {
+	if view == nil || len(name) == 0 do return -1
+	for _, node in view.nodes {
+		if bmodel_node_name(view, node) == name do return node
+	}
+	return -1
 }

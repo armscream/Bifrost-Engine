@@ -35,13 +35,13 @@ engine_sdk_bind_registry :: proc(registry: ^Service_Registry) {
 @(private)
 SDK_BOUND_REGISTRY: ^Service_Registry
 
-@(private)
+@(private="package")
 sdk_service_registry :: proc() -> ^Service_Registry {
 	if SDK_BOUND_REGISTRY != nil do return SDK_BOUND_REGISTRY
 	return &GLOBAL_SERVICE_REGISTRY
 }
 
-@(private)
+@(private="package")
 service_abi :: proc(name: string, $T: typeid) -> ^T {
 	registry := sdk_service_registry()
 	handle, found := service_find(registry, name)
@@ -332,7 +332,11 @@ Map_DB_Terrain_Info :: struct {
 	cell_size:    f32,
 	height_scale: f32,
 	origin:       [3]f32,
-	samples:      u32, // (cells + 1)^2
+	samples:      u32, // (cells + 1)^2; 0 for a tiled section
+	// tiled is true when the terrain lives in the paged TERRAIN_TILES section.
+	// `samples` is 0 then: callers must use engine_mapdb_terrain_source instead
+	// of materializing the whole field.
+	tiled:        bool,
 }
 
 // Map_DB_Service_ABI is the engine-side mirror of
@@ -397,6 +401,16 @@ Map_DB_Service_ABI :: struct {
 	set_terrain:   proc(cells: u32, cell_size, height_scale: f32, origin: [3]f32, heights: [^]f32) -> bool,
 	terrain_info:  proc(out: ^Map_DB_Terrain_Info) -> bool,
 	terrain_copy:  proc(heights: [^]f32, samples: u32) -> bool,
+	// terrain_source fills a tiled-source descriptor backed by the loaded
+	// document's paged TERRAIN_TILES section (section 11). The renderer pages
+	// tiles from it instead of materializing the whole field. False when the map
+	// has no tiled section. The descriptor's `user` handle stays valid until the
+	// map is released; clear the renderer terrain before releasing the map.
+	terrain_source: proc(out: ^Terrain_Source_Desc) -> bool,
+	// terrain_materialize copies the whole terrain (flat or tiled) into
+	// `heights`, which must hold (cells + 1)^2 samples. Tiled maps are sampled
+	// at their finest mip; the editor uses this up to its materialize cap.
+	terrain_materialize: proc(heights: [^]f32, samples: u32) -> bool,
 }
 
 // map_db_service resolves the BF_MapDB.Service handle from the
@@ -538,6 +552,24 @@ engine_mapdb_terrain_copy :: proc(heights: [^]f32, samples: u32) -> bool {
 	svc := map_db_service()
 	if svc == nil || svc.terrain_copy == nil do return false
 	return svc.terrain_copy(heights, samples)
+}
+
+// engine_mapdb_terrain_source fills a tiled terrain source descriptor for the
+// loaded map, or returns false when the map's terrain is not tiled.
+engine_mapdb_terrain_source :: proc(out: ^Terrain_Source_Desc) -> bool {
+	svc := map_db_service()
+	if svc == nil || svc.terrain_source == nil do return false
+	return svc.terrain_source(out)
+}
+
+// engine_mapdb_terrain_materialize copies the loaded terrain (flat or tiled)
+// into `heights`, which must hold (cells + 1)^2 samples. Editor authoring uses
+// this for tiled maps that fit the materialize cap; the runtime publishes the
+// source instead.
+engine_mapdb_terrain_materialize :: proc(heights: [^]f32, samples: u32) -> bool {
+	svc := map_db_service()
+	if svc == nil || svc.terrain_materialize == nil do return false
+	return svc.terrain_materialize(heights, samples)
 }
 
 //* DOCUMENT MUTATION (DP1)
@@ -1589,14 +1621,62 @@ Overlay_Line_Vertex :: struct {
 // shared micro-decal layer. BF_GPU asserts against this value.
 TERRAIN_MAX_INSTANCES :: 16
 
+// TERRAIN_SOURCE_MAX_MIPS bounds a tiled terrain source's mip count. A 40 km
+// world needs ~16 (1, 2, 4, ... 32768 cells per sample).
+TERRAIN_SOURCE_MAX_MIPS :: 24
+
+// Terrain_Source_Format is the on-disk sample encoding of a tiled mip. U16 is
+// per-tile min/max quantized; F32 is lossless (used by the test oracle).
+Terrain_Source_Format :: enum u32 {
+	F32 = 0,
+	U16 = 1,
+}
+
+// Terrain_Source_Mip describes one resolution level of a tiled terrain source.
+// Tiles are `tile_cells + overlap` samples square (overlap = 1 makes each tile
+// self-contained for block sampling at its edge). `step` is the sample spacing
+// in authored cells (a power of two); a level-L height block selects the mip
+// with the largest step <= 2^L.
+Terrain_Source_Mip :: struct {
+	step:      u32,
+	tile_cells: u32,
+	tiles_x:   u32,
+	tiles_z:   u32,
+	overlap:   u32,
+	format:    Terrain_Source_Format,
+	tile_count: u32,
+}
+
+// Terrain_Source_Read_Tile decodes tile `tile` of `mip` into `out`, which holds
+// `(tile_cells + overlap)^2` row-major f32 samples. It runs on the terrain build
+// worker, so it must not allocate or touch renderer state.
+Terrain_Source_Read_Tile :: proc(user: rawptr, mip, tile: u32, out: [^]f32) -> bool
+
+// Terrain_Source_Desc is a random-access tiled height source. `read_tile`
+// resolves a tile on demand; the renderer keeps only a bounded cache of decoded
+// tiles in RAM.
+Terrain_Source_Desc :: struct {
+	version:      u32,
+	cells:        u32,
+	cell_size:    f32,
+	height_scale: f32,
+	origin:       [3]f32,
+	mip_count:    u32,
+	mips:         [TERRAIN_SOURCE_MAX_MIPS]Terrain_Source_Mip,
+	read_tile:    Terrain_Source_Read_Tile,
+	user:         rawptr,
+}
+
 // Terrain_Mesh_Desc publishes one authored terrain region to a renderer instance.
-// It is a whole-world height field: the renderer builds a camera-centred clipmap
-// from `heights` and generates positions, normals and LOD transitions on the GPU.
-// The world's chunk grid (project Spatial_Settings) is independent: terrain
-// geometry does not carry or consume authored tile topology.
+// It is either a whole-world height field or, for large worlds, a tiled source:
+// the renderer builds a camera-centred clipmap from it and generates positions,
+// normals and LOD transitions on the GPU. The world's chunk grid (project
+// Spatial_Settings) is independent: terrain geometry does not carry or consume
+// authored tile topology.
 Terrain_Mesh_Desc :: struct {
 	// heights is a `height_width x height_width` row-major sample grid
 	// (`cells + 1` per axis): the single source of truth for terrain geometry.
+	// Ignored when `source` is non-nil.
 	heights:      [^]f32,
 	height_width: u32,
 	cell_size:    f32,
@@ -1604,6 +1684,10 @@ Terrain_Mesh_Desc :: struct {
 	origin:       [3]f32,
 	lod_distance: f32,
 	auto_lod:     bool,
+	// source, when non-nil, makes the renderer page tiles from a tiled height
+	// source instead of copying `heights`. Used for worlds too large to hold in
+	// RAM (e.g. 40 km at 2 m).
+	source:       ^Terrain_Source_Desc,
 }
 
 // LOD_DISTANCE_SLOTS is the number of per-asset LOD ranges the renderer's model
@@ -1817,6 +1901,18 @@ Renderer_Service_ABI :: struct {
 	// reordered; call it before set_terrain_shader_source so one apply carries
 	// both sources.
 	set_terrain_depth_shader_source: proc(source: [^]u8, len: u32) -> bool,
+	// Socket attachment, appended so the ABI is never reordered. A socket is a
+	// named transform on a mesh (a joint for a skinned model, a named node for a
+	// static model). socket_world_transform resolves it to a world matrix;
+	// set_entity_world_transform overrides a rendered entity's transform for the
+	// frame so an attached entity follows the socket. Both are optional; callers
+	// must nil-check them.
+	socket_world_transform:     proc(entity: Entity_Handle, socket: string, out: ^[16]f32) -> bool,
+	set_entity_world_transform: proc(
+		entity: Entity_Handle,
+		world: ^[16]f32,
+		preserve_scale: bool,
+	) -> bool,
 }
 
 @(private)
@@ -1999,6 +2095,21 @@ engine_renderer_get_culling_debug_frozen :: proc() -> bool {
 	svc := renderer_service()
 	if svc == nil || svc.get_culling_debug_frozen == nil do return false
 	return svc.get_culling_debug_frozen()
+}
+
+// engine_renderer_terrain_mesh_set_at publishes a terrain region (a height
+// field or a tiled source) to a renderer instance. The runtime game path uses
+// this to mount a large .bmap terrain without materializing it.
+engine_renderer_terrain_mesh_set_at :: proc(index: u32, desc: ^Terrain_Mesh_Desc) -> bool {
+	svc := renderer_service()
+	if svc == nil || svc.terrain_mesh_set_at == nil do return false
+	return svc.terrain_mesh_set_at(index, desc)
+}
+
+engine_renderer_terrain_mesh_clear :: proc() {
+	svc := renderer_service()
+	if svc == nil || svc.terrain_mesh_clear == nil do return
+	svc.terrain_mesh_clear()
 }
 
 engine_renderer_get_debug_view :: proc() -> Debug_View {

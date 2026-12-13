@@ -38,6 +38,7 @@ cook_write_bmodel :: proc(
 	meshes: []Cook_Model_Mesh,
 	skeleton_source: string = "",
 	import_source: string = "",
+	nodes: []Cook_Model_Node = nil,
 ) -> (ok: bool, message: string) {
 	group := Cook_Model_Group {
 		name       = model_name,
@@ -45,7 +46,7 @@ cook_write_bmodel :: proc(
 		bounds_max = model_bounds_max,
 		meshes     = meshes,
 	}
-	return cook_write_bmodel_groups(path, {group}, skeleton_source, import_source)
+	return cook_write_bmodel_groups(path, {group}, skeleton_source, import_source, nodes)
 }
 
 // cook_write_bmodel_groups serializes a manifest with one BMODEL_Model per
@@ -56,6 +57,7 @@ cook_write_bmodel_groups :: proc(
 	groups: []Cook_Model_Group,
 	skeleton_source: string = "",
 	import_source: string = "",
+	nodes: []Cook_Model_Node = nil,
 ) -> (ok: bool, message: string) {
 	mesh_total := 0
 	for group in groups do mesh_total += len(group.meshes)
@@ -126,6 +128,21 @@ cook_write_bmodel_groups :: proc(
 		import_record.source_offset = string_table_add(&strings, import_source)
 	}
 
+	// Named static nodes let a socket resolve to a node transform.
+	node_records := make([]formats.BMODEL_Node, len(nodes), context.allocator)
+	defer delete(node_records)
+	for node, i in nodes {
+		name_off: u32
+		if len(node.name) > 0 do name_off = string_table_add(&strings, node.name)
+		node_records[i] = formats.BMODEL_Node {
+			name_offset = name_off,
+			parent      = node.parent,
+			position    = node.position,
+			rotation    = node.rotation,
+			scale       = node.scale,
+		}
+	}
+
 	file_flags := formats.BMODEL_FLAG_LITTLE_ENDIAN
 	if any_skin {
 		file_flags |= formats.BMODEL_FLAG_SKINNED
@@ -156,6 +173,12 @@ cook_write_bmodel_groups :: proc(
 		append(&sections, formats.Container_Section_Data{
 			id = formats.BMODEL_SECTION_IMPORT_SOURCE,
 			data = mem.ptr_to_bytes(&import_record),
+		})
+	}
+	if len(node_records) > 0 {
+		append(&sections, formats.Container_Section_Data{
+			id = formats.BMODEL_SECTION_NODES,
+			data = mem.slice_to_bytes(node_records),
 		})
 	}
 

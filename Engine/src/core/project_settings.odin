@@ -177,6 +177,14 @@ Renderer_Settings :: struct {
 	// than this fraction of its side length. Smaller = finer near field / more
 	// chunks; larger = coarser, cheaper. Default 0.35.
 	terrain_lod_subdivide: f32,
+	// Tiled .bmap terrain policy (TERRAIN_TILES, section 11). `base_step` is the
+	// authored-cell spacing of the base mip (2 = 2 m samples on a 1 m grid);
+	// `format` is 0 = F32 (lossless) or 1 = U16 (per-tile min/max, ~1.07 GB for
+	// 40 km at 2 m); `tile_cells` is the samples per tile edge for every mip.
+	// Worlds <= TERRAIN_FLAT_MAX_CELLS still save the flat section.
+	terrain_tile_base_step: u32,
+	terrain_tile_format:    u32,
+	terrain_tile_cells:     u32,
 }
 
 Spatial_Settings :: struct {
@@ -389,6 +397,9 @@ DEFAULT_RENDERER_SETTINGS := Renderer_Settings {
 	particle_quality  = 1,
 	terrain_view_distance = 5120.0,
 	terrain_lod_subdivide = 0.35,
+	terrain_tile_base_step = 2,
+	terrain_tile_format    = 1,
+	terrain_tile_cells     = 1024,
 }
 
 // DEFAULT_ASSET_ROOT is relative to the project root (the directory that
@@ -925,6 +936,9 @@ renderer_settings_inline_into :: proc(doc: ^ts.Document, r: Renderer_Settings) {
 	ts.it_add_int(&t, "particle_quality", int(r.particle_quality))
 	ts.it_add_float(&t, "terrain_view_distance", f64(r.terrain_view_distance))
 	ts.it_add_float(&t, "terrain_lod_subdivide", f64(r.terrain_lod_subdivide))
+	ts.it_add_int(&t, "terrain_tile_base_step", int(r.terrain_tile_base_step))
+	ts.it_add_int(&t, "terrain_tile_format", int(r.terrain_tile_format))
+	ts.it_add_int(&t, "terrain_tile_cells", int(r.terrain_tile_cells))
 
 	append(&doc.entries, ts.Key_Value{key = "renderer_settings", value = t})
 }

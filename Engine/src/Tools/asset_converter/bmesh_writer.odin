@@ -266,6 +266,9 @@ Cook_State_Ptr :: struct {
 @(private)
 Mesh_Cook :: struct {
 	model_name: string,
+	// mesh_index is the glTF mesh this cook came from, or -1 for a merged cook.
+	// Static socket nodes are emitted relative to the node that instances it.
+	mesh_index: int,
 	bounds_min: [3]f32,
 	bounds_max: [3]f32,
 	has_bounds: bool,
@@ -459,6 +462,7 @@ convert_asset :: proc(settings: Conversion_Settings) -> Conversion_Result {
 	if settings.merge_meshes {
 		merged := Mesh_Cook {
 			model_name = merged_model_name(&doc, stem),
+			mesh_index = -1,
 			bounds_min = {1e30, 1e30, 1e30},
 			bounds_max = {-1e30, -1e30, -1e30},
 			inputs     = make([dynamic]Model_Mesh_Input, 0, len(doc.meshes), context.allocator),
@@ -499,6 +503,7 @@ convert_asset :: proc(settings: Conversion_Settings) -> Conversion_Result {
 
 			meta := Mesh_Cook {
 				model_name = model_name,
+				mesh_index = mesh_i,
 				bounds_min = {1e30, 1e30, 1e30},
 				bounds_max = {-1e30, -1e30, -1e30},
 				inputs     = make([dynamic]Model_Mesh_Input, 0, len(mesh.primitives), context.allocator),
@@ -568,6 +573,11 @@ convert_asset :: proc(settings: Conversion_Settings) -> Conversion_Result {
 		}
 		model_ok: bool
 		model_msg: string
+		model_nodes: []cook.Cook_Model_Node
+		if meta.mesh_index >= 0 {
+			model_nodes = collect_socket_nodes(&doc, meta.mesh_index)
+		}
+		defer delete(model_nodes, context.allocator)
 		if len(meta.cell_groups) > 0 {
 			groups := make([]cook.Cook_Model_Group, len(meta.cell_groups), context.allocator)
 			for group, gi in meta.cell_groups {
@@ -579,7 +589,7 @@ convert_asset :: proc(settings: Conversion_Settings) -> Conversion_Result {
 				}
 			}
 			model_ok, model_msg = cook.cook_write_bmodel_groups(
-				bmodel_path, groups[:], skel_source, settings.import_source,
+				bmodel_path, groups[:], skel_source, settings.import_source, model_nodes,
 			)
 			delete(groups)
 		} else {
@@ -591,6 +601,7 @@ convert_asset :: proc(settings: Conversion_Settings) -> Conversion_Result {
 				meta.inputs[:],
 				skel_source,
 				settings.import_source,
+				model_nodes,
 			)
 		}
 		if !model_ok {
@@ -1077,6 +1088,132 @@ collect_node_instances :: proc(
 	if n.mesh >= 0 do append(out, Merge_Instance{mesh_index = n.mesh, world = world})
 	for c in n.children {
 		collect_node_instances(doc, c, world, visited, out)
+	}
+}
+
+// collect_socket_nodes snapshots the node subtree under the first node that
+// instances `mesh_index`, re-rooted at that mesh node. A non-merged cook bakes
+// geometry in mesh space and the runtime entity represents the mesh node, so
+// each node's local is relative to the mesh node and `parent` is COOK_NODE_ROOT:
+// a socket resolves with `instance_world * node_local`. Further entities that
+// reuse the model get the same relative table per instance. A merged cook
+// (mesh_index < 0) emits no nodes, so it has no static sockets.
+@(private)
+collect_socket_nodes :: proc(doc: ^gltf.GLTF_Document, mesh_index: int, allocator := context.allocator) -> []cook.Cook_Model_Node {
+	if doc == nil || mesh_index < 0 || len(doc.nodes) == 0 do return nil
+	root := socket_find_mesh_node(doc, mesh_index)
+	if root < 0 do return nil
+
+	parents := socket_parent_array(doc)
+	defer delete(parents, context.temp_allocator)
+	cache := make([]mth.Mat4, len(doc.nodes), context.temp_allocator)
+	ready := make([]bool, len(doc.nodes), context.temp_allocator)
+	visited := make([]bool, len(doc.nodes), context.temp_allocator)
+	root_world := socket_node_world(doc, parents, cache, ready, root)
+
+	out := make([dynamic]cook.Cook_Model_Node, 0, len(doc.nodes), allocator)
+	socket_collect_subtree(doc, parents, cache, ready, visited, root_world, root, &out)
+	return out[:]
+}
+
+@(private)
+socket_parent_array :: proc(doc: ^gltf.GLTF_Document) -> []i32 {
+	parents := make([]i32, len(doc.nodes), context.temp_allocator)
+	for &p in parents do p = -1
+	for node, node_index in doc.nodes {
+		for child in node.children {
+			if child >= 0 && child < len(doc.nodes) do parents[child] = i32(node_index)
+		}
+	}
+	return parents
+}
+
+@(private)
+socket_node_world :: proc(
+	doc: ^gltf.GLTF_Document,
+	parents: []i32,
+	cache: []mth.Mat4,
+	ready: []bool,
+	index: int,
+) -> mth.Mat4 {
+	if index < 0 || index >= len(doc.nodes) do return mth.MAT4_IDENTITY
+	if ready[index] do return cache[index]
+	local := node_local_matrix(&doc.nodes[index])
+	world := local
+	if p := parents[index]; p >= 0 {
+		world = mth.mat4_mul(socket_node_world(doc, parents, cache, ready, int(p)), local)
+	}
+	cache[index] = world
+	ready[index] = true
+	return world
+}
+
+@(private)
+socket_find_mesh_node :: proc(doc: ^gltf.GLTF_Document, mesh_index: int) -> int {
+	if len(doc.scenes) == 0 {
+		for i in 0 ..< len(doc.nodes) {
+			if doc.nodes[i].mesh == mesh_index do return i
+		}
+		return -1
+	}
+	si := 0
+	if doc.default_scene >= 0 && doc.default_scene < len(doc.scenes) do si = doc.default_scene
+	visited := make([]bool, len(doc.nodes), context.temp_allocator)
+	for root in doc.scenes[si].nodes {
+		if found := socket_find_mesh_node_walk(doc, root, mesh_index, visited); found >= 0 {
+			return found
+		}
+	}
+	return -1
+}
+
+@(private)
+socket_find_mesh_node_walk :: proc(
+	doc: ^gltf.GLTF_Document,
+	index, mesh_index: int,
+	visited: []bool,
+) -> int {
+	if index < 0 || index >= len(doc.nodes) || visited[index] do return -1
+	visited[index] = true
+	if doc.nodes[index].mesh == mesh_index do return index
+	for child in doc.nodes[index].children {
+		if found := socket_find_mesh_node_walk(doc, child, mesh_index, visited); found >= 0 {
+			return found
+		}
+	}
+	return -1
+}
+
+@(private)
+socket_collect_subtree :: proc(
+	doc: ^gltf.GLTF_Document,
+	parents: []i32,
+	cache: []mth.Mat4,
+	ready: []bool,
+	visited: []bool,
+	root_world: mth.Mat4,
+	index: int,
+	out: ^[dynamic]cook.Cook_Model_Node,
+) {
+	if index < 0 || index >= len(doc.nodes) || visited[index] do return
+	visited[index] = true
+
+	world := socket_node_world(doc, parents, cache, ready, index)
+	rel := world
+	if inv, inv_ok := mth.mat4_inverse(root_world); inv_ok {
+		rel = mth.mat4_mul(inv, world)
+	}
+	pos, rot, scale := mth.mat4_decompose_trs(rel)
+	append(out, cook.Cook_Model_Node {
+		name     = doc.nodes[index].name,
+		parent   = cook.COOK_NODE_ROOT,
+		position = {pos.x, pos.y, pos.z},
+		rotation = {rot.x, rot.y, rot.z, rot.w},
+		scale    = {scale.x, scale.y, scale.z},
+	})
+
+	for child in doc.nodes[index].children {
+		socket_collect_subtree(doc, parents, cache, ready, visited, root_world, child, out)
 	}
 }
 

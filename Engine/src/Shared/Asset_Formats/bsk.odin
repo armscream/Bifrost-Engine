@@ -13,6 +13,7 @@
 //   3 JOINTS       BSK_Joint[joint_count], in skin order
 //   4 LOCAL        BSK_Transform[joint_count], rest-pose local TRS (quaternion rotation)
 //   5 INVERSE_BIND BSK_Mat4[joint_count], inverse bind matrix
+//   6 JOINT_NAMES  u32[joint_count] string offsets (optional; sockets by bone name)
 //
 // Rotations are quaternions (xyzw) everywhere: the rest pose and every clip
 // sample. Euler angles are never stored or interpolated.
@@ -28,7 +29,7 @@ import "base:runtime"
 BSK_MAGIC :: [4]u8{'B', 'S', 'K', 'E'}
 
 BSK_VERSION_MAJOR :: u32(1)
-BSK_VERSION_MINOR :: u32(0)
+BSK_VERSION_MINOR :: u32(1)
 BSK_VERSION_PATCH :: u32(0)
 
 BSK_VERSION :: u32(
@@ -46,6 +47,10 @@ BSK_SECTION_HEADER       :: u32(2)
 BSK_SECTION_JOINTS       :: u32(3)
 BSK_SECTION_LOCAL        :: u32(4)
 BSK_SECTION_INVERSE_BIND :: u32(5)
+// JOINT_NAMES is additive: one string offset per joint so the runtime can
+// resolve a named socket to a joint index. Readers without it can still load
+// the rig; every joint name is simply empty.
+BSK_SECTION_JOINT_NAMES :: u32(6)
 
 BSK_JOINT_ROOT :: u32(0xFFFFFFFF)
 
@@ -83,13 +88,14 @@ BSK_Transform :: struct #packed {
 }
 
 Bsk_View :: struct {
-	container:    Container,
-	header:       BSK_Header,
-	strings:      []u8,
-	joints:       []BSK_Joint,
-	local:        []BSK_Transform,
-	inverse_bind: []BSK_Mat4,
-	allocator:    runtime.Allocator,
+	container:          Container,
+	header:             BSK_Header,
+	strings:            []u8,
+	joints:             []BSK_Joint,
+	local:              []BSK_Transform,
+	inverse_bind:       []BSK_Mat4,
+	joint_name_offsets: []u32,
+	allocator:          runtime.Allocator,
 }
 
 bsk_view_parse :: proc(
@@ -120,6 +126,17 @@ bsk_view_parse :: proc(
 	}
 
 	view.strings = container_section(&container, BSK_SECTION_STRINGS)
+
+	// Optional socket names. A missing section leaves every name empty.
+	if name_bytes := container_section(&container, BSK_SECTION_JOINT_NAMES); len(name_bytes) > 0 {
+		if len(name_bytes) % size_of(u32) != 0 {
+			bsk_view_destroy(&view)
+			return {}, false
+		}
+		count := len(name_bytes) / size_of(u32)
+		view.joint_name_offsets = make([]u32, count, allocator)
+		runtime.mem_copy(raw_data(view.joint_name_offsets), raw_data(name_bytes), len(name_bytes))
+	}
 	return view, true
 }
 
@@ -148,6 +165,7 @@ bsk_view_destroy :: proc(view: ^Bsk_View) {
 	if view.joints != nil do delete(view.joints, view.allocator)
 	if view.local != nil do delete(view.local, view.allocator)
 	if view.inverse_bind != nil do delete(view.inverse_bind, view.allocator)
+	if view.joint_name_offsets != nil do delete(view.joint_name_offsets, view.allocator)
 	container_destroy(&view.container, view.allocator)
 	view^ = {}
 }
@@ -158,4 +176,20 @@ bsk_name :: #force_inline proc(view: ^Bsk_View) -> string {
 
 bsk_skeleton_id :: #force_inline proc(view: ^Bsk_View) -> u64 {
 	return view.header.skeleton_id
+}
+
+// bsk_joint_name returns a joint's source name (usually the glTF node name),
+// or "" when the file predates the JOINT_NAMES section.
+bsk_joint_name :: #force_inline proc(view: ^Bsk_View, joint: int) -> string {
+	if view == nil || joint < 0 || joint >= len(view.joint_name_offsets) do return ""
+	return string_at(view.strings, view.joint_name_offsets[joint])
+}
+
+// bsk_find_joint returns the joint index whose name matches, or -1.
+bsk_find_joint :: proc(view: ^Bsk_View, name: string) -> int {
+	if view == nil || len(name) == 0 do return -1
+	for _, joint in view.joint_name_offsets {
+		if bsk_joint_name(view, joint) == name do return joint
+	}
+	return -1
 }

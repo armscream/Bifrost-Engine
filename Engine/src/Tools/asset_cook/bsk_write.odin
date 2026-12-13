@@ -32,6 +32,8 @@ cook_write_bsk :: proc(output_path: string, skeleton: Cook_Skeleton) -> Write_Re
 	defer delete(locals)
 	binds := make([]formats.BSK_Mat4, len(skeleton.joints), context.allocator)
 	defer delete(binds)
+	name_offsets := make([]u32, len(skeleton.joints), context.allocator)
+	defer delete(name_offsets)
 	for joint, i in skeleton.joints {
 		pos, rot, scale := mth.mat4_decompose_trs(joint.local)
 		joints[i] = formats.BSK_Joint{node_index = joint.node_index, parent = joint.parent}
@@ -41,6 +43,11 @@ cook_write_bsk :: proc(output_path: string, skeleton: Cook_Skeleton) -> Write_Re
 			scale    = {scale.x, scale.y, scale.z},
 		}
 		binds[i] = formats.BSK_Mat4{m = joint.inverse_bind}
+		if len(joint.name) > 0 {
+			name_offsets[i] = u32(len(string_bytes))
+			append(&string_bytes, joint.name)
+			append(&string_bytes, 0)
+		}
 	}
 
 	header := formats.BSK_Header {
@@ -50,12 +57,13 @@ cook_write_bsk :: proc(output_path: string, skeleton: Cook_Skeleton) -> Write_Re
 		flags       = formats.BSK_FLAG_LITTLE_ENDIAN,
 	}
 
-	sections := [5]formats.Container_Section_Data {
+	sections := [6]formats.Container_Section_Data {
 		{id = formats.BSK_SECTION_STRINGS,      data = string_bytes[:]},
 		{id = formats.BSK_SECTION_HEADER,       data = mem.ptr_to_bytes(&header)},
 		{id = formats.BSK_SECTION_JOINTS,       data = mem.slice_to_bytes(joints)},
 		{id = formats.BSK_SECTION_LOCAL,        data = mem.slice_to_bytes(locals)},
 		{id = formats.BSK_SECTION_INVERSE_BIND, data = mem.slice_to_bytes(binds)},
+		{id = formats.BSK_SECTION_JOINT_NAMES,  data = mem.slice_to_bytes(name_offsets)},
 	}
 
 	if !formats.container_write_file(

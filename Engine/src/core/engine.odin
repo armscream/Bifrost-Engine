@@ -136,6 +136,14 @@ init :: proc(app: ^Engine_App_Interface, run_editor: bool) -> bool {
 	RUN_EDITOR = run_editor
 	GLOBAL_APP_INTERFACE = app
 
+	// One-line stderr from a fatal game crash, so the editor's play terminal sees
+	// the failure instead of only a non-zero exit. Never installed in the editor.
+	when ODIN_OS == .Windows {
+		if !RUN_EDITOR {
+			engine_crash_install()
+		}
+	}
+
 	fmt.println("")
 	fmt.println("========================================")
 	fmt.println(" ENGINE INIT")
@@ -149,6 +157,10 @@ init :: proc(app: ^Engine_App_Interface, run_editor: bool) -> bool {
 	rollback := make([dynamic]Rollback_Op, 0, context.allocator)
 	defer {
 		if !ENGINE_RUNNING {
+			// Cameras touch the renderer, so drop them before the module
+			// rollback unloads it.
+			camera_subsystem_destroy()
+			socket_subsystem_destroy()
 			for i := len(rollback) - 1; i >= 0; i -= 1 {
 				op := rollback[i]
 				switch op.kind {
@@ -167,6 +179,20 @@ init :: proc(app: ^Engine_App_Interface, run_editor: bool) -> bool {
 			}
 		}
 		delete(rollback)
+	}
+
+	// Engine-owned cameras. Creates the registry and registers the
+	// "Engine.Camera" auto-step system (game builds only).
+	if !camera_subsystem_init() {
+		log.error("[Engine] camera subsystem init failed")
+		return false
+	}
+
+	// Engine-owned socket attachments. Creates the registry and registers the
+	// "Engine.Sockets" system (game builds only).
+	if !socket_subsystem_init() {
+		log.error("[Engine] socket subsystem init failed")
+		return false
 	}
 
 	// Project Settings (TOML).
@@ -201,6 +227,14 @@ init :: proc(app: ^Engine_App_Interface, run_editor: bool) -> bool {
 	if !component_manager_load_project(&GLOBAL_PLUGIN_MANAGER, GLOBAL_PROJECT_SETTINGS.plugins) do return false
 	if !component_manager_resolve(&GLOBAL_PLUGIN_MANAGER) do return false
 	if !component_manager_activate_all(&GLOBAL_PLUGIN_MANAGER) do return false
+
+	// Engine-owned bootstrap: load the startup map and mount its terrain before
+	// the app's on_init, so the app can query engine_current_map_name(). The
+	// editor manages its own levels.
+	if !RUN_EDITOR {
+		engine_boot_load_map()
+	}
+	debug_view_subsystem_init()
 
 	// Game registration before DAG compile.
 	if app != nil && app.on_init != nil {
@@ -487,6 +521,11 @@ destroy :: proc() -> bool {
 		log.info("[Engine] Engine_App_Interface.on_shutdown()")
 		GLOBAL_APP_INTERFACE.on_shutdown()
 	}
+
+	// Cameras own renderer entities, so release them while the renderer is
+	// still loaded.
+	camera_subsystem_destroy()
+	socket_subsystem_destroy()
 
 	// Reverse-order teardown.
 	log.info("[Engine] deactivate plugins")

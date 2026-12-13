@@ -74,6 +74,7 @@ build_skeleton_input :: proc(doc: ^gltf.GLTF_Document) -> (input: Skeleton_Input
 			parent       = parent,
 			local        = local,
 			inverse_bind = binds[joint_index],
+			name         = node_index >= 0 && node_index < len(doc.nodes) ? doc.nodes[node_index].name : "",
 		}
 	}
 
