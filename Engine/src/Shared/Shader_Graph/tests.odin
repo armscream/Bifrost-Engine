@@ -175,6 +175,79 @@ test_emit_variation_and_noise_helpers :: proc(t: ^testing.T) {
 	testing.expect(t, help >= 0 && main > help, "helpers must precede main")
 }
 
+// The hex topology must reach the emitted call and reuse the same helper set, so
+// a graph author can switch lattices without a second node type.
+@(test)
+test_emit_variation_hex_lattice :: proc(t: ^testing.T) {
+	b: Builder
+	builder_init(&b)
+	defer builder_destroy(&b)
+
+	samplers := make([dynamic]Sampler, 0, 1, b.alloc)
+	append(&samplers, Sampler {
+		path     = builder_own(&b, "import/textures/rock.btex"),
+		linear   = true,
+		repeat   = true,
+		bindless = (1 << 24) | 3,
+	})
+	uv := input(&b, .UV)
+	m := Material {
+		bucket  = {domain = .Terrain, material_class = .Opaque, cull = .None},
+		surface = {
+			base_colour    = variation_sample(&b, 0, uv, 2, 8, 0.5, 0, 1),
+			normal_tangent = variation_normal(&b, 0, uv, 2, 8, 0.5, 0, 1),
+		},
+		samplers = samplers[:],
+	}
+	glsl := emit_terrain_fragment(&m)
+	defer delete(glsl)
+
+	testing.expectf(t, strings.contains(glsl, "bf_var_sample(uint("), "glsl:\n%s", glsl)
+	testing.expect(t, strings.contains(glsl, "bf_var_normal(uint("))
+	// The lattice id is the last argument; hex is 1.
+	testing.expectf(t, strings.contains(glsl, "8, 0.5, 0, 2, 1)"), "glsl:\n%s", glsl)
+	// Both lattices share one helper set.
+	testing.expect(t, strings.contains(glsl, "float bf_var_tap("))
+	testing.expect(t, strings.contains(glsl, "float bf_var_noise("))
+}
+
+// The depth-only sibling must keep the Terrain.vert interface and the
+// opacity-mask discard, but declare no colour output.
+@(test)
+test_emit_terrain_depth_fragment_matches_alpha_test :: proc(t: ^testing.T) {
+	b: Builder
+	builder_init(&b)
+	defer builder_destroy(&b)
+
+	samplers := make([dynamic]Sampler, 0, 1, b.alloc)
+	append(&samplers, Sampler {
+		path     = builder_own(&b, "import/textures/rock.btex"),
+		linear   = true,
+		repeat   = true,
+		bindless = (1 << 24) | 3,
+	})
+	sample := texture_sample(&b, 0, input(&b, .UV))
+	m := Material {
+		bucket       = {domain = .Terrain, material_class = .Opaque, cull = .None},
+		features     = {.Alpha_Test},
+		alpha_cutoff = 0.3,
+		surface      = {
+			base_colour  = swizzle(&b, sample, "xyz"),
+			opacity_mask = split(&b, sample, 3),
+		},
+		samplers = samplers[:],
+	}
+	glsl := emit_terrain_depth_fragment(&m, context.allocator)
+	defer delete(glsl, context.allocator)
+
+	testing.expect(t, strings.contains(glsl, "layout(location = 0) in vec2 v_uv"))
+	testing.expect(t, strings.contains(glsl, "layout(location = 2) in vec3 v_normal"))
+	testing.expect(t, !strings.contains(glsl, "out vec4 out_colour"))
+	testing.expect(t, strings.contains(glsl, "discard;"))
+	testing.expect(t, strings.contains(glsl, "0.3"))
+	testing.expect(t, strings.contains(glsl, "bf_texture(uint("))
+}
+
 // POM treats the POM/SPOM input as a height field: it must emit a height
 // function sampled at the marched UV with explicit LOD, then re-sample the
 // surface at that offset. The march is world-aligned, so it uses no screen-space

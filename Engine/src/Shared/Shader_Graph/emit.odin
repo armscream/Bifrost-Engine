@@ -105,8 +105,9 @@ gen_impl :: proc(
 		}
 		fn := e.op == .Variation_Normal ? "bf_var_normal" : "bf_var_sample"
 		return fmt.sbprintf(
-			b, "%s(%s, %s, %.6g, %.6g, %.6g, %d)",
-			fn, access, uv, f64(e.f[0]), f64(e.f[1]), f64(e.f[2]), int(e.component),
+			b, "%s(%s, %s, %.6g, %.6g, %.6g, %d, %d)",
+			fn, access, uv, f64(e.f[0]), f64(e.f[1]), f64(e.f[2]),
+			int(e.component), int(e.f[3]),
 		)
 	case .Noise_2D:
 		pos := e.a != nil ? gen(b, e.a, samplers, bindless_arrays, ec) : "v_uv"
@@ -138,8 +139,9 @@ gen_impl :: proc(
 			access = fmt.tprintf("bf_sampler%d", int(e.sampler))
 		}
 		fn := e.op == .Triplanar_Normal ? "bf_triplanar_normal" : "bf_triplanar"
+		scale := e.c != nil ? gen(b, e.c, samplers, bindless_arrays, ec) : fmt.tprintf("%.6g", f64(e.f[0]))
 		return fmt.sbprintf(
-			b, "%s(%s, %s, %s, %.6g)", fn, access, world, normal, f64(e.f[0]),
+			b, "%s(%s, %s, %s, %s)", fn, access, world, normal, scale,
 		)
 	case .View_Distance:
 		world := e.a != nil ? gen(b, e.a, samplers, bindless_arrays, ec) : "v_world"
@@ -302,104 +304,195 @@ float_of :: proc(
 	return fmt.tprintf("(%s).x", value)
 }
 
-// emit_variation_helpers declares the texture-variation sampling functions.
-// The bindless flavour fetches through bf_texture(uint, uv); the classic
-// flavour takes a sampler2D. Both expose bf_var_sample/bf_var_normal, so the
-// expression emitter is backend-agnostic.
+// VARIATION_HELPERS_SOURCE is the GLSL for the repetition-breaking samplers.
+// @SIG@/@FETCH@/@FETCH_GRAD@ are substituted per backend (bindless or classic
+// sampler2D). One node covers three algorithms on two lattices:
+//   1 cells      - one sample per cell, blended across the lattice (deterministic)
+//   2 stochastic - the cell taps carry a per-pixel rotation, accumulated in space
+//                  and re-contrasted, so it does not need temporal AA
+//   3 domain warp- smooth low-frequency UV displacement plus a rotated macro sample
+// grid 0 = square bilinear lattice, 1 = triangular lattice of hex centres.
+@(private = "file")
+VARIATION_HELPERS_SOURCE :: `
+vec2 bf_var_hash2(vec2 p) {
+    p = vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3)));
+    return fract(sin(p) * 43758.5453);
+}
+
+vec2 bf_var_rot(vec2 v, float a) {
+    float c = cos(a), s = sin(a);
+    return vec2(c * v.x - s * v.y, s * v.x + c * v.y);
+}
+
+vec4 bf_var_fetch(@SIG@, vec2 uv) { return @FETCH@; }
+vec4 bf_var_fetch_grad(@SIG@, vec2 uv, vec2 dx, vec2 dy) { return @FETCH_GRAD@; }
+
+vec3 bf_var_normal_fetch(@SIG@, vec2 uv, float ca, float sa) {
+    vec3 n = bf_var_fetch(t, uv).xyz * 2.0 - 1.0;
+    n.xy = mat2(ca, -sa, sa, ca) * n.xy;
+    return n;
+}
+
+vec3 bf_var_normal_fetch_grad(@SIG@, vec2 uv, float ca, float sa, vec2 dx, vec2 dy) {
+    vec3 n = bf_var_fetch_grad(t, uv, dx, dy).xyz * 2.0 - 1.0;
+    n.xy = mat2(ca, -sa, sa, ca) * n.xy;
+    return n;
+}
+
+// Smooth value noise: square lattice (grid 0) or the triangular lattice whose
+// vertices are the hex centres (grid 1). 0..1.
+float bf_var_noise(vec2 p, int grid) {
+    if (grid == 1) {
+        const float R3 = 1.7320508075688772;
+        vec2 g = vec2(p.x - p.y / R3, 2.0 * p.y / R3);
+        vec2 c = floor(g);
+        vec2 f = g - c;
+        vec2 v0, v1, v2;
+        vec3 w;
+        if (f.x + f.y <= 1.0) {
+            v0 = c; v1 = c + vec2(1.0, 0.0); v2 = c + vec2(0.0, 1.0);
+            w = vec3(1.0 - f.x - f.y, f.x, f.y);
+        } else {
+            v0 = c + vec2(1.0, 1.0); v1 = c + vec2(1.0, 0.0); v2 = c + vec2(0.0, 1.0);
+            w = vec3(f.x + f.y - 1.0, 1.0 - f.x, 1.0 - f.y);
+        }
+        return w.x * bf_var_hash2(v0).x + w.y * bf_var_hash2(v1).x + w.z * bf_var_hash2(v2).x;
+    }
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    float a = bf_var_hash2(i).x;
+    float b = bf_var_hash2(i + vec2(1.0, 0.0)).x;
+    float c = bf_var_hash2(i + vec2(0.0, 1.0)).x;
+    float d = bf_var_hash2(i + vec2(1.0, 1.0)).x;
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+// One lattice tap: its barycentric (hex) or bilinear (square) weight, the uv to
+// sample and the rotation applied. 'jit' adds a per-pixel random rotation so the
+// stochastic variant decorrelates; it is 0 for the deterministic cell variant.
+float bf_var_tap(vec2 uv, float n, float s, float seed, int grid, int i, float jit,
+                 out vec2 suv, out float ang) {
+    if (grid == 1) {
+        const float R3 = 1.7320508075688772;
+        const float H = 0.8660254037844386;
+        vec2 p = uv * n;
+        vec2 g = vec2(p.x - p.y / R3, 2.0 * p.y / R3);
+        vec2 c = floor(g);
+        vec2 f = g - c;
+        vec2 v;
+        float w;
+        if (f.x + f.y <= 1.0) {
+            if (i == 0)      { v = c;                  w = 1.0 - f.x - f.y; }
+            else if (i == 1) { v = c + vec2(1.0, 0.0); w = f.x; }
+            else             { v = c + vec2(0.0, 1.0); w = f.y; }
+        } else {
+            if (i == 0)      { v = c + vec2(1.0, 1.0); w = f.x + f.y - 1.0; }
+            else if (i == 1) { v = c + vec2(1.0, 0.0); w = 1.0 - f.x; }
+            else             { v = c + vec2(0.0, 1.0); w = 1.0 - f.y; }
+        }
+        vec2 r = bf_var_hash2(v + seed * 7.13);
+        ang = r.x * 6.2831853 + jit * 6.2831853 * (r.y - 0.5);
+        vec2 centre = vec2(v.x + 0.5 * v.y, H * v.y) / n;
+        suv = bf_var_rot(uv - centre, ang) + centre + (r - 0.5) * s;
+        return w;
+    }
+    vec2 p = uv * n;
+    vec2 c = floor(p);
+    vec2 f = fract(p);
+    vec2 v = c + vec2(float(i & 1), float((i >> 1) & 1));
+    float wx = (i & 1) == 0 ? 1.0 - f.x : f.x;
+    float wy = (i >> 1) == 0 ? 1.0 - f.y : f.y;
+    vec2 r = bf_var_hash2(v + seed * 7.13);
+    ang = r.x * 6.2831853 + jit * 6.2831853 * (r.y - 0.5);
+    vec2 centre = v / n;
+    suv = bf_var_rot(uv - centre, ang) + centre + (r - 0.5) * s;
+    return wx * wy;
+}
+
+vec4 bf_var_sample(@SIG@, vec2 uv, float cells, float strength, float seed, int mode, int grid) {
+    if (mode <= 0) return bf_var_fetch(t, uv);
+    float n = max(cells, 1.0);
+    float s = clamp(strength, 0.0, 1.0);
+    vec2 gdx = dFdx(uv);
+    vec2 gdy = dFdy(uv);
+    if (mode == 3) {
+        vec2 q = uv * n + vec2(seed * 0.137, seed * 0.271);
+        vec2 off = vec2(bf_var_noise(q, grid), bf_var_noise(q + vec2(19.3, 7.7), grid)) - 0.5;
+        vec4 base = bf_var_fetch_grad(t, uv, gdx, gdy);
+        vec4 warp = bf_var_fetch_grad(t, uv + off * s / n, gdx, gdy);
+        vec2 uv2 = bf_var_rot(uv, 0.6) * 0.371 + vec2(seed * 0.137, seed * 0.271);
+        vec4 macro = bf_var_fetch_grad(t, uv2, bf_var_rot(gdx, 0.6), bf_var_rot(gdy, 0.6));
+        return mix(base, mix(warp, macro, 0.5), s);
+    }
+    int taps = grid == 1 ? 3 : 4;
+    float jit = mode >= 2 ? s : 0.0;
+    vec4 c[4];
+    float w[4];
+    for (int i = 0; i < 4; ++i) {
+        if (i >= taps) { c[i] = vec4(0.0); w[i] = 0.0; continue; }
+        vec2 suv; float ang;
+        w[i] = bf_var_tap(uv, n, s, seed, grid, i, jit, suv, ang);
+        c[i] = bf_var_fetch_grad(t, suv, bf_var_rot(gdx, ang), bf_var_rot(gdy, ang));
+    }
+    vec4 acc = vec4(0.0);
+    float w2 = 0.0;
+    for (int i = 0; i < 4; ++i) {
+        acc += c[i] * w[i];
+        w2 += w[i] * w[i];
+    }
+    if (mode == 1) return acc;
+    // Variance-preserving re-contrast: a plain average of the taps drifts toward
+    // the mean; scaling the deviation back up keeps the tile's contrast, which
+    // is what lets the stochastic path run without temporal accumulation.
+    vec4 mean = vec4(0.0);
+    for (int i = 0; i < 4; ++i) if (i < taps) mean += c[i];
+    mean /= float(taps);
+    float k = inversesqrt(max(w2, 0.25));
+    return clamp(mean + (acc - mean) * k, 0.0, 1.0);
+}
+
+vec3 bf_var_normal(@SIG@, vec2 uv, float cells, float strength, float seed, int mode, int grid) {
+    if (mode <= 0) return bf_var_normal_fetch(t, uv, 1.0, 0.0);
+    float n = max(cells, 1.0);
+    float s = clamp(strength, 0.0, 1.0);
+    vec2 gdx = dFdx(uv);
+    vec2 gdy = dFdy(uv);
+    if (mode == 3) {
+        vec2 q = uv * n + vec2(seed * 0.137, seed * 0.271);
+        vec2 off = vec2(bf_var_noise(q, grid), bf_var_noise(q + vec2(19.3, 7.7), grid)) - 0.5;
+        vec3 n0 = bf_var_normal_fetch_grad(t, uv, 1.0, 0.0, gdx, gdy);
+        vec3 nw = bf_var_normal_fetch_grad(t, uv + off * s / n, 1.0, 0.0, gdx, gdy);
+        float ca = cos(0.6), sa = sin(0.6);
+        vec2 uv2 = bf_var_rot(uv, 0.6) * 0.371 + vec2(seed * 0.137, seed * 0.271);
+        vec3 nm = bf_var_normal_fetch_grad(t, uv2, ca, sa, bf_var_rot(gdx, 0.6), bf_var_rot(gdy, 0.6));
+        return normalize(mix(n0, mix(nw, nm, 0.5), s) + vec3(0.0, 0.0, 1e-4));
+    }
+    int taps = grid == 1 ? 3 : 4;
+    float jit = mode >= 2 ? s : 0.0;
+    vec3 acc = vec3(0.0);
+    for (int i = 0; i < 4; ++i) {
+        if (i >= taps) break;
+        vec2 suv; float ang;
+        float w = bf_var_tap(uv, n, s, seed, grid, i, jit, suv, ang);
+        acc += bf_var_normal_fetch_grad(t, suv, cos(ang), sin(ang),
+                                        bf_var_rot(gdx, ang), bf_var_rot(gdy, ang)) * w;
+    }
+    return normalize(acc + vec3(0.0, 0.0, 1e-4));
+}
+`
+
 @(private = "file")
 emit_variation_helpers :: proc(out: ^strings.Builder, bindless: bool) {
 	sig := bindless ? "uint t" : "sampler2D t"
 	fetch := bindless ? "bf_texture(t, uv)" : "texture(t, uv)"
-	fmt.sbprintln(out, "vec2 bf_var_hash2(vec2 p) {")
-	fmt.sbprintln(out, "    p = vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3)));")
-	fmt.sbprintln(out, "    return fract(sin(p) * 43758.5453);")
-	fmt.sbprintln(out, "}")
-	fmt.sbprint(out, "vec4 bf_var_fetch(", sig, ", vec2 uv) { return ", fetch, "; }\n", sep = "")
-	fmt.sbprint(out, "vec3 bf_var_normal_fetch(", sig, ", vec2 uv, float ca, float sa) {\n", sep = "")
-	fmt.sbprintln(out, "    vec3 n = bf_var_fetch(t, uv).xyz * 2.0 - 1.0;")
-	fmt.sbprintln(out, "    n.xy = mat2(ca, -sa, sa, ca) * n.xy;")
-	fmt.sbprintln(out, "    return n;")
-	fmt.sbprintln(out, "}")
+	fetch_grad := bindless ? "bf_texture_grad(t, uv, dx, dy)" : "textureGrad(t, uv, dx, dy)"
 
-	// mode: 0 off, 1 bombing (offset), 2 stochastic (offset + rotate), 3 macro.
-	fmt.sbprint(
-		out, "vec4 bf_var_sample(", sig,
-		", vec2 uv, float cells, float strength, float seed, int mode) {\n",
-		sep = "",
-	)
-	fmt.sbprintln(out, "    if (mode <= 0) return bf_var_fetch(t, uv);")
-	fmt.sbprintln(out, "    float n = max(cells, 1.0);")
-	fmt.sbprintln(out, "    float s = clamp(strength, 0.0, 1.0);")
-	fmt.sbprintln(out, "    if (mode == 3) {")
-	fmt.sbprintln(out, "        float a = 0.6, ca = cos(a), sa = sin(a);")
-	fmt.sbprintln(out, "        vec2 uv2 = mat2(ca, sa, -sa, ca) * uv * 0.371 + vec2(seed * 0.137, seed * 0.271);")
-	fmt.sbprintln(out, "        return mix(bf_var_fetch(t, uv), bf_var_fetch(t, uv2), s * 0.5);")
-	fmt.sbprintln(out, "    }")
-	fmt.sbprintln(out, "    vec2 p = uv * n;")
-	fmt.sbprintln(out, "    vec2 base = floor(p);")
-	fmt.sbprintln(out, "    vec2 f = fract(p);")
-	fmt.sbprintln(out, "    vec4 acc = vec4(0.0);")
-	fmt.sbprintln(out, "    float wsum = 0.0;")
-	fmt.sbprintln(out, "    for (int y = 0; y < 2; ++y) {")
-	fmt.sbprintln(out, "        for (int x = 0; x < 2; ++x) {")
-	fmt.sbprintln(out, "            vec2 corner = vec2(float(x), float(y));")
-	fmt.sbprintln(out, "            vec2 r = bf_var_hash2(base + corner + seed * 7.13);")
-	fmt.sbprintln(out, "            float w = (x == 0 ? 1.0 - f.x : f.x) * (y == 0 ? 1.0 - f.y : f.y);")
-	fmt.sbprintln(out, "            w = max(w, 1e-4);")
-	fmt.sbprintln(out, "            vec2 local = f - corner + (r - 0.5) * s;")
-	fmt.sbprintln(out, "            if (mode >= 2) {")
-	fmt.sbprintln(out, "                float ang = r.x * 6.2831853;")
-	fmt.sbprintln(out, "                float ca = cos(ang), sa = sin(ang);")
-	fmt.sbprintln(out, "                local = mat2(ca, sa, -sa, ca) * local;")
-	fmt.sbprintln(out, "            }")
-	fmt.sbprintln(out, "            vec2 suv = (base + corner + local) / n;")
-	fmt.sbprintln(out, "            acc += bf_var_fetch(t, suv) * w;")
-	fmt.sbprintln(out, "            wsum += w;")
-	fmt.sbprintln(out, "        }")
-	fmt.sbprintln(out, "    }")
-	fmt.sbprintln(out, "    return acc / max(wsum, 1e-5);")
-	fmt.sbprintln(out, "}")
-
-	fmt.sbprint(
-		out, "vec3 bf_var_normal(", sig,
-		", vec2 uv, float cells, float strength, float seed, int mode) {\n",
-		sep = "",
-	)
-	fmt.sbprintln(out, "    if (mode <= 0) return bf_var_normal_fetch(t, uv, 1.0, 0.0);")
-	fmt.sbprintln(out, "    float n = max(cells, 1.0);")
-	fmt.sbprintln(out, "    float s = clamp(strength, 0.0, 1.0);")
-	fmt.sbprintln(out, "    if (mode == 3) {")
-	fmt.sbprintln(out, "        float a = 0.6, ca = cos(a), sa = sin(a);")
-	fmt.sbprintln(out, "        vec2 uv2 = mat2(ca, sa, -sa, ca) * uv * 0.371 + vec2(seed * 0.137, seed * 0.271);")
-	fmt.sbprintln(out, "        vec3 n0 = bf_var_normal_fetch(t, uv, 1.0, 0.0);")
-	fmt.sbprintln(out, "        vec3 n1 = bf_var_normal_fetch(t, uv2, ca, sa);")
-	fmt.sbprintln(out, "        return normalize(mix(n0, n1, s * 0.5) + vec3(0.0, 0.0, 1e-4));")
-	fmt.sbprintln(out, "    }")
-	fmt.sbprintln(out, "    vec2 p = uv * n;")
-	fmt.sbprintln(out, "    vec2 base = floor(p);")
-	fmt.sbprintln(out, "    vec2 f = fract(p);")
-	fmt.sbprintln(out, "    vec3 acc = vec3(0.0);")
-	fmt.sbprintln(out, "    float wsum = 0.0;")
-	fmt.sbprintln(out, "    for (int y = 0; y < 2; ++y) {")
-	fmt.sbprintln(out, "        for (int x = 0; x < 2; ++x) {")
-	fmt.sbprintln(out, "            vec2 corner = vec2(float(x), float(y));")
-	fmt.sbprintln(out, "            vec2 r = bf_var_hash2(base + corner + seed * 7.13);")
-	fmt.sbprintln(out, "            float w = (x == 0 ? 1.0 - f.x : f.x) * (y == 0 ? 1.0 - f.y : f.y);")
-	fmt.sbprintln(out, "            w = max(w, 1e-4);")
-	fmt.sbprintln(out, "            vec2 local = f - corner + (r - 0.5) * s;")
-	fmt.sbprintln(out, "            float ca = 1.0, sa = 0.0;")
-	fmt.sbprintln(out, "            if (mode >= 2) {")
-	fmt.sbprintln(out, "                float ang = r.x * 6.2831853;")
-	fmt.sbprintln(out, "                ca = cos(ang); sa = sin(ang);")
-	fmt.sbprintln(out, "                local = mat2(ca, sa, -sa, ca) * local;")
-	fmt.sbprintln(out, "            }")
-	fmt.sbprintln(out, "            vec2 suv = (base + corner + local) / n;")
-	fmt.sbprintln(out, "            acc += bf_var_normal_fetch(t, suv, ca, sa) * w;")
-	fmt.sbprintln(out, "            wsum += w;")
-	fmt.sbprintln(out, "        }")
-	fmt.sbprintln(out, "    }")
-	fmt.sbprintln(out, "    return normalize(acc / max(wsum, 1e-5) + vec3(0.0, 0.0, 1e-4));")
-	fmt.sbprintln(out, "}")
+	src := VARIATION_HELPERS_SOURCE
+	src, _ = strings.replace_all(src, "@FETCH_GRAD@", fetch_grad, context.temp_allocator)
+	src, _ = strings.replace_all(src, "@FETCH@", fetch, context.temp_allocator)
+	src, _ = strings.replace_all(src, "@SIG@", sig, context.temp_allocator)
+	strings.write_string(out, src)
 }
 
 // emit_noise_helpers declares fractal value noise for macro variation and
@@ -567,17 +660,24 @@ emit_fragment :: proc(m: ^Material, allocator := context.allocator) -> string {
 	return strings.to_string(out)
 }
 
-// emit_terrain_fragment emits a surface fragment that links against the
-// renderer's Terrain.vert. It consumes the graph's surface channels with a
-// compact GGX term: base colour, metallic, roughness, AO, specular scale,
-// tangent-space normal and emissive. Texture samples go through the renderer's
-// bindless arrays (set 1). A connected POM/SPOM input marches the surface UV
-// along the view vector; the opacity mask is lowered but not applied yet.
-emit_terrain_fragment :: proc(m: ^Material, allocator := context.allocator) -> string {
-	out := strings.builder_make(allocator)
+// Terrain_Emit_Info is the shared state the terrain prologue computes.
+Terrain_Emit_Info :: struct {
+	needs_bindless: bool,
+	has_pom:        bool,
+}
+
+// emit_terrain_prologue writes everything a terrain fragment shares: extensions,
+// the Terrain.vert interface, the push-constant block, bindless fetches, the
+// graph helper set and the POM march. `color_output` adds the surface output;
+// the depth variant omits it.
+@(private = "file")
+emit_terrain_prologue :: proc(
+	out: ^strings.Builder,
+	m: ^Material,
+	color_output: bool,
+) -> Terrain_Emit_Info {
 	expr := strings.builder_make(context.temp_allocator)
 	samplers := m != nil ? m.samplers : nil
-	ec := emit_ctx_make()
 
 	needs_bindless := false
 	if m != nil {
@@ -610,109 +710,149 @@ emit_terrain_fragment :: proc(m: ^Material, allocator := context.allocator) -> s
 		if m.pom_depth > 0 do pom_depth = m.pom_depth
 	}
 
-	fmt.sbprintln(&out, "#version 460")
-	fmt.sbprintln(&out, "#extension GL_EXT_buffer_reference2 : require")
-	if needs_bindless do fmt.sbprintln(&out, "#extension GL_EXT_nonuniform_qualifier : require")
-	fmt.sbprintln(&out, "// Generated by Bifrost Shader_Graph for the Terrain bucket pipeline.")
+	fmt.sbprintln(out, "#version 460")
+	fmt.sbprintln(out, "#extension GL_EXT_buffer_reference2 : require")
+	if needs_bindless do fmt.sbprintln(out, "#extension GL_EXT_nonuniform_qualifier : require")
+	fmt.sbprintln(out, "// Generated by Bifrost Shader_Graph for the Terrain bucket pipeline.")
 	// The first push-constant slot is the Terrain_Root buffer reference. Declare
 	// its full layout so this fragment can sample the micro-decal normal-depth
 	// layer exactly like the static Terrain.frag.
-	fmt.sbprintln(&out, "struct TerrainNode { vec4 gp; vec4 grid; vec4 morph; vec4 page; };")
-	fmt.sbprintln(&out, "layout(buffer_reference, std430) readonly buffer TerrainHeightBuffer { float data[]; };")
-	fmt.sbprintln(&out, "layout(buffer_reference, std430) readonly buffer TerrainNodeBuffer { TerrainNode data[]; };")
-	fmt.sbprintln(&out, "layout(buffer_reference, std430) readonly buffer TerrainDecalBuffer { uint data[]; };")
-	fmt.sbprintln(&out, "layout(buffer_reference, std430) readonly restrict buffer TerrainRootBuffer {")
-	fmt.sbprintln(&out, "    TerrainHeightBuffer heights;")
-	fmt.sbprintln(&out, "    TerrainNodeBuffer nodes;")
-	fmt.sbprintln(&out, "    vec4 mesh;")
-	fmt.sbprintln(&out, "    TerrainDecalBuffer decals;")
-	fmt.sbprintln(&out, "    uvec2 pad;")
-	fmt.sbprintln(&out, "    vec4 decal;")
-	fmt.sbprintln(&out, "};")
-	fmt.sbprintln(&out, "layout(push_constant) uniform PushConstants {")
-	fmt.sbprintln(&out, "    TerrainRootBuffer terrain;")
-	fmt.sbprintln(&out, "    vec2 eye_xy;")
-	fmt.sbprintln(&out, "    mat4 viewProj;")
-	fmt.sbprintln(&out, "    uint vertexCount;")
-	fmt.sbprintln(&out, "    float eye_z;")
-	fmt.sbprintln(&out, "    uvec2 pad2;") // x = terrain debug view ordinal
-	fmt.sbprintln(&out, "    vec4 material0;") // xyz base colour, w grid spacing
-	fmt.sbprintln(&out, "    vec4 material1;") // x grid strength, yzw sun direction
-	fmt.sbprintln(&out, "} pc;")
-	emit_terrain_decal_helpers(&out)
+	fmt.sbprintln(out, "struct TerrainNode { vec4 gp; vec4 grid; vec4 morph; vec4 page; };")
+	fmt.sbprintln(out, "layout(buffer_reference, std430) readonly buffer TerrainHeightBuffer { float data[]; };")
+	fmt.sbprintln(out, "layout(buffer_reference, std430) readonly buffer TerrainNodeBuffer { TerrainNode data[]; };")
+	fmt.sbprintln(out, "layout(buffer_reference, std430) readonly buffer TerrainDecalBuffer { uint data[]; };")
+	fmt.sbprintln(out, "layout(buffer_reference, std430) readonly restrict buffer TerrainRootBuffer {")
+	fmt.sbprintln(out, "    TerrainHeightBuffer heights;")
+	fmt.sbprintln(out, "    TerrainNodeBuffer nodes;")
+	fmt.sbprintln(out, "    vec4 mesh;")
+	fmt.sbprintln(out, "    TerrainDecalBuffer decals;")
+	fmt.sbprintln(out, "    uvec2 pad;")
+	fmt.sbprintln(out, "    vec4 decal;")
+	fmt.sbprintln(out, "    vec4 bounds;")
+	fmt.sbprintln(out, "};")
+	fmt.sbprintln(out, "layout(push_constant) uniform PushConstants {")
+	fmt.sbprintln(out, "    TerrainRootBuffer terrain;")
+	fmt.sbprintln(out, "    vec2 eye_xy;")
+	fmt.sbprintln(out, "    mat4 viewProj;")
+	fmt.sbprintln(out, "    uint vertexCount;")
+	fmt.sbprintln(out, "    float eye_z;")
+	fmt.sbprintln(out, "    uvec2 pad2;") // x = terrain debug view ordinal
+	fmt.sbprintln(out, "    vec4 material0;") // xyz base colour, w grid spacing
+	fmt.sbprintln(out, "    vec4 material1;") // x grid strength, yzw sun direction
+	fmt.sbprintln(out, "} pc;")
+	emit_terrain_decal_helpers(out)
 
 	if needs_bindless {
-		fmt.sbprintln(&out, "layout(set = 1, binding = 3) uniform texture2D bfTextures[];")
-		fmt.sbprintln(&out, "layout(set = 1, binding = 5) uniform texture2DArray bfTextureArrays[];")
-		fmt.sbprintln(&out, "layout(set = 1, binding = 6) uniform sampler bfSamplers[];")
-		fmt.sbprintln(&out, "vec4 bf_texture(uint packed, vec2 uv) {")
-		fmt.sbprintln(&out, "    uint bf_ti = packed & 0x00FFFFFFu;")
-		fmt.sbprintln(&out, "    uint bf_si = packed >> 24u;")
+		fmt.sbprintln(out, "layout(set = 1, binding = 3) uniform texture2D bfTextures[];")
+		fmt.sbprintln(out, "layout(set = 1, binding = 5) uniform texture2DArray bfTextureArrays[];")
+		fmt.sbprintln(out, "layout(set = 1, binding = 6) uniform sampler bfSamplers[];")
+		fmt.sbprintln(out, "vec4 bf_texture(uint packed, vec2 uv) {")
+		fmt.sbprintln(out, "    uint bf_ti = packed & 0x00FFFFFFu;")
+		fmt.sbprintln(out, "    uint bf_si = packed >> 24u;")
 		// Bit 23 marks an atlas entry: bits 0..13 are the atlas slot and bits
 		// 14..21 the layer, matching Material.glsl's packing.
-		fmt.sbprintln(&out, "    if ((bf_ti & 0x00800000u) != 0u) {")
-		fmt.sbprintln(&out, "        uint bf_atlas = bf_ti & 0x3FFFu;")
-		fmt.sbprintln(&out, "        uint bf_layer = (bf_ti >> 14u) & 0xFFu;")
-		fmt.sbprintln(&out, "        return texture(sampler2DArray(bfTextureArrays[nonuniformEXT(bf_atlas)], bfSamplers[nonuniformEXT(bf_si)]), vec3(uv, float(bf_layer)));")
-		fmt.sbprintln(&out, "    }")
-		fmt.sbprintln(&out, "    return texture(sampler2D(bfTextures[nonuniformEXT(bf_ti)], bfSamplers[nonuniformEXT(bf_si)]), uv);")
-		fmt.sbprintln(&out, "}")
+		fmt.sbprintln(out, "    if ((bf_ti & 0x00800000u) != 0u) {")
+		fmt.sbprintln(out, "        uint bf_atlas = bf_ti & 0x3FFFu;")
+		fmt.sbprintln(out, "        uint bf_layer = (bf_ti >> 14u) & 0xFFu;")
+		fmt.sbprintln(out, "        return texture(sampler2DArray(bfTextureArrays[nonuniformEXT(bf_atlas)], bfSamplers[nonuniformEXT(bf_si)]), vec3(uv, float(bf_layer)));")
+		fmt.sbprintln(out, "    }")
+		fmt.sbprintln(out, "    return texture(sampler2D(bfTextures[nonuniformEXT(bf_ti)], bfSamplers[nonuniformEXT(bf_si)]), uv);")
+		fmt.sbprintln(out, "}")
 		// Explicit-LOD variant for the POM height march.
-		fmt.sbprintln(&out, "vec4 bf_texture_lod(uint packed, vec2 uv) {")
-		fmt.sbprintln(&out, "    uint bf_ti = packed & 0x00FFFFFFu;")
-		fmt.sbprintln(&out, "    uint bf_si = packed >> 24u;")
-		fmt.sbprintln(&out, "    if ((bf_ti & 0x00800000u) != 0u) {")
-		fmt.sbprintln(&out, "        uint bf_atlas = bf_ti & 0x3FFFu;")
-		fmt.sbprintln(&out, "        uint bf_layer = (bf_ti >> 14u) & 0xFFu;")
-		fmt.sbprintln(&out, "        return textureLod(sampler2DArray(bfTextureArrays[nonuniformEXT(bf_atlas)], bfSamplers[nonuniformEXT(bf_si)]), vec3(uv, float(bf_layer)), 0.0);")
-		fmt.sbprintln(&out, "    }")
-		fmt.sbprintln(&out, "    return textureLod(sampler2D(bfTextures[nonuniformEXT(bf_ti)], bfSamplers[nonuniformEXT(bf_si)]), uv, 0.0);")
-		fmt.sbprintln(&out, "}")
+		fmt.sbprintln(out, "vec4 bf_texture_lod(uint packed, vec2 uv) {")
+		fmt.sbprintln(out, "    uint bf_ti = packed & 0x00FFFFFFu;")
+		fmt.sbprintln(out, "    uint bf_si = packed >> 24u;")
+		fmt.sbprintln(out, "    if ((bf_ti & 0x00800000u) != 0u) {")
+		fmt.sbprintln(out, "        uint bf_atlas = bf_ti & 0x3FFFu;")
+		fmt.sbprintln(out, "        uint bf_layer = (bf_ti >> 14u) & 0xFFu;")
+		fmt.sbprintln(out, "        return textureLod(sampler2DArray(bfTextureArrays[nonuniformEXT(bf_atlas)], bfSamplers[nonuniformEXT(bf_si)]), vec3(uv, float(bf_layer)), 0.0);")
+		fmt.sbprintln(out, "    }")
+		fmt.sbprintln(out, "    return textureLod(sampler2D(bfTextures[nonuniformEXT(bf_ti)], bfSamplers[nonuniformEXT(bf_si)]), uv, 0.0);")
+		fmt.sbprintln(out, "}")
+		// Explicit-gradient variant for the variation tiler: its per-cell UV wraps,
+		// so implicit derivatives spike at cell borders and would pick a blurry mip.
+		fmt.sbprintln(out, "vec4 bf_texture_grad(uint packed, vec2 uv, vec2 dx, vec2 dy) {")
+		fmt.sbprintln(out, "    uint bf_ti = packed & 0x00FFFFFFu;")
+		fmt.sbprintln(out, "    uint bf_si = packed >> 24u;")
+		fmt.sbprintln(out, "    if ((bf_ti & 0x00800000u) != 0u) {")
+		fmt.sbprintln(out, "        uint bf_atlas = bf_ti & 0x3FFFu;")
+		fmt.sbprintln(out, "        uint bf_layer = (bf_ti >> 14u) & 0xFFu;")
+		fmt.sbprintln(out, "        return textureGrad(sampler2DArray(bfTextureArrays[nonuniformEXT(bf_atlas)], bfSamplers[nonuniformEXT(bf_si)]), vec3(uv, float(bf_layer)), dx, dy);")
+		fmt.sbprintln(out, "    }")
+		fmt.sbprintln(out, "    return textureGrad(sampler2D(bfTextures[nonuniformEXT(bf_ti)], bfSamplers[nonuniformEXT(bf_si)]), uv, dx, dy);")
+		fmt.sbprintln(out, "}")
 	}
 
 	if m != nil && (uses_op(m.surface, .Variation_Sample) || uses_op(m.surface, .Variation_Normal)) {
-		emit_variation_helpers(&out, true)
+		emit_variation_helpers(out, true)
 	}
 	if m != nil && uses_op(m.surface, .Noise_2D) {
-		emit_noise_helpers(&out)
+		emit_noise_helpers(out)
 	}
 	if m != nil && (uses_op(m.surface, .Triplanar_Sample) || uses_op(m.surface, .Triplanar_Normal)) {
-		emit_triplanar_helpers(&out, true)
+		emit_triplanar_helpers(out, true)
 	}
 	if m != nil && (uses_op(m.surface, .Curvature) || uses_op(m.surface, .View_Distance)) {
-		emit_surface_helpers(&out, true)
+		emit_surface_helpers(out, true)
 	}
 
-	fmt.sbprintln(&out, "layout(location = 0) in vec2 v_uv;")
-	fmt.sbprintln(&out, "layout(location = 1) in vec3 v_world;")
-	fmt.sbprintln(&out, "layout(location = 2) in vec3 v_normal;")
-	fmt.sbprintln(&out, "layout(location = 0) out vec4 out_colour;")
+	fmt.sbprintln(out, "layout(location = 0) in vec2 v_uv;")
+	fmt.sbprintln(out, "layout(location = 1) in vec3 v_world;")
+	fmt.sbprintln(out, "layout(location = 2) in vec3 v_normal;")
+	if color_output {
+		fmt.sbprintln(out, "layout(location = 0) out vec4 out_colour;")
+	}
 
 	if has_pom {
-		fmt.sbprintln(&out, "float bf_height(vec2 bf_pom_uv) {")
-		fmt.sbprintf(&out, "    float bf_h = %s;\n", pom_body)
-		fmt.sbprintln(&out, "    return clamp(bf_h, 0.0, 1.0);")
-		fmt.sbprintln(&out, "}")
+		fmt.sbprintln(out, "float bf_height(vec2 bf_pom_uv) {")
+		fmt.sbprintf(out, "    float bf_h = %s;\n", pom_body)
+		fmt.sbprintln(out, "    return clamp(bf_h, 0.0, 1.0);")
+		fmt.sbprintln(out, "}")
 
 		// World-aligned heightfield march: the terrain UV is world XZ, so the
 		// parallax offset is the view ray projected onto the ground plane. Using
 		// world position alone (no screen-space derivatives) keeps the result
 		// continuous across chunk seams and LOD boundaries.
-		fmt.sbprintln(&out, "vec2 bf_pom(vec2 bf_pom_start, vec3 bf_pom_eye, vec3 bf_pom_world) {")
-		fmt.sbprintln(&out, "    vec3 bf_pom_ray = bf_pom_eye - bf_pom_world;")
-		fmt.sbprintf(&out, "    vec2 bf_pom_off = bf_pom_ray.xz / max(abs(bf_pom_ray.y), 0.05) * %.6g;\n", f64(pom_depth))
-		fmt.sbprintln(&out, "    vec2 bf_pom_uv = bf_pom_start;")
-		fmt.sbprintln(&out, "    float bf_pom_layer = 0.0;")
-		fmt.sbprintln(&out, "    for (int bf_pom_i = 0; bf_pom_i < 8; ++bf_pom_i) {")
-		fmt.sbprintln(&out, "        if (bf_height(bf_pom_uv) <= bf_pom_layer) break;")
-		fmt.sbprintln(&out, "        bf_pom_layer += 0.125;")
-		fmt.sbprintln(&out, "        bf_pom_uv = bf_pom_start - bf_pom_off * bf_pom_layer;")
-		fmt.sbprintln(&out, "    }")
-		fmt.sbprintln(&out, "    return bf_pom_uv;")
-		fmt.sbprintln(&out, "}")
+		fmt.sbprintln(out, "vec2 bf_pom(vec2 bf_pom_start, vec3 bf_pom_eye, vec3 bf_pom_world) {")
+		fmt.sbprintln(out, "    vec3 bf_pom_ray = bf_pom_eye - bf_pom_world;")
+		fmt.sbprintf(out, "    vec2 bf_pom_off = bf_pom_ray.xz / max(abs(bf_pom_ray.y), 0.05) * %.6g;\n", f64(pom_depth))
+		fmt.sbprintln(out, "    vec2 bf_pom_uv = bf_pom_start;")
+		fmt.sbprintln(out, "    float bf_pom_layer = 0.0;")
+		fmt.sbprintln(out, "    for (int bf_pom_i = 0; bf_pom_i < 8; ++bf_pom_i) {")
+		fmt.sbprintln(out, "        if (bf_height(bf_pom_uv) <= bf_pom_layer) break;")
+		fmt.sbprintln(out, "        bf_pom_layer += 0.125;")
+		fmt.sbprintln(out, "        bf_pom_uv = bf_pom_start - bf_pom_off * bf_pom_layer;")
+		fmt.sbprintln(out, "    }")
+		fmt.sbprintln(out, "    return bf_pom_uv;")
+		fmt.sbprintln(out, "}")
 	}
 
+	return Terrain_Emit_Info{needs_bindless = needs_bindless, has_pom = has_pom}
+}
+
+// emit_terrain_fragment emits a surface fragment that links against the
+// renderer's Terrain.vert. It consumes the graph's surface channels with a
+// compact GGX term: base colour, metallic, roughness, AO, specular scale,
+// tangent-space (or world-space triplanar) normal, anisotropy and emissive.
+// Texture samples go through the renderer's bindless arrays (set 1). A connected
+// POM/SPOM input marches the surface UV along the view vector; a connected
+// opacity mask alpha-tests against the material's cutoff.
+emit_terrain_fragment :: proc(m: ^Material, allocator := context.allocator) -> string {
+	out := strings.builder_make(allocator)
+	expr := strings.builder_make(context.temp_allocator)
+	samplers := m != nil ? m.samplers : nil
+	ec := emit_ctx_make()
+
+	info := emit_terrain_prologue(&out, m, true)
+	needs_bindless := info.needs_bindless
+	has_pom := info.has_pom
+
 	fmt.sbprintln(&out, "void main() {")
+	// The quadtree tiles a padded square past the authored extent and samples
+	// clamped edge heights; discard outside the authored rectangle so the surface
+	// stops at the world edge like the static Terrain.frag.
+	fmt.sbprintln(&out, "    vec4 bf_bounds = pc.terrain.bounds;")
+	fmt.sbprintln(&out, "    if (v_world.x < bf_bounds.x || v_world.z < bf_bounds.y || v_world.x > bf_bounds.z || v_world.z > bf_bounds.w) discard;")
 	if has_pom {
 		fmt.sbprintln(&out, "    vec2 bf_uv = bf_pom(v_uv, vec3(pc.eye_xy, pc.eye_z), v_world);")
 	} else {
@@ -727,6 +867,8 @@ emit_terrain_fragment :: proc(m: ^Material, allocator := context.allocator) -> s
 	ao := "1.0"
 	specular := "0.5"
 	normal_tangent := "vec3(0.0, 0.0, 1.0)"
+	anisotropy := "0.0"
+	opacity_mask := "1.0"
 	if m != nil {
 		if m.surface.base_colour != nil {
 			base = vec3_of(m.surface.base_colour, &expr, samplers, needs_bindless, &ec)
@@ -741,6 +883,10 @@ emit_terrain_fragment :: proc(m: ^Material, allocator := context.allocator) -> s
 		roughness = float_of(m.surface.roughness, &expr, samplers, needs_bindless, "0.8", &ec)
 		ao = float_of(m.surface.ao, &expr, samplers, needs_bindless, "1.0", &ec)
 		specular = float_of(m.surface.specular, &expr, samplers, needs_bindless, "0.5", &ec)
+		anisotropy = float_of(m.surface.anisotropy, &expr, samplers, needs_bindless, "0.0", &ec)
+		if m.surface.opacity_mask != nil {
+			opacity_mask = float_of(m.surface.opacity_mask, &expr, samplers, needs_bindless, "1.0", &ec)
+		}
 		if m.surface.normal_tangent != nil {
 			normal_tangent = vec3_of(m.surface.normal_tangent, &expr, samplers, needs_bindless, &ec)
 		}
@@ -756,6 +902,8 @@ emit_terrain_fragment :: proc(m: ^Material, allocator := context.allocator) -> s
 		roughness, _ = strings.replace_all(roughness, "v_uv", "bf_uv", context.temp_allocator)
 		ao, _ = strings.replace_all(ao, "v_uv", "bf_uv", context.temp_allocator)
 		specular, _ = strings.replace_all(specular, "v_uv", "bf_uv", context.temp_allocator)
+		anisotropy, _ = strings.replace_all(anisotropy, "v_uv", "bf_uv", context.temp_allocator)
+		opacity_mask, _ = strings.replace_all(opacity_mask, "v_uv", "bf_uv", context.temp_allocator)
 		normal_tangent, _ = strings.replace_all(
 			normal_tangent, "v_uv", "bf_uv", context.temp_allocator,
 		)
@@ -776,17 +924,21 @@ emit_terrain_fragment :: proc(m: ^Material, allocator := context.allocator) -> s
 	fmt.sbprintf(&out, "    float bf_roughness = clamp(%s, 0.04, 1.0);\n", roughness)
 	fmt.sbprintf(&out, "    float bf_ao = clamp(%s, 0.0, 1.0);\n", ao)
 	fmt.sbprintf(&out, "    float bf_specular = max(%s, 0.0);\n", specular)
+	fmt.sbprintf(&out, "    float bf_anisotropy = clamp(%s, 0.0, 1.0);\n", anisotropy)
 	fmt.sbprintf(&out, "    vec3 bf_nt = %s;\n", normal_tangent)
+	if m != nil && .Alpha_Test in m.features {
+		// Opacity Mask is a hard alpha test in the opaque terrain pass; the
+		// threshold is the output node's Alpha Cutoff (0.5 by default).
+		cutoff := m.alpha_cutoff > 0 ? m.alpha_cutoff : 0.5
+		fmt.sbprintf(&out, "    if (%s < %.6g) discard;\n", opacity_mask, f64(cutoff))
+	}
 
-	// World-aligned prototype grid, matching the static terrain surface.
-	fmt.sbprintln(&out, "    float bf_spacing = max(pc.material0.a, 0.001);")
-	fmt.sbprintln(&out, "    vec2 bf_coord = v_uv / bf_spacing;")
-	fmt.sbprintln(&out, "    vec2 bf_grid = abs(fract(bf_coord - 0.5) - 0.5) / max(fwidth(bf_coord), vec2(1e-5));")
-	fmt.sbprintln(&out, "    float bf_line = 1.0 - min(min(bf_grid.x, bf_grid.y), 1.0);")
-	fmt.sbprintln(&out, "    bf_base = mix(bf_base, bf_base * 0.55, clamp(bf_line * pc.material1.x, 0.0, 1.0));")
+	// A graph material fully defines the surface, so the prototype world grid that
+	// the static Terrain.frag draws is intentionally not emitted here: overlaying
+	// it put an obvious lattice across the authored texture.
 
-	// Normal from the geometric normal plus a tangent-space contribution. The
-	// TBN is derived from screen derivatives, so no vertex tangent is required.
+	// Tangent frame from screen derivatives: it supplies both the tangent-space
+	// normal basis and the direction anisotropic highlights stretch along.
 	fmt.sbprintln(&out, "    vec3 bf_N0 = v_normal;")
 	fmt.sbprintln(&out, "    float bf_n_len = length(bf_N0);")
 	fmt.sbprintln(&out, "    bf_N0 = bf_n_len > 1e-5 ? bf_N0 / bf_n_len : vec3(0.0, 1.0, 0.0);")
@@ -799,7 +951,12 @@ emit_terrain_fragment :: proc(m: ^Material, allocator := context.allocator) -> s
 	fmt.sbprintln(&out, "    vec3 bf_up = abs(bf_N0.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);")
 	fmt.sbprintln(&out, "    bf_T = bf_t_len > 1e-6 ? bf_T / bf_t_len : normalize(cross(bf_up, bf_N0));")
 	fmt.sbprintln(&out, "    vec3 bf_B = normalize(cross(bf_N0, bf_T));")
-	fmt.sbprintln(&out, "    vec3 bf_N = normalize(bf_T * bf_nt.x + bf_B * bf_nt.y + bf_N0 * bf_nt.z);")
+	if m != nil && .Normal_World in m.features {
+		// A triplanar normal is already world-space; the TBN would re-rotate it.
+		fmt.sbprintln(&out, "    vec3 bf_N = normalize(bf_nt);")
+	} else {
+		fmt.sbprintln(&out, "    vec3 bf_N = normalize(bf_T * bf_nt.x + bf_B * bf_nt.y + bf_N0 * bf_nt.z);")
+	}
 
 	// Geometry debug views for the editor viewport, matching the static
 	// Terrain.frag branch so both surfaces respond the same way. Albedo (3) and
@@ -834,11 +991,20 @@ emit_terrain_fragment :: proc(m: ^Material, allocator := context.allocator) -> s
 	fmt.sbprintln(&out, "    float bf_ndv = max(dot(bf_N, bf_V), 1e-4);")
 	fmt.sbprintln(&out, "    float bf_ndh = max(dot(bf_N, bf_H), 0.0);")
 
-	// Cook-Torrance specular with a Smith-Schlick visibility term.
+	// Cook-Torrance specular. The GGX distribution is anisotropic when the
+	// Anisotropy input is non-zero and reduces to isotropic at zero.
 	fmt.sbprintln(&out, "    float bf_a = bf_roughness * bf_roughness;")
-	fmt.sbprintln(&out, "    float bf_a2 = bf_a * bf_a;")
-	fmt.sbprintln(&out, "    float bf_d = bf_ndh * bf_ndh * (bf_a2 - 1.0) + 1.0;")
-	fmt.sbprintln(&out, "    float bf_D = bf_a2 / (3.14159265 * bf_d * bf_d);")
+	fmt.sbprintln(&out, "    float bf_aspect = sqrt(1.0 - 0.9 * bf_anisotropy);")
+	fmt.sbprintln(&out, "    float bf_at = bf_a / bf_aspect;")
+	fmt.sbprintln(&out, "    float bf_ab = bf_a * bf_aspect;")
+	fmt.sbprintln(&out, "    vec3 bf_Tn = bf_T - dot(bf_T, bf_N) * bf_N;")
+	fmt.sbprintln(&out, "    float bf_tn_len = length(bf_Tn);")
+	fmt.sbprintln(&out, "    bf_Tn = bf_tn_len > 1e-4 ? bf_Tn / bf_tn_len : normalize(cross(bf_N, abs(bf_N.z) < 0.99 ? vec3(0.0, 0.0, 1.0) : vec3(0.0, 1.0, 0.0)));")
+	fmt.sbprintln(&out, "    vec3 bf_Bn = normalize(cross(bf_N, bf_Tn));")
+	fmt.sbprintln(&out, "    float bf_tdh = dot(bf_Tn, bf_H) / bf_at;")
+	fmt.sbprintln(&out, "    float bf_bdh = dot(bf_Bn, bf_H) / bf_ab;")
+	fmt.sbprintln(&out, "    float bf_d = bf_ndh * bf_ndh + bf_tdh * bf_tdh + bf_bdh * bf_bdh;")
+	fmt.sbprintln(&out, "    float bf_D = 1.0 / (3.14159265 * bf_at * bf_ab * bf_d * bf_d);")
 	fmt.sbprintln(&out, "    float bf_k = (bf_roughness + 1.0);")
 	fmt.sbprintln(&out, "    bf_k = bf_k * bf_k / 8.0;")
 	fmt.sbprintln(&out, "    float bf_G = (bf_ndl / (bf_ndl * (1.0 - bf_k) + bf_k)) * (bf_ndv / (bf_ndv * (1.0 - bf_k) + bf_k));")
@@ -851,6 +1017,49 @@ emit_terrain_fragment :: proc(m: ^Material, allocator := context.allocator) -> s
 	fmt.sbprintln(&out, "    vec3 bf_ambient = bf_base * bf_ao * 0.12;")
 	fmt.sbprintln(&out, "    vec3 bf_colour = bf_diffuse + bf_spec + bf_ambient + bf_emissive;")
 	fmt.sbprintln(&out, "    out_colour = vec4(bf_colour, bf_alpha);")
+	fmt.sbprintln(&out, "}")
+	return strings.to_string(out)
+}
+
+// emit_terrain_depth_fragment emits the depth-only sibling of the surface
+// fragment. It shares the Terrain.vert interface and the opacity-mask test, but
+// writes no colour and runs none of the lighting or normal code, so the Hi-Z
+// prepass discards exactly the texels the shading pass discards.
+emit_terrain_depth_fragment :: proc(m: ^Material, allocator := context.allocator) -> string {
+	out := strings.builder_make(allocator)
+	expr := strings.builder_make(context.temp_allocator)
+	samplers := m != nil ? m.samplers : nil
+	ec := emit_ctx_make()
+
+	info := emit_terrain_prologue(&out, m, false)
+	needs_bindless := info.needs_bindless
+	has_pom := info.has_pom
+
+	fmt.sbprintln(&out, "void main() {")
+	fmt.sbprintln(&out, "    vec4 bf_bounds = pc.terrain.bounds;")
+	fmt.sbprintln(&out, "    if (v_world.x < bf_bounds.x || v_world.z < bf_bounds.y || v_world.x > bf_bounds.z || v_world.z > bf_bounds.w) discard;")
+	if has_pom {
+		fmt.sbprintln(&out, "    vec2 bf_uv = bf_pom(v_uv, vec3(pc.eye_xy, pc.eye_z), v_world);")
+	} else {
+		fmt.sbprintln(&out, "    vec2 bf_uv = v_uv;")
+	}
+
+	opacity_mask := "1.0"
+	if m != nil && m.surface.opacity_mask != nil {
+		opacity_mask = float_of(m.surface.opacity_mask, &expr, samplers, needs_bindless, "1.0", &ec)
+	}
+	if has_pom {
+		opacity_mask, _ = strings.replace_all(opacity_mask, "v_uv", "bf_uv", context.temp_allocator)
+	}
+	stmts := strings.to_string(ec.statements)
+	if len(stmts) > 0 {
+		if has_pom do stmts, _ = strings.replace_all(stmts, "v_uv", "bf_uv", context.temp_allocator)
+		strings.write_string(&out, stmts)
+	}
+	if m != nil && .Alpha_Test in m.features {
+		cutoff := m.alpha_cutoff > 0 ? m.alpha_cutoff : 0.5
+		fmt.sbprintf(&out, "    if (%s < %.6g) discard;\n", opacity_mask, f64(cutoff))
+	}
 	fmt.sbprintln(&out, "}")
 	return strings.to_string(out)
 }

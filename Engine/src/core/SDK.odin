@@ -1761,6 +1761,12 @@ Renderer_Service_ABI :: struct {
 	// clear of an unused index is a no-op.
 	terrain_mesh_set_at:   proc(index: u32, desc: ^Terrain_Mesh_Desc) -> bool,
 	terrain_mesh_clear_at: proc(index: u32),
+	// set_terrain_depth_shader_source supplies the depth-only sibling of the
+	// graph surface shader for the Hi-Z prepass, so alpha-tested terrain does not
+	// occlude texels the shading pass discards. Appended so the ABI is never
+	// reordered; call it before set_terrain_shader_source so one apply carries
+	// both sources.
+	set_terrain_depth_shader_source: proc(source: [^]u8, len: u32) -> bool,
 }
 
 @(private)

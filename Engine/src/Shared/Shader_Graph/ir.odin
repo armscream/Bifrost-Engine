@@ -51,6 +51,7 @@ Bucket :: struct {
 }
 
 // Feature bits change shader *topology*. Everything else is a value.
+// New bits are appended so existing pipeline keys keep their indices.
 Feature :: enum u8 {
 	Normal_Map,
 	Emissive,
@@ -61,6 +62,8 @@ Feature :: enum u8 {
 	Splat,
 	Atlas,
 	Virtual_Texture,
+	Triplanar,
+	Normal_World,
 }
 
 Features :: bit_set[Feature]
@@ -86,10 +89,11 @@ Op :: enum u8 {
 	Splat_Map,
 
 	// Texture variation. One variant samples the texture through a repetition-
-	// breaking algorithm (bombing/stochastic/macro) and returns the blended
-	// sample; the other returns the tangent normal with each tap's rotation
-	// undone, so a normal map tiles together with the colour. `component` is the
-	// algorithm; `f` carries {cells, strength, seed}.
+	// breaking algorithm and returns the blended sample; the other returns the
+	// tangent normal with each tap's rotation undone, so a normal map tiles with
+	// the colour. `component` is the algorithm (0 off, 1 cells, 2 stochastic,
+	// 3 domain warp); `f` carries {cells, strength, seed, grid}, grid 0 = square,
+	// 1 = triangular hex lattice.
 	Variation_Sample,
 	Variation_Normal,
 
@@ -181,6 +185,9 @@ Material :: struct {
 	// pom_depth is the parallax depth in surface units (metres for terrain).
 	// Zero uses the emitter default; the graph's POM input supplies the height.
 	pom_depth: f32,
+	// alpha_cutoff is the opacity-mask discard threshold. Zero uses the emitter
+	// default (0.5); only materials with the Alpha_Test feature use it.
+	alpha_cutoff: f32,
 }
 
 // Variant_Key is the pipeline-sharing key: materials with equal keys share one
@@ -292,10 +299,11 @@ variation_sample :: proc(
 	uv: ^Expr,
 	algorithm: u8,
 	cells, strength, seed: f32,
+	grid: u8 = 0,
 ) -> ^Expr {
 	return bnode(b, Expr{
 		op = .Variation_Sample, type = .Vec4, a = uv, sampler = sampler,
-		component = algorithm, f = {cells, strength, seed, 0},
+		component = algorithm, f = {cells, strength, seed, f32(grid)},
 	})
 }
 
@@ -308,10 +316,11 @@ variation_normal :: proc(
 	uv: ^Expr,
 	algorithm: u8,
 	cells, strength, seed: f32,
+	grid: u8 = 0,
 ) -> ^Expr {
 	return bnode(b, Expr{
 		op = .Variation_Normal, type = .Vec3, a = uv, sampler = sampler,
-		component = algorithm, f = {cells, strength, seed, 0},
+		component = algorithm, f = {cells, strength, seed, f32(grid)},
 	})
 }
 
@@ -326,18 +335,17 @@ noise_2d :: proc(b: ^Builder, position: ^Expr, frequency, seed: f32, octaves: u8
 }
 
 // triplanar_sample projects one texture along the world axes and blends by the
-// normal, so cliffs and steep slopes do not stretch. World space drives the UVs.
-triplanar_sample :: proc(b: ^Builder, sampler: u16, world, normal: ^Expr, scale: f32) -> ^Expr {
+// normal, so cliffs and steep slopes do not stretch. World space drives the UVs;
+// `scale` (world units) is an expression so a sampler's Scale pin can feed it.
+triplanar_sample :: proc(b: ^Builder, sampler: u16, world, normal, scale: ^Expr) -> ^Expr {
 	return bnode(b, Expr{
-		op = .Triplanar_Sample, type = .Vec4, a = world, b = normal, sampler = sampler,
-		f = {scale, 0, 0, 0},
+		op = .Triplanar_Sample, type = .Vec4, a = world, b = normal, c = scale, sampler = sampler,
 	})
 }
 
-triplanar_normal :: proc(b: ^Builder, sampler: u16, world, normal: ^Expr, scale: f32) -> ^Expr {
+triplanar_normal :: proc(b: ^Builder, sampler: u16, world, normal, scale: ^Expr) -> ^Expr {
 	return bnode(b, Expr{
-		op = .Triplanar_Normal, type = .Vec3, a = world, b = normal, sampler = sampler,
-		f = {scale, 0, 0, 0},
+		op = .Triplanar_Normal, type = .Vec3, a = world, b = normal, c = scale, sampler = sampler,
 	})
 }
 
@@ -375,7 +383,7 @@ component_char :: proc(i: int) -> u8 {
 // types bottom-up.
 op_result_type :: proc(op: Op, a, b2, c: ^Expr) -> Value_Type {
 	switch op {
-	case .F32, .Terrain_Height, .Time, .Dot, .Split, .Noise_2D, .View_Distance, .Curvature:
+	case .F32, .Terrain_Height, .Terrain_Slope, .Time, .Dot, .Split, .Noise_2D, .View_Distance, .Curvature:
 		return .F32
 	case .Vec2:
 		return .Vec2
@@ -385,7 +393,7 @@ op_result_type :: proc(op: Op, a, b2, c: ^Expr) -> Value_Type {
 		return .Vec4
 	case .UV:
 		return .Vec2
-	case .World_Pos, .Normal, .Terrain_Slope, .Normalize, .Cross, .Variation_Normal, .Triplanar_Normal:
+	case .World_Pos, .Normal, .Normalize, .Cross, .Variation_Normal, .Triplanar_Normal:
 		return .Vec3
 	case .Texture_Sample, .Splat_Map, .Custom, .Variation_Sample, .Triplanar_Sample:
 		return .Vec4
