@@ -489,23 +489,32 @@ destroy :: proc() -> bool {
 	}
 
 	// Reverse-order teardown.
+	log.info("[Engine] deactivate plugins")
 	component_manager_deactivate_all(&GLOBAL_PLUGIN_MANAGER)
+	log.info("[Engine] deactivate extensions")
 	component_manager_deactivate_all(&GLOBAL_EXTENSION_MANAGER)
+	log.info("[Engine] deactivate modules")
 	component_manager_deactivate_all(&GLOBAL_MODULE_MANAGER)
 
+	log.info("[Engine] scheduler shutdown")
 	scheduler_shutdown()
 
+	log.info("[Engine] unload modules")
 	// UNLOAD modules FIRST — drains their services/resources/events
 	// out of the global registries and calls each instance's destroy()
 	// exactly once.
 	component_manager_unload_all(&GLOBAL_MODULE_MANAGER)
+	log.info("[Engine] unload plugins")
 	component_manager_unload_all(&GLOBAL_PLUGIN_MANAGER)
+	log.info("[Engine] unload extensions")
 	component_manager_unload_all(&GLOBAL_EXTENSION_MANAGER)
 
+	log.info("[Engine] destroy registries")
 	event_registry_destroy(&GLOBAL_EVENT_REGISTRY)
 	resource_registry_destroy(&GLOBAL_RESOURCE_REGISTRY)
 	service_registry_destroy(&GLOBAL_SERVICE_REGISTRY)
 
+	log.info("[Engine] destroy managers")
 	component_manager_destroy(&GLOBAL_MODULE_MANAGER)
 	component_manager_destroy(&GLOBAL_EXTENSION_MANAGER)
 	component_manager_destroy(&GLOBAL_PLUGIN_MANAGER)

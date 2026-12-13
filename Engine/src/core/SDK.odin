@@ -1436,6 +1436,8 @@ Graphics_Settings :: struct {
 	// single view-distance authority: fog and shadow distance derive from it too.
 	terrain_quality:      Terrain_Quality,
 	terrain_view_distance: f32,
+	// Quadtree LOD subdivide ratio; see Core.Renderer_Settings.terrain_lod_subdivide.
+	terrain_lod_subdivide: f32,
 }
 
 // graphics_settings_vsync_enabled reports whether vertical sync is on.
@@ -2040,6 +2042,10 @@ Input_Service_ABI :: struct {
 	mouse_delta:       proc() -> (x, y: f32),
 	set_mouse_capture: proc(enabled: bool) -> bool,
 	mouse_captured:    proc() -> bool,
+	// rebind_key creates an action if needed and repoints its key binding. It
+	// lets an editor change a held-action binding (camera movement) at runtime,
+	// which bind_key cannot do once the action exists.
+	rebind_key: proc(name: cstring, scancode: u32) -> bool,
 }
 
 @(private)
@@ -2051,6 +2057,13 @@ engine_input_bind_key :: proc(name: cstring, scancode: u32) -> bool {
 	svc := input_service()
 	if svc == nil do return false
 	return svc.bind_key(name, scancode)
+}
+
+// engine_input_rebind_key creates the action if needed and repoints its key.
+engine_input_rebind_key :: proc(name: cstring, scancode: u32) -> bool {
+	svc := input_service()
+	if svc == nil || svc.rebind_key == nil do return false
+	return svc.rebind_key(name, scancode)
 }
 
 engine_input_bool :: proc(name: cstring) -> bool {

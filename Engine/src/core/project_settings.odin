@@ -166,6 +166,17 @@ Renderer_Settings :: struct {
 	particle_budget:   u32,
 	// 0 = 50% of the authored per-emitter cap, 1 = 75%, 2 = 100%.
 	particle_quality:  u32,
+
+	// --- TERRAIN ---
+	// Terrain draw distance in metres (the single view-distance authority: fog and
+	// shadow far planes derive from it too). 0 disables the distance cull. Default
+	// 5120 (~5 km). The clipmap keeps the near field and drops coarser levels whose
+	// ring starts beyond this distance.
+	terrain_view_distance: f32,
+	// Quadtree LOD selection ratio: a node subdivides when the camera is nearer
+	// than this fraction of its side length. Smaller = finer near field / more
+	// chunks; larger = coarser, cheaper. Default 0.35.
+	terrain_lod_subdivide: f32,
 }
 
 Spatial_Settings :: struct {
@@ -376,6 +387,8 @@ DEFAULT_RENDERER_SETTINGS := Renderer_Settings {
 	particles_enabled = true,
 	particle_budget   = 4096,
 	particle_quality  = 1,
+	terrain_view_distance = 5120.0,
+	terrain_lod_subdivide = 0.35,
 }
 
 // DEFAULT_ASSET_ROOT is relative to the project root (the directory that
@@ -910,6 +923,8 @@ renderer_settings_inline_into :: proc(doc: ^ts.Document, r: Renderer_Settings) {
 	ts.it_add_bool(&t, "particles_enabled", r.particles_enabled)
 	ts.it_add_int(&t, "particle_budget", int(r.particle_budget))
 	ts.it_add_int(&t, "particle_quality", int(r.particle_quality))
+	ts.it_add_float(&t, "terrain_view_distance", f64(r.terrain_view_distance))
+	ts.it_add_float(&t, "terrain_lod_subdivide", f64(r.terrain_lod_subdivide))
 
 	append(&doc.entries, ts.Key_Value{key = "renderer_settings", value = t})
 }

@@ -892,6 +892,7 @@ component_manager_deactivate_all :: proc(manager: ^Component_Manager) {
 
 		component_refresh_context(comp)
 
+		log.infof("Deactivating %s: %s", component_kind_name(registry.kind), comp.id_name)
 		lib_ctx := Lib_Context {
 			api       = &CORE_LIB_CONTEXT_API,
 			user_data = rawptr(comp.core_context),
@@ -930,6 +931,7 @@ component_manager_unload_all :: proc(manager: ^Component_Manager) {
 			user_data = rawptr(comp.core_context),
 		}
 		if comp.state == .Registered || comp.state == .Loaded {
+			log.infof("Unloading %s: %s", component_kind_name(registry.kind), comp.id_name)
 			loaded_lib_shutdown(&comp.lib, &lib_ctx)
 			comp.state = .Unloaded
 		}
