@@ -12,7 +12,7 @@
 package Core
 
 EDITOR_EXTENSION_POINT_SERVICE_NAME :: "BF_Editor.ExtensionPoint"
-EDITOR_EXTENSION_POINT_VERSION      :: u32(14)
+EDITOR_EXTENSION_POINT_VERSION      :: u32(16)
 
 // Editor_Dock mirrors BF_Editor's DOCK enum. `Default` asks the editor to use
 // the tool's natural cell (Top for extension tools). `Center` docks the panel
@@ -300,4 +300,17 @@ Editor_Extension_Point :: struct {
 		index: u32,
 		out: ^Editor_Viewport_Info,
 	) -> bool,
+
+	// frame_bounds fits the viewport camera to an axis-aligned box. Extensions use
+	// it after generating content that did not exist when the view was last set up
+	// (for example a freshly generated terrain), so the result is on screen instead
+	// of leaving the camera parked at the origin. Returns false before the camera
+	// exists or when the box is degenerate.
+	frame_bounds: proc "c" (instance: rawptr, min, max: [3]f32) -> bool,
+
+	// set_camera_pose places the viewport camera at an exact pose and marks it
+	// user-owned, so the editor's scene-bounds auto-frame stops reacting (a huge
+	// generated field would otherwise fling the camera kilometres away). Used to
+	// anchor the view at the authoritative world origin after generation.
+	set_camera_pose: proc "c" (instance: rawptr, position, target: [3]f32) -> bool,
 }
