@@ -174,8 +174,10 @@ Renderer_Settings :: struct {
 	// ring starts beyond this distance.
 	terrain_view_distance: f32,
 	// Quadtree LOD selection ratio: a node subdivides when the camera is nearer
-	// than this fraction of its side length. Smaller = finer near field / more
-	// chunks; larger = coarser, cheaper. Default 0.35.
+	// than this multiple of its side length. Larger = finer LOD farther out (more
+	// chunks, lower screen-space quad size); smaller = coarser sooner (cheaper).
+	// A quad at the switch spans ~1/(32*ratio) radians, so 2.0 keeps terrain
+	// detailed and grades smoothly across levels. Default 2.0.
 	terrain_lod_subdivide: f32,
 	// Tiled .bmap terrain policy (TERRAIN_TILES, section 11). `base_step` is the
 	// authored-cell spacing of the base mip (2 = 2 m samples on a 1 m grid);
@@ -396,7 +398,7 @@ DEFAULT_RENDERER_SETTINGS := Renderer_Settings {
 	particle_budget   = 4096,
 	particle_quality  = 1,
 	terrain_view_distance = 5120.0,
-	terrain_lod_subdivide = 0.35,
+	terrain_lod_subdivide = 2.0,
 	terrain_tile_base_step = 2,
 	terrain_tile_format    = 1,
 	terrain_tile_cells     = 1024,
