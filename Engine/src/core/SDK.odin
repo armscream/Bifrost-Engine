@@ -325,6 +325,16 @@ Map_DB_Entity_Info :: struct {
 	light:     Map_DB_Light,
 }
 
+// Map_DB_Terrain_Info is the read-back shape of the .bmap TERRAIN section (the
+// authored heightfield carried in the runtime document).
+Map_DB_Terrain_Info :: struct {
+	cells:        u32,
+	cell_size:    f32,
+	height_scale: f32,
+	origin:       [3]f32,
+	samples:      u32, // (cells + 1)^2
+}
+
 // Map_DB_Service_ABI is the engine-side mirror of
 // Engine/src/Modules/BF_MapDB/Service.odin's Map_DB_Service. Field
 // order, types, and sizes must stay in lockstep.
@@ -379,6 +389,14 @@ Map_DB_Service_ABI :: struct {
 	// reparent). Transform-only edits do not move it, so a hierarchy view can
 	// rebuild on this value without reacting to every gizmo tick.
 	revision: proc() -> u64,
+
+	// Authored terrain handoff (appended so older vtable offsets stay valid).
+	// `heights` is (cells+1)^2 row-major world Y. set_terrain replaces the
+	// document's heightfield (feeds the .bmap TERRAIN section on save);
+	// terrain_info/terrain_copy read it back after a load.
+	set_terrain:   proc(cells: u32, cell_size, height_scale: f32, origin: [3]f32, heights: [^]f32) -> bool,
+	terrain_info:  proc(out: ^Map_DB_Terrain_Info) -> bool,
+	terrain_copy:  proc(heights: [^]f32, samples: u32) -> bool,
 }
 
 // map_db_service resolves the BF_MapDB.Service handle from the
@@ -490,6 +508,36 @@ engine_current_bmap_path :: proc() -> string {
 	svc := map_db_service()
 	if svc == nil do return ""
 	return svc.current_bmap_path()
+}
+
+// engine_mapdb_set_terrain replaces the loaded document's authored heightfield.
+// The editor feeds this so the .bmap owns the height source. `heights` is
+// (cells+1)^2 row-major world Y.
+engine_mapdb_set_terrain :: proc(
+	cells: u32,
+	cell_size, height_scale: f32,
+	origin: [3]f32,
+	heights: [^]f32,
+) -> bool {
+	svc := map_db_service()
+	if svc == nil || svc.set_terrain == nil do return false
+	return svc.set_terrain(cells, cell_size, height_scale, origin, heights)
+}
+
+// engine_mapdb_terrain_info reports the loaded document's authored terrain, or
+// false when the map has none.
+engine_mapdb_terrain_info :: proc(out: ^Map_DB_Terrain_Info) -> bool {
+	svc := map_db_service()
+	if svc == nil || svc.terrain_info == nil do return false
+	return svc.terrain_info(out)
+}
+
+// engine_mapdb_terrain_copy copies up to `samples` terrain heights into
+// `heights` (the caller sizes it from engine_mapdb_terrain_info).
+engine_mapdb_terrain_copy :: proc(heights: [^]f32, samples: u32) -> bool {
+	svc := map_db_service()
+	if svc == nil || svc.terrain_copy == nil do return false
+	return svc.terrain_copy(heights, samples)
 }
 
 //* DOCUMENT MUTATION (DP1)

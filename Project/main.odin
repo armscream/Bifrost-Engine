@@ -75,6 +75,9 @@ APP: Engine.Engine_App_Interface = Engine.Engine_App_Interface {
 TICK_COUNT:      u64
 LAST_FRAME_INDEX: u64
 LAST_DT:         f32
+// BF_SAVE_MAP: headless one-shot save of the loaded map, so a test run can
+// produce a .bmap (including its TERRAIN section) before exiting.
+MAP_SAVED:       bool
 
 // Cached ^World recovered during on_init via engine_get_ecs_world. The
 // engine puts the same pointer into every Scheduler_Frame.world.ptr so
@@ -288,6 +291,21 @@ spawn_dense_lights_if_requested :: proc(frame_index: u64) {
 // (and therefore the emitter anchor) are stable.
 PARTICLES_SPAWNED: bool
 
+// save_map_if_requested (BF_SAVE_MAP) saves the loaded map once after the editor
+// has synced its terrain, so a headless run writes a .bmap that carries terrain.
+@(private)
+save_map_if_requested :: proc(frame_index: u64) {
+	if MAP_SAVED || frame_index < 45 do return
+	if !env_enabled("BF_SAVE_MAP") do return
+	MAP_SAVED = true
+	res := Engine.engine_save_bmap("")
+	if res.error != .None {
+		fmt.printfln("[App] BF_SAVE_MAP save failed: %v (%s)", res.error, res.message)
+		return
+	}
+	fmt.printfln("[App] BF_SAVE_MAP saved %s", Engine.engine_current_bmap_path())
+}
+
 spawn_demo_particles_if_requested :: proc(frame_index: u64) {
 	if PARTICLES_SPAWNED do return
 	if frame_index < 45 do return
@@ -334,6 +352,7 @@ on_pre_tick :: proc(dt: f32, frame_index: u64) {
 	spawn_demo_lights_if_requested(frame_index)
 	spawn_dense_lights_if_requested(frame_index)
 	spawn_demo_particles_if_requested(frame_index)
+	save_map_if_requested(frame_index)
 }
 
 on_present :: proc(dt: f32, frame_index: u64) {
