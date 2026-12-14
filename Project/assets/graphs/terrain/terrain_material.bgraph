@@ -1,0 +1,99 @@
+graph version=1 kind="Terrain Material" zoom=0.606308 pan=67.74494,46.751606 grid=1 grid_size=20 grid_major=4 snap=0
+meta key="atlas" value="1"
+meta key="virtual" value="1"
+kind name="Terrain Material" description="Terrain material dataflow" execution=0 allowed=""
+type name="Constant" category="Input" description="A constant scalar" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Colour" category="Input" description="A constant linear colour" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Texture Coordinates" category="Input" description="The terrain UVs, scaled" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="World Position" category="Input" description="The sample position in metres" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Terrain Height" category="Input" description="Terrain height at the sample point, in metres" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Terrain Slope" category="Input" description="Terrain slope at the sample point (0 flat, 1 vertical)" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Texture Sampler" category="Texture" description="Samples one texture and outputs RGBA" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Split RGBA" category="Texture" description="Extracts the four channels of an RGBA sample" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Splat Map" category="Texture" description="Editor-only placement masks; not sampled by the surface" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Height Blend" category="Math" description="Blends A and B by a mask and per-layer height; outputs the weight too" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Triplanar Texture" category="Texture" description="World-aligned projection for steep surfaces" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Distance Fade" category="Input" description="0 near to 1 far by view distance" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Curvature" category="Input" description="Screen-space cavity mask derived from the world normal" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Texture Variation" category="Texture" description="Re-samples the upstream texture with a repetition-breaking algorithm" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Noise" category="Math" description="Fractal value noise for macro variation and masks" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Add" category="Math" description="A + B" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Multiply" category="Math" description="A * B" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Lerp" category="Math" description="Blends A and B by T" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Clamp" category="Math" description="Limits a value to a range" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="One Minus" category="Math" description="1 - Value" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Smoothstep" category="Math" description="Smooth 0..1 ramp between Edge0 and Edge1" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Blend" category="Math" description="Blends colour A and B by the mask T" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Multiply Colour" category="Math" description="Colour A * Colour B" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Subtract" category="Math" description="A - B" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Divide" category="Math" description="A / B" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Power" category="Math" description="A raised to B" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Min" category="Math" description="The smaller of A and B" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Max" category="Math" description="The larger of A and B" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Abs" category="Math" description="The absolute value" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Fract" category="Math" description="The fractional part" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Normal Map" category="Texture" description="Decodes an RGBA normal map to a tangent-space normal" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Terrain Material Output" category="Output" description="The terrain material the level uses" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="PBR Material Output" category="Output" description="A regular PBR material output" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+node id=1 type="Texture Coordinates" kind=normal input_type="" output_type="" title="Texture Coordinates" short="Texture Coordinates" pos=-45.760468,183.87448 size=0,0 collapsed=0
+port node=1 id=1 name="UV" direction=Output port_kind=data type="vec2" capacity=-1 visible=1 tooltip=""
+port node=1 id=2 name="X" direction=Output port_kind=data type="float" capacity=1 component_of=1 component=0 visible=1 tooltip=""
+port node=1 id=3 name="Y" direction=Output port_kind=data type="float" capacity=1 component_of=1 component=1 visible=1 tooltip=""
+config node=1 key="uv_scale" kind=Float value=1 read_only=0
+node id=2 type="Texture Sampler" kind=normal input_type="" output_type="" title="Texture Sampler" short="Texture Sampler" pos=238.84357,109.30762 size=0,0 collapsed=0
+port node=2 id=1 name="UV" direction=Input port_kind=data type="vec2" capacity=1 visible=1 tooltip="" default_kind=Vec2 default=0,0
+port node=2 id=2 name="X" direction=Input port_kind=data type="float" capacity=1 component_of=1 component=0 visible=1 tooltip=""
+port node=2 id=3 name="Y" direction=Input port_kind=data type="float" capacity=1 component_of=1 component=1 visible=1 tooltip=""
+port node=2 id=4 name="Scale" direction=Input port_kind=data type="float" capacity=1 visible=1 tooltip="" default_kind=Float default=1
+port node=2 id=5 name="RGB" direction=Output port_kind=data type="vec3" capacity=-1 visible=1 tooltip=""
+port node=2 id=6 name="X" direction=Output port_kind=data type="float" capacity=1 component_of=5 component=0 visible=1 tooltip=""
+port node=2 id=7 name="Y" direction=Output port_kind=data type="float" capacity=1 component_of=5 component=1 visible=1 tooltip=""
+port node=2 id=8 name="Z" direction=Output port_kind=data type="float" capacity=1 component_of=5 component=2 visible=1 tooltip=""
+port node=2 id=9 name="A" direction=Output port_kind=data type="float" capacity=-1 colour=0.6,0.6,0.6,1 visible=1 tooltip=""
+config node=2 key="Texture" kind=String value="textures\\farm_soil_diff_2k.btex" read_only=0
+config node=2 key="virtual" kind=Bool value=1 read_only=1
+node id=3 type="Terrain Material Output" kind=normal input_type="" output_type="" title="Terrain Material Output" short="Terrain Material Output" pos=657.2893,122.93702 size=0,0 collapsed=0
+port node=3 id=1 name="Base Colour" direction=Input port_kind=data type="vec3" capacity=1 visible=1 tooltip="" default_kind=Vec3 default=0.8,0.8,0.8
+port node=3 id=2 name="X" direction=Input port_kind=data type="float" capacity=1 component_of=1 component=0 visible=1 tooltip=""
+port node=3 id=3 name="Y" direction=Input port_kind=data type="float" capacity=1 component_of=1 component=1 visible=1 tooltip=""
+port node=3 id=4 name="Z" direction=Input port_kind=data type="float" capacity=1 component_of=1 component=2 visible=1 tooltip=""
+port node=3 id=5 name="Metallic" direction=Input port_kind=data type="float" capacity=1 visible=1 tooltip="" default_kind=Float default=0
+port node=3 id=6 name="AO" direction=Input port_kind=data type="float" capacity=1 visible=1 tooltip="" default_kind=Float default=1
+port node=3 id=7 name="Normal Tangent" direction=Input port_kind=data type="vec3" capacity=1 colour=0.22,0.3,0.62,1 visible=1 tooltip="" default_kind=Vec3 default=0,0,1
+port node=3 id=8 name="X" direction=Input port_kind=data type="float" capacity=1 component_of=7 component=0 colour=0.22,0.3,0.62,1 visible=1 tooltip=""
+port node=3 id=9 name="Y" direction=Input port_kind=data type="float" capacity=1 component_of=7 component=1 colour=0.22,0.3,0.62,1 visible=1 tooltip=""
+port node=3 id=10 name="Z" direction=Input port_kind=data type="float" capacity=1 component_of=7 component=2 colour=0.22,0.3,0.62,1 visible=1 tooltip=""
+port node=3 id=11 name="Specular" direction=Input port_kind=data type="float" capacity=1 colour=0.88,0.8,0.2,1 visible=1 tooltip="" default_kind=Float default=0.5
+port node=3 id=12 name="Roughness" direction=Input port_kind=data type="float" capacity=1 colour=0.88,0.88,0.88,1 visible=1 tooltip="" default_kind=Float default=0.8
+port node=3 id=13 name="Anisotropy" direction=Input port_kind=data type="float" capacity=1 visible=1 tooltip="" default_kind=Float default=0
+port node=3 id=14 name="POM/SPOM" direction=Input port_kind=data type="float" capacity=1 visible=1 tooltip="" default_kind=Float default=0
+port node=3 id=15 name="Emissive Colour" direction=Input port_kind=data type="vec3" capacity=1 visible=1 tooltip="" default_kind=Vec3 default=0,0,0
+port node=3 id=16 name="X" direction=Input port_kind=data type="float" capacity=1 component_of=15 component=0 visible=1 tooltip=""
+port node=3 id=17 name="Y" direction=Input port_kind=data type="float" capacity=1 component_of=15 component=1 visible=1 tooltip=""
+port node=3 id=18 name="Z" direction=Input port_kind=data type="float" capacity=1 component_of=15 component=2 visible=1 tooltip=""
+port node=3 id=19 name="Opacity" direction=Input port_kind=data type="float" capacity=1 visible=1 tooltip="" default_kind=Float default=1
+port node=3 id=20 name="Opacity Mask" direction=Input port_kind=data type="float" capacity=1 visible=1 tooltip="" default_kind=Float default=1
+config node=3 key="spom" kind=Bool value=0 read_only=1
+config node=3 key="POM Depth" kind=Float value=0.04 read_only=0
+config node=3 key="Triplanar" kind=Bool value=0 read_only=0
+config node=3 key="Alpha Cutoff" kind=Float value=0.5 read_only=0
+node id=4 type="Texture Sampler" kind=normal input_type="" output_type="" title="Texture Sampler" short="Texture Sampler" pos=240.57779,276.64896 size=0,0 collapsed=0
+port node=4 id=1 name="UV" direction=Input port_kind=data type="vec2" capacity=1 visible=1 tooltip="" default_kind=Vec2 default=0,0
+port node=4 id=2 name="X" direction=Input port_kind=data type="float" capacity=1 component_of=1 component=0 visible=1 tooltip=""
+port node=4 id=3 name="Y" direction=Input port_kind=data type="float" capacity=1 component_of=1 component=1 visible=1 tooltip=""
+port node=4 id=4 name="Scale" direction=Input port_kind=data type="float" capacity=1 visible=1 tooltip="" default_kind=Float default=1
+port node=4 id=5 name="RGB" direction=Output port_kind=data type="vec3" capacity=-1 visible=1 components_expanded=1 tooltip=""
+port node=4 id=6 name="X" direction=Output port_kind=data type="float" capacity=1 component_of=5 component=0 visible=1 tooltip=""
+port node=4 id=7 name="Y" direction=Output port_kind=data type="float" capacity=1 component_of=5 component=1 visible=1 tooltip=""
+port node=4 id=8 name="Z" direction=Output port_kind=data type="float" capacity=1 component_of=5 component=2 visible=1 tooltip=""
+port node=4 id=9 name="A" direction=Output port_kind=data type="float" capacity=-1 colour=0.6,0.6,0.6,1 visible=1 tooltip=""
+config node=4 key="Texture" kind=String value="textures\\farm_soil_disp_2k.btex" read_only=0
+config node=4 key="virtual" kind=Bool value=1 read_only=1
+node id=5 type="" kind=reroute input_type="" output_type="" title="Node 5" short="" pos=130.30548,275.14273 size=20,20 collapsed=0
+port node=5 id=1 name="Reroute" direction=Both port_kind=data type="" capacity=-1 visible=1 tooltip=""
+wire id=1 from_node=5 from_port=1 to_node=2 to_port=1
+wire id=2 from_node=2 from_port=5 to_node=3 to_port=1
+wire id=3 from_node=5 from_port=1 to_node=4 to_port=1
+wire id=4 from_node=2 from_port=9 to_node=3 to_port=6
+wire id=5 from_node=4 from_port=6 to_node=3 to_port=14
+wire id=6 from_node=1 from_port=1 to_node=5 to_port=1

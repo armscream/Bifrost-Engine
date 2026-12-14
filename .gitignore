@@ -1,6 +1,7 @@
 Project/bin
 Project/rbs/.rcp-cache
 Project/rune.exe
+Project/artifacts
 .kilo
 Tests
 Bifrost Engine.code-workspace
@@ -21,3 +22,12 @@ Project/config/editor.toml.tmp
 *.spv
 *nul
 *.lateflagbak
+*.cache
+*.gltf
+*.fbx
+*.blend
+*.jpg
+*.exr
+*.delta
+
+Project/import_bistro_backup

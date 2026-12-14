@@ -49,11 +49,14 @@ test_emit_terrain_fragment_matches_pipeline_interface :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(glsl, "layout(push_constant)"))
 	testing.expect(t, strings.contains(glsl, "layout(location = 0) in vec2 v_uv"))
 	testing.expect(t, strings.contains(glsl, "layout(location = 2) in vec3 v_normal"))
+	testing.expect(t, strings.contains(glsl, "layout(location = 4) in vec3 v_macro_normal"))
+	testing.expect(t, strings.contains(glsl, "terrain_macro_normal(v_normal, v_macro_normal)"))
 	testing.expect(t, strings.contains(glsl, "layout(location = 0) out vec4 out_colour"))
 	testing.expect(t, strings.contains(glsl, "vec3(0.9"))
 	// A value-only material needs no descriptor set.
 	testing.expect(t, !strings.contains(glsl, "uniform sampler2D"))
 }
+
 
 // A graph terrain material must sample the same micro-decal normal-depth layer as
 // the static surface, so footprints/tracks show with either pipeline.

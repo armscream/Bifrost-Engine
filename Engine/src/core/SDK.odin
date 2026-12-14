@@ -2,6 +2,7 @@
 package Core
 
 import "core:log"
+import "core:math"
 import mth "BF_Math"
 import hm "core:container/handle_map"
 
@@ -396,8 +397,8 @@ Map_DB_Service_ABI :: struct {
 
 	// Authored terrain handoff (appended so older vtable offsets stay valid).
 	// `heights` is (cells+1)^2 row-major world Y. set_terrain replaces the
-	// document's heightfield (feeds the .bmap TERRAIN section on save);
-	// terrain_info/terrain_copy read it back after a load.
+	// document's heightfield (feeds the .bmap TERRAIN section on save); cells == 0
+	// clears it. terrain_info/terrain_copy read it back after a load.
 	set_terrain:   proc(cells: u32, cell_size, height_scale: f32, origin: [3]f32, heights: [^]f32) -> bool,
 	terrain_info:  proc(out: ^Map_DB_Terrain_Info) -> bool,
 	terrain_copy:  proc(heights: [^]f32, samples: u32) -> bool,
@@ -411,6 +412,13 @@ Map_DB_Service_ABI :: struct {
 	// `heights`, which must hold (cells + 1)^2 samples. Tiled maps are sampled
 	// at their finest mip; the editor uses this up to its materialize cap.
 	terrain_materialize: proc(heights: [^]f32, samples: u32) -> bool,
+
+	// Per-level post-processing/effects settings (the .bmap POST section).
+	// post_settings returns false when the level has no authored override, in
+	// which case callers fall back to the project's renderer settings.
+	// set_post_settings stores an override; nil clears it.
+	post_settings:     proc(out: ^Renderer_Post_Settings) -> bool,
+	set_post_settings: proc(settings: ^Renderer_Post_Settings) -> bool,
 }
 
 // map_db_service resolves the BF_MapDB.Service handle from the
@@ -526,7 +534,8 @@ engine_current_bmap_path :: proc() -> string {
 
 // engine_mapdb_set_terrain replaces the loaded document's authored heightfield.
 // The editor feeds this so the .bmap owns the height source. `heights` is
-// (cells+1)^2 row-major world Y.
+// (cells+1)^2 row-major world Y. cells == 0 clears the authored terrain (pass
+// nil heights), so a deleted terrain also disappears from the .bmap.
 engine_mapdb_set_terrain :: proc(
 	cells: u32,
 	cell_size, height_scale: f32,
@@ -570,6 +579,24 @@ engine_mapdb_terrain_materialize :: proc(heights: [^]f32, samples: u32) -> bool 
 	svc := map_db_service()
 	if svc == nil || svc.terrain_materialize == nil do return false
 	return svc.terrain_materialize(heights, samples)
+}
+
+// engine_mapdb_post_settings reads the loaded document's per-level post
+// settings. Returns false when the map has no authored override (use the
+// project defaults instead).
+engine_mapdb_post_settings :: proc(out: ^Renderer_Post_Settings) -> bool {
+	svc := map_db_service()
+	if svc == nil || svc.post_settings == nil do return false
+	return svc.post_settings(out)
+}
+
+// engine_mapdb_set_post_settings stores the loaded document's per-level post
+// settings. Passing nil clears the override so the level falls back to the
+// project defaults.
+engine_mapdb_set_post_settings :: proc(settings: ^Renderer_Post_Settings) -> bool {
+	svc := map_db_service()
+	if svc == nil || svc.set_post_settings == nil do return false
+	return svc.set_post_settings(settings)
 }
 
 //* DOCUMENT MUTATION (DP1)
@@ -1267,8 +1294,10 @@ Debug_View :: enum u8 {
 	// that mirror them) never shift.
 	Unlit,
 	// CullingBounds draws the culling frustum and each instance's world AABB,
-	// coloured by the frustum test. Can be frozen so the camera can move around
-	// the captured frustum / culled set.
+	// coloured by the frustum test. Terrain chunks show the actual draw decision:
+	// grey = not submitted (frustum/view culled), red = Hi-Z rejected, blue = drawn.
+	// Can be frozen so the camera can move around the captured frustum / culled set;
+	// freezing pins the cull camera and Hi-Z result too.
 	CullingBounds,
 	// Splatmap overlays the active splat layer (highlighted) and the other layers
 	// as greyscale shades over the lit terrain.
@@ -1368,6 +1397,178 @@ Renderer_Post_Settings :: struct {
 	fog_color:        [3]f32,
 	fog_sun_scatter:  f32,
 	fog_anisotropy:   f32,
+
+	// --- COLOR GRADING / CAMERA LOOK ---
+	// Display-referred grade applied after tonemapping. Neutral values leave
+	// the image byte-identical: saturation 1, contrast 1, brightness 0, gamma 1,
+	// tint {1, 1, 1}, vignette intensity 0.
+	color_saturation: f32,
+	color_contrast:   f32,
+	color_brightness: f32,
+	color_gamma:      f32,
+	color_tint:       [3]f32,
+	vignette_intensity: f32,
+	vignette_radius:    f32,
+}
+
+// renderer_post_settings_from_settings extracts the post chain configuration
+// from a project's Renderer_Settings, which holds it as defaults for levels
+// without an authored post section.
+renderer_post_settings_from_settings :: proc(r: Renderer_Settings) -> Renderer_Post_Settings {
+	return Renderer_Post_Settings {
+		exposure_mode  = r.exposure_mode,
+		exposure_ev    = r.exposure_ev,
+		tonemap        = r.tonemap,
+		bloom          = r.bloom,
+		bloom_strength = r.bloom_strength,
+		ao_mode        = r.ao_mode,
+		ao_radius      = r.ao_radius,
+		ao_intensity   = r.ao_intensity,
+		ao_power       = r.ao_power,
+		gtao_slices    = r.gtao_slices,
+		gtao_steps     = r.gtao_steps,
+		aa             = r.aa,
+		cmaa2_extra_sharpness = r.cmaa2_extra_sharpness,
+		cmaa2_geometry_edges = r.cmaa2_geometry_edges,
+		cmaa2_geometry_threshold = r.cmaa2_geometry_threshold,
+		cmaa2_edge_threshold = r.cmaa2_edge_threshold,
+		fog_density      = r.fog_density,
+		fog_falloff      = r.fog_falloff,
+		fog_base_height  = r.fog_base_height,
+		fog_start        = r.fog_start,
+		fog_max_distance = r.fog_max_distance,
+		fog_color        = r.fog_color,
+		fog_sun_scatter  = r.fog_sun_scatter,
+		fog_anisotropy   = r.fog_anisotropy,
+		color_saturation = r.color_saturation,
+		color_contrast   = r.color_contrast,
+		color_brightness = r.color_brightness,
+		color_gamma      = r.color_gamma,
+		color_tint       = r.color_tint,
+		vignette_intensity = r.vignette_intensity,
+		vignette_radius    = r.vignette_radius,
+	}
+}
+
+// POST_SETTINGS_SERIALIZED_SIZE is the fixed little-endian record used by the
+// .bmap POST section and the .blevel sidecar. Encoding is explicit so the
+// layout is independent of struct padding and enum widths.
+POST_SETTINGS_SERIALIZED_SIZE :: 119
+
+@(private)
+post_codec_w_u8 :: proc(out: []u8, pos: ^int, v: u8) {
+	out[pos^] = v
+	pos^ += 1
+}
+
+@(private)
+post_codec_w_u32 :: proc(out: []u8, pos: ^int, v: u32) {
+	out[pos^ + 0] = u8( v        & 0xFF)
+	out[pos^ + 1] = u8((v >>  8) & 0xFF)
+	out[pos^ + 2] = u8((v >> 16) & 0xFF)
+	out[pos^ + 3] = u8((v >> 24) & 0xFF)
+	pos^ += 4
+}
+
+@(private)
+post_codec_w_f32 :: proc(out: []u8, pos: ^int, v: f32) {
+	post_codec_w_u32(out, pos, transmute(u32)v)
+}
+
+@(private)
+post_codec_r_u8 :: proc(data: []u8, pos: ^int) -> u8 {
+	v := data[pos^]
+	pos^ += 1
+	return v
+}
+
+@(private)
+post_codec_r_u32 :: proc(data: []u8, pos: ^int) -> u32 {
+	v := u32(data[pos^ + 0]) |
+	     (u32(data[pos^ + 1]) << 8) |
+	     (u32(data[pos^ + 2]) << 16) |
+	     (u32(data[pos^ + 3]) << 24)
+	pos^ += 4
+	return v
+}
+
+@(private)
+post_codec_r_f32 :: proc(data: []u8, pos: ^int) -> f32 {
+	return transmute(f32)post_codec_r_u32(data, pos)
+}
+
+post_settings_encode :: proc(settings: Renderer_Post_Settings) -> [POST_SETTINGS_SERIALIZED_SIZE]u8 {
+	out: [POST_SETTINGS_SERIALIZED_SIZE]u8
+	pos := 0
+	post_codec_w_u8(out[:], &pos, u8(settings.exposure_mode))
+	post_codec_w_f32(out[:], &pos, settings.exposure_ev)
+	post_codec_w_u8(out[:], &pos, u8(settings.tonemap))
+	post_codec_w_u8(out[:], &pos, settings.bloom ? 1 : 0)
+	post_codec_w_f32(out[:], &pos, settings.bloom_strength)
+	post_codec_w_u8(out[:], &pos, u8(settings.ao_mode))
+	post_codec_w_f32(out[:], &pos, settings.ao_radius)
+	post_codec_w_f32(out[:], &pos, settings.ao_intensity)
+	post_codec_w_f32(out[:], &pos, settings.ao_power)
+	post_codec_w_u32(out[:], &pos, settings.gtao_slices)
+	post_codec_w_u32(out[:], &pos, settings.gtao_steps)
+	post_codec_w_u8(out[:], &pos, u8(settings.aa))
+	post_codec_w_u8(out[:], &pos, settings.cmaa2_extra_sharpness ? 1 : 0)
+	post_codec_w_u8(out[:], &pos, settings.cmaa2_geometry_edges ? 1 : 0)
+	post_codec_w_f32(out[:], &pos, settings.cmaa2_geometry_threshold)
+	post_codec_w_f32(out[:], &pos, settings.cmaa2_edge_threshold)
+	post_codec_w_f32(out[:], &pos, settings.fog_density)
+	post_codec_w_f32(out[:], &pos, settings.fog_falloff)
+	post_codec_w_f32(out[:], &pos, settings.fog_base_height)
+	post_codec_w_f32(out[:], &pos, settings.fog_start)
+	post_codec_w_f32(out[:], &pos, settings.fog_max_distance)
+	for c in settings.fog_color do post_codec_w_f32(out[:], &pos, c)
+	post_codec_w_f32(out[:], &pos, settings.fog_sun_scatter)
+	post_codec_w_f32(out[:], &pos, settings.fog_anisotropy)
+	post_codec_w_f32(out[:], &pos, settings.color_saturation)
+	post_codec_w_f32(out[:], &pos, settings.color_contrast)
+	post_codec_w_f32(out[:], &pos, settings.color_brightness)
+	post_codec_w_f32(out[:], &pos, settings.color_gamma)
+	for c in settings.color_tint do post_codec_w_f32(out[:], &pos, c)
+	post_codec_w_f32(out[:], &pos, settings.vignette_intensity)
+	post_codec_w_f32(out[:], &pos, settings.vignette_radius)
+	return out
+}
+
+post_settings_decode :: proc(data: []u8) -> (settings: Renderer_Post_Settings, ok: bool) {
+	if len(data) < POST_SETTINGS_SERIALIZED_SIZE do return {}, false
+	pos := 0
+	settings.exposure_mode = Exposure_Mode(post_codec_r_u8(data, &pos))
+	settings.exposure_ev = post_codec_r_f32(data, &pos)
+	settings.tonemap = Tonemap_Mode(post_codec_r_u8(data, &pos))
+	settings.bloom = post_codec_r_u8(data, &pos) != 0
+	settings.bloom_strength = post_codec_r_f32(data, &pos)
+	settings.ao_mode = Ambient_Occlusion_Mode(post_codec_r_u8(data, &pos))
+	settings.ao_radius = post_codec_r_f32(data, &pos)
+	settings.ao_intensity = post_codec_r_f32(data, &pos)
+	settings.ao_power = post_codec_r_f32(data, &pos)
+	settings.gtao_slices = post_codec_r_u32(data, &pos)
+	settings.gtao_steps = post_codec_r_u32(data, &pos)
+	settings.aa = Anti_Aliasing_Mode(post_codec_r_u8(data, &pos))
+	settings.cmaa2_extra_sharpness = post_codec_r_u8(data, &pos) != 0
+	settings.cmaa2_geometry_edges = post_codec_r_u8(data, &pos) != 0
+	settings.cmaa2_geometry_threshold = post_codec_r_f32(data, &pos)
+	settings.cmaa2_edge_threshold = post_codec_r_f32(data, &pos)
+	settings.fog_density = post_codec_r_f32(data, &pos)
+	settings.fog_falloff = post_codec_r_f32(data, &pos)
+	settings.fog_base_height = post_codec_r_f32(data, &pos)
+	settings.fog_start = post_codec_r_f32(data, &pos)
+	settings.fog_max_distance = post_codec_r_f32(data, &pos)
+	for i in 0 ..< len(settings.fog_color) do settings.fog_color[i] = post_codec_r_f32(data, &pos)
+	settings.fog_sun_scatter = post_codec_r_f32(data, &pos)
+	settings.fog_anisotropy = post_codec_r_f32(data, &pos)
+	settings.color_saturation = post_codec_r_f32(data, &pos)
+	settings.color_contrast = post_codec_r_f32(data, &pos)
+	settings.color_brightness = post_codec_r_f32(data, &pos)
+	settings.color_gamma = post_codec_r_f32(data, &pos)
+	for i in 0 ..< len(settings.color_tint) do settings.color_tint[i] = post_codec_r_f32(data, &pos)
+	settings.vignette_intensity = post_codec_r_f32(data, &pos)
+	settings.vignette_radius = post_codec_r_f32(data, &pos)
+	return settings, true
 }
 
 // Vsync_Mode selects the swapchain present mode. Changing it recreates the
@@ -1519,8 +1720,22 @@ Graphics_Settings :: struct {
 	// single view-distance authority: fog and shadow distance derive from it too.
 	terrain_quality:      Terrain_Quality,
 	terrain_view_distance: f32,
-	// Quadtree LOD subdivide ratio; see Core.Renderer_Settings.terrain_lod_subdivide.
+	// Mesh detail: the effective quadtree subdivide ratio. Below
+	// TERRAIN_LOD_SUBDIVIDE_REFERENCE the renderer coarsens the near mesh by whole
+	// LOD levels (uniform triangle reduction), so lowering this visibly drops the
+	// triangle count close to the camera. See Core.Renderer_Settings.
 	terrain_lod_subdivide: f32,
+	// Terrain LOD level bias derived from the quality preset: 0 at High, -1 at
+	// Medium, -2 at Low. The renderer scales the subdivide ratio by
+	// 2^terrain_lod_bias before deriving the near LOD level, so a negative bias
+	// coarsens the mesh uniformly at every distance.
+	terrain_lod_bias:       f32,
+	// Max render-chunk world size, in cells (0 = auto). CDLOD emits one 32x32-quad
+	// chunk per leaf; a leaf's world side is 32<<level cells, so coarse far leaves
+	// straddle the frustum and draw geometry off-screen. Capping the leaf level
+	// bounds that straddle overdraw (smaller chunks) at the cost of finer far
+	// tessellation. Auto keeps it near the 256 m edge while fitting the chunk budget.
+	terrain_chunk_cells:    f32,
 }
 
 // graphics_settings_vsync_enabled reports whether vertical sync is on.
@@ -1566,12 +1781,42 @@ graphics_settings_terrain_quality :: #force_inline proc(settings: ^Graphics_Sett
 	return settings.terrain_quality
 }
 
+// graphics_settings_terrain_lod_bias maps a terrain preset to the LOD level bias
+// applied on top of the authored mesh detail: High 0, Medium -1, Low -2.
+// Inherit and Off are neutral; Custom lets a caller keep its own bias.
+graphics_settings_terrain_lod_bias :: #force_inline proc(quality: Terrain_Quality) -> f32 {
+	switch quality {
+	case .Low:    return -2
+	case .Medium: return -1
+	case .High:   return 0
+	case .Inherit, .Off, .Custom:
+	}
+	return 0
+}
+
+// TERRAIN_LOD_SUBDIVIDE_REFERENCE is the effective subdivide ratio at which the
+// near field renders at the full authored resolution. Lower effective ratios
+// (the mesh detail slider below this, or a negative preset bias) coarsen the near
+// mesh by whole LOD levels.
+TERRAIN_LOD_SUBDIVIDE_REFERENCE :: f32(0.5)
+
+// terrain_lod_base_level maps an effective subdivide ratio to the finest quadtree
+// level the terrain renderer emits. 0 is full resolution; level n samples every
+// 2^n cells, so each level doubles the sample step and quarters the near triangle
+// count uniformly. Ratios at or above the reference stay at 0.
+terrain_lod_base_level :: proc(subdivide: f32) -> u32 {
+	if !(subdivide > 0) || subdivide >= TERRAIN_LOD_SUBDIVIDE_REFERENCE do return 0
+	steps := f64(TERRAIN_LOD_SUBDIVIDE_REFERENCE / subdivide)
+	level := math.round(math.log2(steps))
+	return u32(clamp(level, 0, 8))
+}
+
 // graphics_settings_set_terrain_quality maps a preset to the terrain view
-// distance. `chunk_edge` (metres) converts the preset's chunk-unit view distance
-// so it stays independent of `cell_size`. The terrain view distance is the single
-// view-distance authority: fog and shadow distance derive from it too. Camera far
-// planes and the spatial streaming radius remain authored project values and
-// should be kept at or beyond it. .Custom leaves the fields untouched.
+// distance and LOD bias. `chunk_edge` (metres) converts the preset's chunk-unit
+// view distance so it stays independent of `cell_size`. The terrain view distance
+// is the single view-distance authority: fog and shadow distance derive from it
+// too. Camera far planes and the spatial streaming radius remain authored project
+// values and should be kept at or beyond it. .Custom leaves the fields untouched.
 graphics_settings_set_terrain_quality :: proc(
 	settings: ^Graphics_Settings,
 	quality: Terrain_Quality,
@@ -1580,6 +1825,11 @@ graphics_settings_set_terrain_quality :: proc(
 	if settings == nil do return
 	settings.terrain_quality = quality
 	if quality == .Custom do return
+
+	// Lower presets deliberately bias one/two LOD levels coarser. This composes
+	// with the authored mesh detail rather than replacing it, so the slider still
+	// controls the base density at every preset.
+	settings.terrain_lod_bias = graphics_settings_terrain_lod_bias(quality)
 
 	edge := chunk_edge > 0 ? chunk_edge : TERRAIN_QUALITY_DEFAULT_CHUNK_EDGE
 	view_chunks: f32

@@ -747,7 +747,7 @@ emit_terrain_prologue :: proc(
 	// The first push-constant slot is the Terrain_Root buffer reference. Declare
 	// its full layout so this fragment can sample the micro-decal normal-depth
 	// layer exactly like the static Terrain.frag.
-	fmt.sbprintln(out, "struct TerrainNode { vec4 gp; vec4 grid; vec4 morph; vec4 page; };")
+	fmt.sbprintln(out, "struct TerrainNode { vec4 gp; vec4 grid; vec4 morph; vec4 page; vec4 weld; };")
 	fmt.sbprintln(out, "layout(buffer_reference, std430) readonly buffer TerrainHeightBuffer { float data[]; };")
 	fmt.sbprintln(out, "layout(buffer_reference, std430) readonly buffer TerrainNodeBuffer { TerrainNode data[]; };")
 	fmt.sbprintln(out, "layout(buffer_reference, std430) readonly buffer TerrainDecalBuffer { uint data[]; };")
@@ -761,7 +761,7 @@ emit_terrain_prologue :: proc(
 	fmt.sbprintln(out, "    vec4 decal;")
 	fmt.sbprintln(out, "    vec4 bounds;")
 	fmt.sbprintln(out, "    vec4 lod;")
-	fmt.sbprintln(out, "    uvec2 splat_pad;")
+	fmt.sbprintln(out, "    vec2 lod2;")
 	fmt.sbprintln(out, "    TerrainSplatBuffer splat;")
 	fmt.sbprintln(out, "    vec4 splat_info;") // origin.x, origin.z, width, height
 	fmt.sbprintln(out, "    vec4 splat_params;") // span, active_layer, layer_count, unused
@@ -858,9 +858,15 @@ emit_terrain_prologue :: proc(
 		emit_surface_helpers(out, true)
 	}
 
+	fmt.sbprintln(out, "vec3 terrain_macro_normal(vec3 fine, vec3 macro) {")
+	fmt.sbprintln(out, "    vec3 f = dot(fine, fine) > 1e-8 ? normalize(fine) : vec3(0.0, 1.0, 0.0);")
+	fmt.sbprintln(out, "    vec3 m = dot(macro, macro) > 1e-8 ? normalize(macro) : f;")
+	fmt.sbprintln(out, "    return normalize(mix(f, m, 0.5));")
+	fmt.sbprintln(out, "}")
 	fmt.sbprintln(out, "layout(location = 0) in vec2 v_uv;")
 	fmt.sbprintln(out, "layout(location = 1) in vec3 v_world;")
 	fmt.sbprintln(out, "layout(location = 2) in vec3 v_normal;")
+	fmt.sbprintln(out, "layout(location = 4) in vec3 v_macro_normal;")
 	if color_output {
 		fmt.sbprintln(out, "layout(location = 0) out vec4 out_colour;")
 	}
@@ -1025,10 +1031,9 @@ emit_terrain_fragment :: proc(m: ^Material, allocator := context.allocator) -> s
 	// it put an obvious lattice across the authored texture.
 
 	// Tangent frame from screen derivatives: it supplies both the tangent-space
-	// normal basis and the direction anisotropic highlights stretch along.
-	fmt.sbprintln(&out, "    vec3 bf_N0 = v_normal;")
-	fmt.sbprintln(&out, "    float bf_n_len = length(bf_N0);")
-	fmt.sbprintln(&out, "    bf_N0 = bf_n_len > 1e-5 ? bf_N0 / bf_n_len : vec3(0.0, 1.0, 0.0);")
+	// normal basis and the direction anisotropic highlights stretch along. The
+	// macro normal is applied automatically as part of the terrain base normal.
+	fmt.sbprintln(&out, "    vec3 bf_N0 = terrain_macro_normal(v_normal, v_macro_normal);")
 	fmt.sbprintln(&out, "    vec3 bf_dp1 = dFdx(v_world);")
 	fmt.sbprintln(&out, "    vec3 bf_dp2 = dFdy(v_world);")
 	fmt.sbprintln(&out, "    vec2 bf_duv1 = dFdx(v_uv);")

@@ -160,6 +160,18 @@ Renderer_Settings :: struct {
 	fog_sun_scatter:  f32,
 	fog_anisotropy:   f32,
 
+	// --- COLOR GRADING / CAMERA LOOK ---
+	// Display-referred grade applied after tonemapping. Neutral values keep the
+	// image unchanged; these are the project defaults for levels without an
+	// authored post section.
+	color_saturation: f32,
+	color_contrast:   f32,
+	color_brightness: f32,
+	color_gamma:      f32,
+	color_tint:       [3]f32,
+	vignette_intensity: f32,
+	vignette_radius:    f32,
+
 	// --- PARTICLES ---
 	particles_enabled: bool,
 	// Total live instances across both blend buckets, per frame.
@@ -173,12 +185,20 @@ Renderer_Settings :: struct {
 	// 5120 (~5 km). The clipmap keeps the near field and drops coarser levels whose
 	// ring starts beyond this distance.
 	terrain_view_distance: f32,
-	// Quadtree LOD selection ratio: a node subdivides when the camera is nearer
-	// than this multiple of its side length. Larger = finer LOD farther out (more
-	// chunks, lower screen-space quad size); smaller = coarser sooner (cheaper).
-	// A quad at the switch spans ~1/(32*ratio) radians, so 2.0 keeps terrain
-	// detailed and grades smoothly across levels. Default 2.0.
+	// Mesh detail: the effective quadtree LOD subdivide ratio. It sets the
+	// screen-space quad size at every LOD switch (a quad spans ~1/(32*ratio)
+	// radians) and, below Core.TERRAIN_LOD_SUBDIVIDE_REFERENCE (0.5), also the
+	// finest level emitted: each level below the reference doubles the near sample
+	// spacing and quarters the near triangle count uniformly, so lowering the mesh
+	// detail slider visibly reduces triangles close to the camera. 2.0 tessellates
+	// distant terrain as finely as the near field at ~16x the triangle count of
+	// 0.5; 0.35 is the old baseline. Default 0.5.
 	terrain_lod_subdivide: f32,
+	// Max render-chunk world size in cells (0 = auto, ~256 m edge, clamped to the
+	// 2048-chunk budget). Smaller values split coarse far leaves into more chunks so
+	// fewer straddle the frustum and draw off-screen geometry, at the cost of finer
+	// far tessellation (each leaf is a fixed 32x32-quad grid).
+	terrain_chunk_cells: f32,
 	// Tiled .bmap terrain policy (TERRAIN_TILES, section 11). `base_step` is the
 	// authored-cell spacing of the base mip (2 = 2 m samples on a 1 m grid);
 	// `format` is 0 = F32 (lossless) or 1 = U16 (per-tile min/max, ~1.07 GB for
@@ -394,11 +414,19 @@ DEFAULT_RENDERER_SETTINGS := Renderer_Settings {
 	fog_color        = {0.55, 0.65, 0.82},
 	fog_sun_scatter  = 1.0,
 	fog_anisotropy   = 0.6,
+	color_saturation = 1.0,
+	color_contrast   = 1.0,
+	color_brightness = 0.0,
+	color_gamma      = 1.0,
+	color_tint       = {1.0, 1.0, 1.0},
+	vignette_intensity = 0.0,
+	vignette_radius    = 0.75,
 	particles_enabled = true,
 	particle_budget   = 4096,
 	particle_quality  = 1,
 	terrain_view_distance = 5120.0,
-	terrain_lod_subdivide = 2.0,
+	terrain_lod_subdivide = 0.5,
+	terrain_chunk_cells    = 0,
 	terrain_tile_base_step = 2,
 	terrain_tile_format    = 1,
 	terrain_tile_cells     = 1024,
@@ -933,11 +961,24 @@ renderer_settings_inline_into :: proc(doc: ^ts.Document, r: Renderer_Settings) {
 	}
 	ts.it_add_float(&t, "fog_sun_scatter", f64(r.fog_sun_scatter))
 	ts.it_add_float(&t, "fog_anisotropy", f64(r.fog_anisotropy))
+	ts.it_add_float(&t, "color_saturation", f64(r.color_saturation))
+	ts.it_add_float(&t, "color_contrast", f64(r.color_contrast))
+	ts.it_add_float(&t, "color_brightness", f64(r.color_brightness))
+	ts.it_add_float(&t, "color_gamma", f64(r.color_gamma))
+	{
+		tint: ts.Array
+		ts.array_init(&tint)
+		for channel in r.color_tint do append(&tint, ts.Value(f64(channel)))
+		append(&t, ts.Key_Value{key = "color_tint", value = tint})
+	}
+	ts.it_add_float(&t, "vignette_intensity", f64(r.vignette_intensity))
+	ts.it_add_float(&t, "vignette_radius", f64(r.vignette_radius))
 	ts.it_add_bool(&t, "particles_enabled", r.particles_enabled)
 	ts.it_add_int(&t, "particle_budget", int(r.particle_budget))
 	ts.it_add_int(&t, "particle_quality", int(r.particle_quality))
 	ts.it_add_float(&t, "terrain_view_distance", f64(r.terrain_view_distance))
 	ts.it_add_float(&t, "terrain_lod_subdivide", f64(r.terrain_lod_subdivide))
+	ts.it_add_float(&t, "terrain_chunk_cells", f64(r.terrain_chunk_cells))
 	ts.it_add_int(&t, "terrain_tile_base_step", int(r.terrain_tile_base_step))
 	ts.it_add_int(&t, "terrain_tile_format", int(r.terrain_tile_format))
 	ts.it_add_int(&t, "terrain_tile_cells", int(r.terrain_tile_cells))
