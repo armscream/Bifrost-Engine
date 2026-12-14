@@ -417,8 +417,8 @@ Map_DB_Service_ABI :: struct {
 	// post_settings returns false when the level has no authored override, in
 	// which case callers fall back to the project's renderer settings.
 	// set_post_settings stores an override; nil clears it.
-	post_settings:     proc(out: ^Renderer_Post_Settings) -> bool,
-	set_post_settings: proc(settings: ^Renderer_Post_Settings) -> bool,
+	post_settings:     proc(out: ^Level_Post_Settings) -> bool,
+	set_post_settings: proc(settings: ^Level_Post_Settings) -> bool,
 }
 
 // map_db_service resolves the BF_MapDB.Service handle from the
@@ -584,7 +584,7 @@ engine_mapdb_terrain_materialize :: proc(heights: [^]f32, samples: u32) -> bool 
 // engine_mapdb_post_settings reads the loaded document's per-level post
 // settings. Returns false when the map has no authored override (use the
 // project defaults instead).
-engine_mapdb_post_settings :: proc(out: ^Renderer_Post_Settings) -> bool {
+engine_mapdb_post_settings :: proc(out: ^Level_Post_Settings) -> bool {
 	svc := map_db_service()
 	if svc == nil || svc.post_settings == nil do return false
 	return svc.post_settings(out)
@@ -593,7 +593,7 @@ engine_mapdb_post_settings :: proc(out: ^Renderer_Post_Settings) -> bool {
 // engine_mapdb_set_post_settings stores the loaded document's per-level post
 // settings. Passing nil clears the override so the level falls back to the
 // project defaults.
-engine_mapdb_set_post_settings :: proc(settings: ^Renderer_Post_Settings) -> bool {
+engine_mapdb_set_post_settings :: proc(settings: ^Level_Post_Settings) -> bool {
 	svc := map_db_service()
 	if svc == nil || svc.set_post_settings == nil do return false
 	return svc.set_post_settings(settings)
@@ -1411,6 +1411,136 @@ Renderer_Post_Settings :: struct {
 	vignette_radius:    f32,
 }
 
+// Level_Post_Settings is the per-level/map post look: exposure, tonemap, bloom,
+// AO look, height fog, colour grading and vignette. User-facing graphics
+// choices (AA/CMAA2 and GTAO quality/cost) live on Graphics_Settings and are
+// never serialized into .bmap or .blevel.
+Level_Post_Settings :: struct {
+	exposure_mode:  Exposure_Mode,
+	exposure_ev:    f32,
+	tonemap:        Tonemap_Mode,
+	bloom:          bool,
+	bloom_strength: f32,
+	ao_mode:        Ambient_Occlusion_Mode,
+	ao_radius:      f32,
+	ao_intensity:   f32,
+	ao_power:       f32,
+
+	fog_density:      f32,
+	fog_falloff:      f32,
+	fog_base_height:  f32,
+	fog_start:        f32,
+	fog_max_distance: f32,
+	fog_color:        [3]f32,
+	fog_sun_scatter:  f32,
+	fog_anisotropy:   f32,
+
+	color_saturation:   f32,
+	color_contrast:     f32,
+	color_brightness:   f32,
+	color_gamma:        f32,
+	color_tint:         [3]f32,
+	vignette_intensity: f32,
+	vignette_radius:    f32,
+}
+
+// level_post_settings_from_renderer extracts the level-owned fields from a full
+// runtime post configuration.
+level_post_settings_from_renderer :: proc(settings: Renderer_Post_Settings) -> Level_Post_Settings {
+	return Level_Post_Settings {
+		exposure_mode      = settings.exposure_mode,
+		exposure_ev        = settings.exposure_ev,
+		tonemap            = settings.tonemap,
+		bloom              = settings.bloom,
+		bloom_strength     = settings.bloom_strength,
+		ao_mode            = settings.ao_mode,
+		ao_radius          = settings.ao_radius,
+		ao_intensity       = settings.ao_intensity,
+		ao_power           = settings.ao_power,
+		fog_density        = settings.fog_density,
+		fog_falloff        = settings.fog_falloff,
+		fog_base_height    = settings.fog_base_height,
+		fog_start          = settings.fog_start,
+		fog_max_distance   = settings.fog_max_distance,
+		fog_color          = settings.fog_color,
+		fog_sun_scatter    = settings.fog_sun_scatter,
+		fog_anisotropy     = settings.fog_anisotropy,
+		color_saturation   = settings.color_saturation,
+		color_contrast     = settings.color_contrast,
+		color_brightness   = settings.color_brightness,
+		color_gamma        = settings.color_gamma,
+		color_tint         = settings.color_tint,
+		vignette_intensity = settings.vignette_intensity,
+		vignette_radius    = settings.vignette_radius,
+	}
+}
+
+// level_post_settings_from_settings extracts the per-level post defaults from a
+// project's Renderer_Settings.
+level_post_settings_from_settings :: proc(r: Renderer_Settings) -> Level_Post_Settings {
+	return Level_Post_Settings {
+		exposure_mode      = r.exposure_mode,
+		exposure_ev        = r.exposure_ev,
+		tonemap            = r.tonemap,
+		bloom              = r.bloom,
+		bloom_strength     = r.bloom_strength,
+		ao_mode            = r.ao_mode,
+		ao_radius          = r.ao_radius,
+		ao_intensity       = r.ao_intensity,
+		ao_power           = r.ao_power,
+		fog_density        = r.fog_density,
+		fog_falloff        = r.fog_falloff,
+		fog_base_height    = r.fog_base_height,
+		fog_start          = r.fog_start,
+		fog_max_distance   = r.fog_max_distance,
+		fog_color          = r.fog_color,
+		fog_sun_scatter    = r.fog_sun_scatter,
+		fog_anisotropy     = r.fog_anisotropy,
+		color_saturation   = r.color_saturation,
+		color_contrast     = r.color_contrast,
+		color_brightness   = r.color_brightness,
+		color_gamma        = r.color_gamma,
+		color_tint         = r.color_tint,
+		vignette_intensity = r.vignette_intensity,
+		vignette_radius    = r.vignette_radius,
+	}
+}
+
+// renderer_post_settings_apply_level overlays a level's post look onto a base
+// runtime configuration, preserving user-facing graphics fields such as AA,
+// CMAA2 and the GTAO quality budget.
+renderer_post_settings_apply_level :: proc(
+	base: Renderer_Post_Settings,
+	level: Level_Post_Settings,
+) -> Renderer_Post_Settings {
+	out := base
+	out.exposure_mode      = level.exposure_mode
+	out.exposure_ev        = level.exposure_ev
+	out.tonemap            = level.tonemap
+	out.bloom              = level.bloom
+	out.bloom_strength     = level.bloom_strength
+	out.ao_mode            = level.ao_mode
+	out.ao_radius          = level.ao_radius
+	out.ao_intensity       = level.ao_intensity
+	out.ao_power           = level.ao_power
+	out.fog_density        = level.fog_density
+	out.fog_falloff        = level.fog_falloff
+	out.fog_base_height    = level.fog_base_height
+	out.fog_start          = level.fog_start
+	out.fog_max_distance   = level.fog_max_distance
+	out.fog_color          = level.fog_color
+	out.fog_sun_scatter    = level.fog_sun_scatter
+	out.fog_anisotropy     = level.fog_anisotropy
+	out.color_saturation   = level.color_saturation
+	out.color_contrast     = level.color_contrast
+	out.color_brightness   = level.color_brightness
+	out.color_gamma        = level.color_gamma
+	out.color_tint         = level.color_tint
+	out.vignette_intensity = level.vignette_intensity
+	out.vignette_radius    = level.vignette_radius
+	return out
+}
+
 // renderer_post_settings_from_settings extracts the post chain configuration
 // from a project's Renderer_Settings, which holds it as defaults for levels
 // without an authored post section.
@@ -1450,10 +1580,15 @@ renderer_post_settings_from_settings :: proc(r: Renderer_Settings) -> Renderer_P
 	}
 }
 
-// POST_SETTINGS_SERIALIZED_SIZE is the fixed little-endian record used by the
-// .bmap POST section and the .blevel sidecar. Encoding is explicit so the
+// LEVEL_POST_SETTINGS_SERIALIZED_SIZE is the fixed little-endian record used by
+// the .bmap POST section and the .blevel sidecar. Encoding is explicit so the
 // layout is independent of struct padding and enum widths.
-POST_SETTINGS_SERIALIZED_SIZE :: 119
+LEVEL_POST_SETTINGS_SERIALIZED_SIZE :: 100
+// LEVEL_POST_SETTINGS_LEGACY_SIZE is the pre-split record (119 bytes), which
+// interleaved user graphics fields (AA/CMAA2/GTAO quality) with the level look.
+// Decoding accepts it so maps saved by older builds still load; encoding always
+// writes the split 100-byte layout.
+LEVEL_POST_SETTINGS_LEGACY_SIZE :: 119
 
 @(private)
 post_codec_w_u8 :: proc(out: []u8, pos: ^int, v: u8) {
@@ -1497,8 +1632,8 @@ post_codec_r_f32 :: proc(data: []u8, pos: ^int) -> f32 {
 	return transmute(f32)post_codec_r_u32(data, pos)
 }
 
-post_settings_encode :: proc(settings: Renderer_Post_Settings) -> [POST_SETTINGS_SERIALIZED_SIZE]u8 {
-	out: [POST_SETTINGS_SERIALIZED_SIZE]u8
+level_post_settings_encode :: proc(settings: Level_Post_Settings) -> [LEVEL_POST_SETTINGS_SERIALIZED_SIZE]u8 {
+	out: [LEVEL_POST_SETTINGS_SERIALIZED_SIZE]u8
 	pos := 0
 	post_codec_w_u8(out[:], &pos, u8(settings.exposure_mode))
 	post_codec_w_f32(out[:], &pos, settings.exposure_ev)
@@ -1509,13 +1644,6 @@ post_settings_encode :: proc(settings: Renderer_Post_Settings) -> [POST_SETTINGS
 	post_codec_w_f32(out[:], &pos, settings.ao_radius)
 	post_codec_w_f32(out[:], &pos, settings.ao_intensity)
 	post_codec_w_f32(out[:], &pos, settings.ao_power)
-	post_codec_w_u32(out[:], &pos, settings.gtao_slices)
-	post_codec_w_u32(out[:], &pos, settings.gtao_steps)
-	post_codec_w_u8(out[:], &pos, u8(settings.aa))
-	post_codec_w_u8(out[:], &pos, settings.cmaa2_extra_sharpness ? 1 : 0)
-	post_codec_w_u8(out[:], &pos, settings.cmaa2_geometry_edges ? 1 : 0)
-	post_codec_w_f32(out[:], &pos, settings.cmaa2_geometry_threshold)
-	post_codec_w_f32(out[:], &pos, settings.cmaa2_edge_threshold)
 	post_codec_w_f32(out[:], &pos, settings.fog_density)
 	post_codec_w_f32(out[:], &pos, settings.fog_falloff)
 	post_codec_w_f32(out[:], &pos, settings.fog_base_height)
@@ -1534,8 +1662,9 @@ post_settings_encode :: proc(settings: Renderer_Post_Settings) -> [POST_SETTINGS
 	return out
 }
 
-post_settings_decode :: proc(data: []u8) -> (settings: Renderer_Post_Settings, ok: bool) {
-	if len(data) < POST_SETTINGS_SERIALIZED_SIZE do return {}, false
+level_post_settings_decode :: proc(data: []u8) -> (settings: Level_Post_Settings, ok: bool) {
+	legacy := len(data) >= LEVEL_POST_SETTINGS_LEGACY_SIZE
+	if !legacy && len(data) < LEVEL_POST_SETTINGS_SERIALIZED_SIZE do return {}, false
 	pos := 0
 	settings.exposure_mode = Exposure_Mode(post_codec_r_u8(data, &pos))
 	settings.exposure_ev = post_codec_r_f32(data, &pos)
@@ -1546,13 +1675,11 @@ post_settings_decode :: proc(data: []u8) -> (settings: Renderer_Post_Settings, o
 	settings.ao_radius = post_codec_r_f32(data, &pos)
 	settings.ao_intensity = post_codec_r_f32(data, &pos)
 	settings.ao_power = post_codec_r_f32(data, &pos)
-	settings.gtao_slices = post_codec_r_u32(data, &pos)
-	settings.gtao_steps = post_codec_r_u32(data, &pos)
-	settings.aa = Anti_Aliasing_Mode(post_codec_r_u8(data, &pos))
-	settings.cmaa2_extra_sharpness = post_codec_r_u8(data, &pos) != 0
-	settings.cmaa2_geometry_edges = post_codec_r_u8(data, &pos) != 0
-	settings.cmaa2_geometry_threshold = post_codec_r_f32(data, &pos)
-	settings.cmaa2_edge_threshold = post_codec_r_f32(data, &pos)
+	if legacy {
+		// Skip the old graphics fields: gtao_slices/steps (8) + aa (1) +
+		// cmaa2 sharpness/geometry (2) + cmaa2 thresholds (8).
+		pos += 19
+	}
 	settings.fog_density = post_codec_r_f32(data, &pos)
 	settings.fog_falloff = post_codec_r_f32(data, &pos)
 	settings.fog_base_height = post_codec_r_f32(data, &pos)
@@ -1669,28 +1796,11 @@ Graphics_Settings :: struct {
 	// Fraction of each cascade's depth range dithered between cascades.
 	shadow_blend_band:    f32,
 
-	// --- POST ---
-	ao_mode:              Ambient_Occlusion_Mode,
-	ao_radius:            f32,
-	ao_intensity:         f32,
-	ao_power:             f32,
+	// --- POST QUALITY ---
+	// GTAO cost knobs only. The AO look, exposure, tonemap, bloom, fog and
+	// colour grading are per-level post settings (Level_Post_Settings).
 	gtao_slices:          u32,
 	gtao_steps:           u32,
-	bloom:                bool,
-	bloom_strength:       f32,
-	tonemap:              Tonemap_Mode,
-	exposure_mode:        Exposure_Mode,
-	exposure_ev:          f32,
-
-	// --- FOG ---
-	fog_density:          f32,
-	fog_falloff:          f32,
-	fog_base_height:      f32,
-	fog_start:            f32,
-	fog_max_distance:     f32,
-	fog_color:            [3]f32,
-	fog_sun_scatter:      f32,
-	fog_anisotropy:       f32,
 
 	// --- PARTICLES ---
 	particles_enabled:    bool,
@@ -1851,10 +1961,8 @@ graphics_settings_set_terrain_quality :: proc(
 	settings.terrain_view_distance = view_chunks * edge
 
 	// Single view-distance authority: when terrain is drawn to a view distance,
-	// the fog and shadow far planes must not stop short of it or the edge shows
-	// as a void.
+	// the shadow far plane must not stop short of it or the edge shows as a void.
 	if view_chunks > 0 {
-		settings.fog_max_distance = settings.terrain_view_distance
 		if settings.shadow_max_distance <= 0 || settings.shadow_max_distance > settings.terrain_view_distance {
 			settings.shadow_max_distance = settings.terrain_view_distance
 		}
