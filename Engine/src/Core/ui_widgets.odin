@@ -11,7 +11,7 @@
 package Core
 
 UI_WIDGET_SERVICE_NAME    :: "BF_UI.Widgets"
-UI_WIDGET_SERVICE_VERSION :: u32(20)
+UI_WIDGET_SERVICE_VERSION :: u32(21)
 
 // UI_Asset_Kind selects the icon an asset-grid tile draws. It mirrors
 // CalcUI's Asset_Kind; the editor maps its browser kinds onto it.
@@ -386,6 +386,14 @@ UI_Widget_Service :: struct {
 	// Containers. A Split lays its children out along one axis; a VBox stacks
 	// them; a TabContainer turns them into tabs.
 	make_vbox: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		parent: u64,
+		name: [^]u8,
+		name_len: u32,
+		style: ^UI_Widget_Style,
+	) -> u64,
+	make_hbox: proc(
 		instance: rawptr,
 		ctx_raw: rawptr,
 		parent: u64,
