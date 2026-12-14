@@ -277,6 +277,17 @@ p_call :: proc(p: ^Parser, name: string) -> ^Expr {
 		if !p_accept(p, ")") do p_fail(p, "missing ')' after splat()")
 		return splat_sample(b, uv)
 	}
+	if name == "splat_layer" {
+		uv := p_add(p)
+		if !p_accept(p, ",") do p_fail(p, "splat_layer needs a layer id")
+		layer_expr := p_add(p)
+		if !p_accept(p, ")") do p_fail(p, "missing ')' after splat_layer()")
+		layer := u8(0)
+		if layer_expr != nil && layer_expr.op == .F32 {
+			layer = u8(clamp(int(math.round(f64(layer_expr.f[0]))), 0, 255))
+		}
+		return splat_layer(b, uv, layer)
+	}
 
 	// Generic call: parse every argument.
 	args := make([dynamic]^Expr, 0, 4, b.alloc)
@@ -349,6 +360,7 @@ expr_source :: proc(e: ^Expr) -> string {
 	case .Terrain_Slope: return "terrain_slope"
 	case .Texture_Sample: return "texture()"
 	case .Splat_Map: return "splat()"
+	case .Splat_Layer: return fmt.tprintf("splat_layer(%s, %d)", expr_source(e.a), int(e.component))
 	case .Split: return fmt.tprintf("(%s).%c", expr_source(e.a), component_char(int(e.component)))
 	case .Swizzle: return fmt.tprintf("(%s).%s", expr_source(e.a), e.text)
 	case .Custom: return e.text

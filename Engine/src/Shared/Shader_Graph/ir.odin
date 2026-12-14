@@ -87,6 +87,8 @@ Op :: enum u8 {
 	// Textures. `sampler` indexes the material's sampler list.
 	Texture_Sample,
 	Splat_Map,
+	// Splat layer mask. `a` is the world XZ sample, `component` the layer id.
+	Splat_Layer,
 
 	// Texture variation. One variant samples the texture through a repetition-
 	// breaking algorithm and returns the blended sample; the other returns the
@@ -361,6 +363,10 @@ splat_sample :: proc(b: ^Builder, uv: ^Expr) -> ^Expr {
 	return bnode(b, Expr{op = .Splat_Map, type = .Vec4, a = uv})
 }
 
+splat_layer :: proc(b: ^Builder, uv: ^Expr, layer: u8) -> ^Expr {
+	return bnode(b, Expr{op = .Splat_Layer, type = .F32, a = uv, component = layer})
+}
+
 compose :: proc(b: ^Builder, a, b2, c: ^Expr) -> ^Expr {
 	return bnode(b, Expr{op = .Compose, type = op_result_type(.Compose, a, b2, c), a = a, b = b2, c = c})
 }
@@ -383,7 +389,7 @@ component_char :: proc(i: int) -> u8 {
 // types bottom-up.
 op_result_type :: proc(op: Op, a, b2, c: ^Expr) -> Value_Type {
 	switch op {
-	case .F32, .Terrain_Height, .Terrain_Slope, .Time, .Dot, .Split, .Noise_2D, .View_Distance, .Curvature:
+	case .F32, .Terrain_Height, .Terrain_Slope, .Time, .Dot, .Split, .Noise_2D, .View_Distance, .Curvature, .Splat_Layer:
 		return .F32
 	case .Vec2:
 		return .Vec2

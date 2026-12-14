@@ -1270,6 +1270,9 @@ Debug_View :: enum u8 {
 	// coloured by the frustum test. Can be frozen so the camera can move around
 	// the captured frustum / culled set.
 	CullingBounds,
+	// Splatmap overlays the active splat layer (highlighted) and the other layers
+	// as greyscale shades over the lit terrain.
+	Splatmap,
 }
 
 Renderer_Debug_Settings :: struct {
@@ -1913,6 +1916,21 @@ Renderer_Service_ABI :: struct {
 		world: ^[16]f32,
 		preserve_scale: bool,
 	) -> bool,
+	// Terrain splat layer (editor-only authoring data). The terrain shaders map
+	// world XZ into this grid for the Splat Map material node and the Splatmap
+	// view. Appended so the ABI is never reordered.
+	terrain_splat_set: proc(
+		origin_x: f32,
+		origin_z: f32,
+		span: f32,
+		width: u32,
+		height: u32,
+		texels: [^]u8,
+		texel_count: u32,
+		active_layer: u32,
+		layer_count: u32,
+	) -> bool,
+	terrain_splat_clear: proc(),
 }
 
 @(private)

@@ -47,7 +47,7 @@ Emit_Ctx :: struct {
 @(private = "file")
 materializable :: proc(op: Op) -> bool {
 	#partial switch op {
-	case .Texture_Sample, .Splat_Map, .Variation_Sample, .Variation_Normal,
+	case .Texture_Sample, .Splat_Map, .Splat_Layer, .Variation_Sample, .Variation_Normal,
 	     .Noise_2D, .Triplanar_Sample, .Triplanar_Normal:
 		return true
 	}
@@ -89,6 +89,9 @@ gen_impl :: proc(
 	case .Splat_Map:
 		uv := e.a != nil ? gen(b, e.a, samplers, bindless_arrays, ec) : "v_uv"
 		return fmt.sbprintf(b, "texture(bf_splat, %s)", uv)
+	case .Splat_Layer:
+		uv := e.a != nil ? gen(b, e.a, samplers, bindless_arrays, ec) : "v_world.xz"
+		return fmt.sbprintf(b, "bf_splat_layer(%s, %d)", uv, int(e.component))
 	case .Variation_Sample, .Variation_Normal:
 		uv := e.a != nil ? gen(b, e.a, samplers, bindless_arrays, ec) : "v_uv"
 		access: string
@@ -577,6 +580,31 @@ emit_terrain_decal_helpers :: proc(out: ^strings.Builder) {
 	fmt.sbprintln(out, "}")
 }
 
+// emit_terrain_splat_helpers declares the greyscale layer-id sampler. The map
+// stores one byte per texel; `bf_splat_layer` is what the Splat Map material node
+// consumes, and `bf_splat_id` drives the editor's Splat Map overlay view.
+@(private = "file")
+emit_terrain_splat_helpers :: proc(out: ^strings.Builder) {
+	fmt.sbprintln(out, "uint bf_splat_texel(ivec2 p) {")
+	fmt.sbprintln(out, "    int w = max(int(pc.terrain.splat_info.z), 1);")
+	fmt.sbprintln(out, "    int h = max(int(pc.terrain.splat_info.w), 1);")
+	fmt.sbprintln(out, "    ivec2 c = clamp(p, ivec2(0), ivec2(w - 1, h - 1));")
+	fmt.sbprintln(out, "    int idx = c.y * w + c.x;")
+	fmt.sbprintln(out, "    uint word = pc.terrain.splat.data[idx >> 2];")
+	fmt.sbprintln(out, "    return (word >> uint((idx & 3) * 8)) & 0xFFu;")
+	fmt.sbprintln(out, "}")
+	fmt.sbprintln(out, "float bf_splat_id(vec2 world_xz) {")
+	fmt.sbprintln(out, "    if (pc.terrain.splat_info.z <= 0.0) return 0.0;")
+	fmt.sbprintln(out, "    vec2 uv = (world_xz - pc.terrain.splat_info.xy) / max(pc.terrain.splat_params.x, 1e-6);")
+	fmt.sbprintln(out, "    if (uv.x < 0.0 || uv.x >= 1.0 || uv.y < 0.0 || uv.y >= 1.0) return 0.0;")
+	fmt.sbprintln(out, "    return float(bf_splat_texel(ivec2(uv * pc.terrain.splat_info.zw)));")
+	fmt.sbprintln(out, "}")
+	fmt.sbprintln(out, "float bf_splat_layer(vec2 world_xz, int layer) {")
+	fmt.sbprintln(out, "    if (pc.terrain.splat_info.z <= 0.0) return layer == 0 ? 1.0 : 0.0;")
+	fmt.sbprintln(out, "    return bf_splat_id(world_xz) == float(layer) ? 1.0 : 0.0;")
+	fmt.sbprintln(out, "}")
+}
+
 // emit_surface_helpers declares the curvature mask and the view-distance helper.
 // The distance body differs per emitter: only the terrain fragment has the eye
 // push constant, so the classic fragment degrades it to zero.
@@ -721,6 +749,7 @@ emit_terrain_prologue :: proc(
 	fmt.sbprintln(out, "layout(buffer_reference, std430) readonly buffer TerrainHeightBuffer { float data[]; };")
 	fmt.sbprintln(out, "layout(buffer_reference, std430) readonly buffer TerrainNodeBuffer { TerrainNode data[]; };")
 	fmt.sbprintln(out, "layout(buffer_reference, std430) readonly buffer TerrainDecalBuffer { uint data[]; };")
+	fmt.sbprintln(out, "layout(buffer_reference, std430) readonly buffer TerrainSplatBuffer { uint data[]; };")
 	fmt.sbprintln(out, "layout(buffer_reference, std430) readonly restrict buffer TerrainRootBuffer {")
 	fmt.sbprintln(out, "    TerrainHeightBuffer heights;")
 	fmt.sbprintln(out, "    TerrainNodeBuffer nodes;")
@@ -729,6 +758,11 @@ emit_terrain_prologue :: proc(
 	fmt.sbprintln(out, "    uvec2 pad;")
 	fmt.sbprintln(out, "    vec4 decal;")
 	fmt.sbprintln(out, "    vec4 bounds;")
+	fmt.sbprintln(out, "    vec4 lod;")
+	fmt.sbprintln(out, "    uvec2 splat_pad;")
+	fmt.sbprintln(out, "    TerrainSplatBuffer splat;")
+	fmt.sbprintln(out, "    vec4 splat_info;") // origin.x, origin.z, width, height
+	fmt.sbprintln(out, "    vec4 splat_params;") // span, active_layer, layer_count, unused
 	fmt.sbprintln(out, "};")
 	fmt.sbprintln(out, "layout(push_constant) uniform PushConstants {")
 	fmt.sbprintln(out, "    TerrainRootBuffer terrain;")
@@ -741,6 +775,7 @@ emit_terrain_prologue :: proc(
 	fmt.sbprintln(out, "    vec4 material1;") // x grid strength, yzw sun direction
 	fmt.sbprintln(out, "} pc;")
 	emit_terrain_decal_helpers(out)
+	emit_terrain_splat_helpers(out)
 
 	if has_pom {
 		// Declared before the POM sampler so the helper can read them; main sets
@@ -1012,7 +1047,7 @@ emit_terrain_fragment :: proc(m: ^Material, allocator := context.allocator) -> s
 	// Terrain.frag branch so both surfaces respond the same way. Albedo (3) and
 	// Unlit (17) keep the gridded base colour.
 	fmt.sbprintln(&out, "    uint bf_dbg = pc.pad2.x;")
-	fmt.sbprintln(&out, "    if (bf_dbg != 0u) {")
+	fmt.sbprintln(&out, "    if (bf_dbg != 0u && bf_dbg != 19u) {")
 	fmt.sbprintln(&out, "        vec3 bf_dbg_col = bf_base;")
 	fmt.sbprintln(&out, "        if (bf_dbg == 1u) bf_dbg_col = vec3(1.0);")
 	fmt.sbprintln(&out, "        else if (bf_dbg == 2u) bf_dbg_col = bf_N * 0.5 + 0.5;")
@@ -1066,6 +1101,13 @@ emit_terrain_fragment :: proc(m: ^Material, allocator := context.allocator) -> s
 	fmt.sbprintln(&out, "    vec3 bf_diffuse = bf_base * (1.0 - bf_metallic) * bf_ndl * bf_ao;")
 	fmt.sbprintln(&out, "    vec3 bf_ambient = bf_base * bf_ao * 0.12;")
 	fmt.sbprintln(&out, "    vec3 bf_colour = bf_diffuse + bf_spec + bf_ambient + bf_emissive;")
+	fmt.sbprintln(&out, "    if (bf_dbg == 19u && pc.terrain.splat_info.z > 0.0) {")
+	fmt.sbprintln(&out, "        float bf_sid = bf_splat_id(v_world.xz);")
+	fmt.sbprintln(&out, "        uint bf_active = uint(pc.terrain.splat_params.y + 0.5);")
+	fmt.sbprintln(&out, "        float bf_layers = max(pc.terrain.splat_params.z, 1.0);")
+	fmt.sbprintln(&out, "        vec3 bf_ov = uint(bf_sid + 0.5) == bf_active ? vec3(0.25, 0.85, 0.35) : vec3(0.15 + 0.70 * clamp(bf_sid / max(bf_layers - 1.0, 1.0), 0.0, 1.0));")
+	fmt.sbprintln(&out, "        bf_colour = mix(bf_colour, bf_ov, 0.60);")
+	fmt.sbprintln(&out, "    }")
 	fmt.sbprintln(&out, "    out_colour = vec4(bf_colour, bf_alpha);")
 	fmt.sbprintln(&out, "}")
 	return strings.to_string(out)
