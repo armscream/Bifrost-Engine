@@ -281,7 +281,53 @@ test_emit_terrain_fragment_marches_pom_height :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(glsl, "bf_texture_lod("))
 	testing.expect(t, strings.contains(glsl, "bf_pom_uv"))
 	testing.expect(t, strings.contains(glsl, "bf_pom_ray.xz"))
+	// POM samples height at mip 0, so it fades out with view distance instead of
+	// aliasing over distant terrain. The fade must not use screen derivatives:
+	// they are constant per triangle and the step at each edge shows as a lattice.
+	testing.expect(t, strings.contains(glsl, "bf_pom_distance"))
+	testing.expect(t, strings.contains(glsl, "bf_pom_fade"))
+	testing.expect(t, strings.contains(glsl, "smoothstep(24.0, 48.0, bf_pom_distance)"))
+	testing.expect(t, !strings.contains(glsl, "bf_pom_footprint"))
 	testing.expect(t, !strings.contains(glsl, "bf_pom_tbn"))
+}
+
+// Surface textures sampled at the marched POM UV must select their mip from the
+// un-marched world UV; the marched UV's implicit derivatives spike per pixel and
+// alias distant terrain into a lattice.
+@(test)
+test_emit_terrain_fragment_pom_uses_explicit_gradients :: proc(t: ^testing.T) {
+	b: Builder
+	builder_init(&b)
+	defer builder_destroy(&b)
+
+	samplers := make([dynamic]Sampler, 0, 1, b.alloc)
+	append(&samplers, Sampler {
+		path     = builder_own(&b, "import/textures/soil.btex"),
+		linear   = true,
+		repeat   = true,
+		bindless = (1 << 24) | 9,
+	})
+	sample := texture_sample(&b, 0, input(&b, .UV))
+	height := split(&b, sample, 0)
+	m := Material {
+		bucket   = {domain = .Terrain, material_class = .Opaque, cull = .None},
+		surface  = {
+			base_colour = vec3_expr(&b, 0.5, 0.5, 0.5),
+			pom         = height,
+			roughness   = split(&b, sample, 0),
+		},
+		samplers = samplers[:],
+		pom_depth = 0.05,
+	}
+	glsl := emit_terrain_fragment(&m)
+	defer delete(glsl)
+
+	testing.expect(t, strings.contains(glsl, "vec4 bf_texture_pom(uint"))
+	testing.expect(t, strings.contains(glsl, "bf_uv_dx = dFdx(v_uv)"))
+	testing.expect(t, strings.contains(glsl, "bf_uv_dy = dFdy(v_uv)"))
+	// A direct surface fetch is routed through the explicit-gradient variant (the
+	// materialized sample assignment, not just the helper definition).
+	testing.expectf(t, strings.contains(glsl, "= bf_texture_pom(uint("), "glsl:\n%s", glsl)
 }
 
 @(test)

@@ -742,6 +742,13 @@ emit_terrain_prologue :: proc(
 	fmt.sbprintln(out, "} pc;")
 	emit_terrain_decal_helpers(out)
 
+	if has_pom {
+		// Declared before the POM sampler so the helper can read them; main sets
+		// them from the un-marched world UV (see below).
+		fmt.sbprintln(out, "vec2 bf_uv_dx;")
+		fmt.sbprintln(out, "vec2 bf_uv_dy;")
+	}
+
 	if needs_bindless {
 		fmt.sbprintln(out, "layout(set = 1, binding = 3) uniform texture2D bfTextures[];")
 		fmt.sbprintln(out, "layout(set = 1, binding = 5) uniform texture2DArray bfTextureArrays[];")
@@ -781,6 +788,24 @@ emit_terrain_prologue :: proc(
 		fmt.sbprintln(out, "    }")
 		fmt.sbprintln(out, "    return textureGrad(sampler2D(bfTextures[nonuniformEXT(bf_ti)], bfSamplers[nonuniformEXT(bf_si)]), uv, dx, dy);")
 		fmt.sbprintln(out, "}")
+		if has_pom {
+			// POM marches the sample UV per pixel, so implicit derivatives of the
+			// marched UV spike where adjacent pixels take different march steps. The
+			// hardware then picks a far-too-fine mip and the texture aliases into a
+			// moire lattice. Sample surface channels with explicit gradients taken
+			// from the un-marched world UV instead, so the mip tracks the real
+			// footprint no matter how the march moved the sample.
+			fmt.sbprintln(out, "vec4 bf_texture_pom(uint packed, vec2 uv) {")
+			fmt.sbprintln(out, "    uint bf_ti = packed & 0x00FFFFFFu;")
+			fmt.sbprintln(out, "    uint bf_si = packed >> 24u;")
+			fmt.sbprintln(out, "    if ((bf_ti & 0x00800000u) != 0u) {")
+			fmt.sbprintln(out, "        uint bf_atlas = bf_ti & 0x3FFFu;")
+			fmt.sbprintln(out, "        uint bf_layer = (bf_ti >> 14u) & 0xFFu;")
+			fmt.sbprintln(out, "        return textureGrad(sampler2DArray(bfTextureArrays[nonuniformEXT(bf_atlas)], bfSamplers[nonuniformEXT(bf_si)]), vec3(uv, float(bf_layer)), bf_uv_dx, bf_uv_dy);")
+			fmt.sbprintln(out, "    }")
+			fmt.sbprintln(out, "    return textureGrad(sampler2D(bfTextures[nonuniformEXT(bf_ti)], bfSamplers[nonuniformEXT(bf_si)]), uv, bf_uv_dx, bf_uv_dy);")
+			fmt.sbprintln(out, "}")
+		}
 	}
 
 	if m != nil && (uses_op(m.surface, .Variation_Sample) || uses_op(m.surface, .Variation_Normal)) {
@@ -810,12 +835,21 @@ emit_terrain_prologue :: proc(
 		fmt.sbprintln(out, "}")
 
 		// World-aligned heightfield march: the terrain UV is world XZ, so the
-		// parallax offset is the view ray projected onto the ground plane. Using
-		// world position alone (no screen-space derivatives) keeps the result
-		// continuous across chunk seams and LOD boundaries.
+		// parallax offset is the view ray projected onto the ground plane, which keeps
+		// the result continuous across chunk seams and LOD boundaries. POM is a
+		// close-up effect, so fade it out with view distance: farther out the height
+		// is minified, the march taps unrelated texels, and the offset aliases into
+		// banding over the landscape. Distance is used instead of a screen-space
+		// footprint because per-triangle derivatives step at every triangle edge and
+		// that step itself shows up as a lattice.
 		fmt.sbprintln(out, "vec2 bf_pom(vec2 bf_pom_start, vec3 bf_pom_eye, vec3 bf_pom_world) {")
 		fmt.sbprintln(out, "    vec3 bf_pom_ray = bf_pom_eye - bf_pom_world;")
-		fmt.sbprintf(out, "    vec2 bf_pom_off = bf_pom_ray.xz / max(abs(bf_pom_ray.y), 0.05) * %.6g;\n", f64(pom_depth))
+		fmt.sbprintln(out, "    float bf_pom_distance = length(bf_pom_ray);")
+		fmt.sbprintln(out, "    float bf_pom_slope = length(bf_pom_ray.xz) / max(abs(bf_pom_ray.y), 1e-3);")
+		fmt.sbprintln(out, "    float bf_pom_fade = (1.0 - smoothstep(24.0, 48.0, bf_pom_distance))")
+		fmt.sbprintln(out, "                      * (1.0 - smoothstep(12.0, 40.0, bf_pom_slope));")
+		fmt.sbprintln(out, "    if (bf_pom_fade <= 0.0) return bf_pom_start;")
+		fmt.sbprintf(out, "    vec2 bf_pom_off = bf_pom_ray.xz / max(abs(bf_pom_ray.y), 0.05) * %.6g * bf_pom_fade;\n", f64(pom_depth))
 		fmt.sbprintln(out, "    vec2 bf_pom_uv = bf_pom_start;")
 		fmt.sbprintln(out, "    float bf_pom_layer = 0.0;")
 		fmt.sbprintln(out, "    for (int bf_pom_i = 0; bf_pom_i < 8; ++bf_pom_i) {")
@@ -828,6 +862,17 @@ emit_terrain_prologue :: proc(
 	}
 
 	return Terrain_Emit_Info{needs_bindless = needs_bindless, has_pom = has_pom}
+}
+
+// pom_rewrite retargets one emitted expression at the POM-marched UV and routes
+// its direct texture fetches through bf_texture_pom, which selects the mip with
+// explicit gradients of the un-marched world UV instead of the marched UV.
+@(private = "file")
+pom_rewrite :: proc(s: string) -> string {
+	if len(s) == 0 do return s
+	out, _ := strings.replace_all(s, "v_uv", "bf_uv", context.temp_allocator)
+	out, _ = strings.replace_all(out, "bf_texture(", "bf_texture_pom(", context.temp_allocator)
+	return out
 }
 
 // emit_terrain_fragment emits a surface fragment that links against the
@@ -855,6 +900,12 @@ emit_terrain_fragment :: proc(m: ^Material, allocator := context.allocator) -> s
 	fmt.sbprintln(&out, "    if (v_world.x < bf_bounds.x || v_world.z < bf_bounds.y || v_world.x > bf_bounds.z || v_world.z > bf_bounds.w) discard;")
 	if has_pom {
 		fmt.sbprintln(&out, "    vec2 bf_uv = bf_pom(v_uv, vec3(pc.eye_xy, pc.eye_z), v_world);")
+		// Gradients of the un-marched world UV: the textures are sampled at the
+		// marched UV, but mip selection must follow the pixel footprint, not the
+		// per-pixel march displacement (which spikes the implicit derivatives and
+		// aliases the surface into a lattice at distance).
+		fmt.sbprintln(&out, "    bf_uv_dx = dFdx(v_uv);")
+		fmt.sbprintln(&out, "    bf_uv_dy = dFdy(v_uv);")
 	} else {
 		fmt.sbprintln(&out, "    vec2 bf_uv = v_uv;")
 	}
@@ -893,27 +944,26 @@ emit_terrain_fragment :: proc(m: ^Material, allocator := context.allocator) -> s
 	}
 
 	if has_pom {
-		// Surface samples read the marched UV, so rewrite the UV input each
-		// channel expression emitted above.
-		base, _ = strings.replace_all(base, "v_uv", "bf_uv", context.temp_allocator)
-		alpha, _ = strings.replace_all(alpha, "v_uv", "bf_uv", context.temp_allocator)
-		emissive, _ = strings.replace_all(emissive, "v_uv", "bf_uv", context.temp_allocator)
-		metallic, _ = strings.replace_all(metallic, "v_uv", "bf_uv", context.temp_allocator)
-		roughness, _ = strings.replace_all(roughness, "v_uv", "bf_uv", context.temp_allocator)
-		ao, _ = strings.replace_all(ao, "v_uv", "bf_uv", context.temp_allocator)
-		specular, _ = strings.replace_all(specular, "v_uv", "bf_uv", context.temp_allocator)
-		anisotropy, _ = strings.replace_all(anisotropy, "v_uv", "bf_uv", context.temp_allocator)
-		opacity_mask, _ = strings.replace_all(opacity_mask, "v_uv", "bf_uv", context.temp_allocator)
-		normal_tangent, _ = strings.replace_all(
-			normal_tangent, "v_uv", "bf_uv", context.temp_allocator,
-		)
+		// Surface samples read the marched UV, so rewrite the UV input and route the
+		// direct fetches through the explicit-gradient sampler. Each channel
+		// expression emitted above is rewritten in place.
+		base = pom_rewrite(base)
+		alpha = pom_rewrite(alpha)
+		emissive = pom_rewrite(emissive)
+		metallic = pom_rewrite(metallic)
+		roughness = pom_rewrite(roughness)
+		ao = pom_rewrite(ao)
+		specular = pom_rewrite(specular)
+		anisotropy = pom_rewrite(anisotropy)
+		opacity_mask = pom_rewrite(opacity_mask)
+		normal_tangent = pom_rewrite(normal_tangent)
 	}
 
 	// Materialised samples go before the surface assignments, after bf_uv so the
 	// POM rewrite below can retarget them at the marched UV.
 	stmts := strings.to_string(ec.statements)
 	if len(stmts) > 0 {
-		if has_pom do stmts, _ = strings.replace_all(stmts, "v_uv", "bf_uv", context.temp_allocator)
+		if has_pom do stmts = pom_rewrite(stmts)
 		strings.write_string(&out, stmts)
 	}
 
@@ -1040,6 +1090,8 @@ emit_terrain_depth_fragment :: proc(m: ^Material, allocator := context.allocator
 	fmt.sbprintln(&out, "    if (v_world.x < bf_bounds.x || v_world.z < bf_bounds.y || v_world.x > bf_bounds.z || v_world.z > bf_bounds.w) discard;")
 	if has_pom {
 		fmt.sbprintln(&out, "    vec2 bf_uv = bf_pom(v_uv, vec3(pc.eye_xy, pc.eye_z), v_world);")
+		fmt.sbprintln(&out, "    bf_uv_dx = dFdx(v_uv);")
+		fmt.sbprintln(&out, "    bf_uv_dy = dFdy(v_uv);")
 	} else {
 		fmt.sbprintln(&out, "    vec2 bf_uv = v_uv;")
 	}
@@ -1049,11 +1101,11 @@ emit_terrain_depth_fragment :: proc(m: ^Material, allocator := context.allocator
 		opacity_mask = float_of(m.surface.opacity_mask, &expr, samplers, needs_bindless, "1.0", &ec)
 	}
 	if has_pom {
-		opacity_mask, _ = strings.replace_all(opacity_mask, "v_uv", "bf_uv", context.temp_allocator)
+		opacity_mask = pom_rewrite(opacity_mask)
 	}
 	stmts := strings.to_string(ec.statements)
 	if len(stmts) > 0 {
-		if has_pom do stmts, _ = strings.replace_all(stmts, "v_uv", "bf_uv", context.temp_allocator)
+		if has_pom do stmts = pom_rewrite(stmts)
 		strings.write_string(&out, stmts)
 	}
 	if m != nil && .Alpha_Test in m.features {
