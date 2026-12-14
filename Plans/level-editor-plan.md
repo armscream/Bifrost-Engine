@@ -833,12 +833,12 @@ and Inspector light editing; P2 geometry/splat authoring; P3 hotkeys and viewpor
 ### 21.7 Scene object icons (viewport and hierarchy) [foundation landed]
 
 - [done] `BF_Editor/icons.odin` projects MapDB objects into screen-space billboards
-  over the viewport cell: lights (`L`), prefab instances (`P`) and root nodes with no
-  render model and no children (`A`, the terrain/spline/generator slot). The list
-  rebuilds on `engine_mapdb_revision`; positions are re-projected every frame so a
-  moving light keeps its icon. Icons hide behind the camera, outside the cell, while
-  a graph tab covers the viewport and before a camera exists.
-- [done] The Scene Hierarchy tags the same rows (`[L]`, `[P]`, `[A]`) in
+  over the viewport cell: lights (`L`), prefab instances (`P`), the terrain node (`T`)
+  and other root nodes with no render model and no children (`A`, the spline/generator
+  slot). The list rebuilds on `engine_mapdb_revision`; positions are re-projected
+  every frame so a moving light keeps its icon. Icons hide behind the camera, outside
+  the cell, while a graph tab covers the viewport and before a camera exists.
+- [done] The Scene Hierarchy tags the same rows (`[L]`, `[P]`, `[T]`, `[A]`) in
   `BF_Editor_Level/Hierarchy.odin`, so both surfaces use one vocabulary.
 - [done] Verified the GLTF import path: `BF_MapDB/Import.odin` emits `has_light`
   `Map_DB_Entity_Desc` entities for `KHR_lights_punctual` nodes in both the separate
