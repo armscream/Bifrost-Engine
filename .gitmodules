@@ -10,10 +10,6 @@
 	path = Engine/src/dependencies/toml_parser
 	url = https://github.com/Up05/toml_parser.git
 	branch = main
-[submodule "Engine/src/dependencies/Runa"]
-	path = Engine/src/dependencies/Runa
-	url = https://github.com/BuLEEto/Runa.git
-	branch = main
 [submodule "Engine/src/Modules/BF_Box3D_Physics"]
 	path = Engine/src/Modules/BF_Box3D_Physics
 	url = https://github.com/armscream/BF_Box3D_Physics.git
