@@ -1,9 +1,8 @@
 // Project/main.odin
 //
-// Blank Bifrost project: bootstrap the engine and hand a camera to the game.
-// Boot-map loading, terrain mount, debug-view keys and the crash handler are
-// engine-owned (Engine/src/Core).
-
+// Character-controller demo bootstrap. The engine owns map loading, terrain
+// mount, debug-view keys and the crash handler; the project registers the
+// Ccdemo input/possession/HUD/map systems and binds the AI wander policy.
 package Project
 
 import "core:log"
@@ -31,8 +30,33 @@ on_init :: proc() {
 		log.warn("[Project] failed to bind ai_wander entity system runtime")
 	}
 	when !RUN_EDITOR {
-		create_camera()
+		project_demo_input_init()
+		project_demo_hud_init()
+		project_demo_map_init()
+
+		if !Core.engine_register_system(
+			"Project.PlayerInput",
+			project_demo_control_system,
+			Core.System_Info{stage = .PreUpdate, domain = .Game},
+		) {
+			log.warn("[Project] failed to register Project.PlayerInput")
+		}
+		if !Core.engine_register_system(
+			"Project.DemoHUD",
+			project_demo_hud_system,
+			Core.System_Info{stage = .PreRender, domain = .Game},
+		) {
+			log.warn("[Project] failed to register Project.DemoHUD")
+		}
+		_ = Core.engine_register_system_dependency("BF_Input.Update", "Project.PlayerInput")
+		when !Core.RUN_HEADLESS {
+			_ = Core.engine_register_system_dependency("Project.DemoHUD", "BF_UI.Frame")
+		}
 	}
+}
+
+project_demo_control_system :: proc(_raw: rawptr) {
+	project_demo_control_tick()
 }
 
 on_pre_tick :: proc(dt: f32, frame_index: u64) {
@@ -42,5 +66,10 @@ on_pre_tick :: proc(dt: f32, frame_index: u64) {
 
 on_present :: proc(dt: f32, frame_index: u64) {}
 on_shutdown :: proc() {
+	when !RUN_EDITOR {
+		project_demo_map_shutdown()
+		project_demo_shutdown()
+		project_demo_hud_shutdown()
+	}
 	project_ai_wander_destroy()
 }

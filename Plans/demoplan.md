@@ -1,7 +1,7 @@
 # Character Controller Demo (`CCdemo`) — Design and Implementation Plan
 
-**Status:** in progress — stages 1-6 landed
-**Level:** `Project/import/maps/CCdemo.bmap` (renamed from `Ch36.bmap`)
+**Status:** stages 1-9 landed
+**Level:** `Project/import/maps/CCdemo.bmap` (built from cropped `terraintest` terrain + `human-character` instances/`entity-spawn` node)
 **Related plans:** `Plans/box3d-physics-architecture-outline.md`,
 `Plans/box3d-physics-integration-plan.md`, `Plans/editorplan.md`,
 `Plans/nodegraphplan.md`
@@ -776,7 +776,7 @@ sections + generated system sections:
   characters exist and `Y` cycling works.
 - Ensure nav builds from terrain + static colliders for `CCdemo`.
 - Cook Ch36 skeletal model/assets into `Project/import`; verify model,
-  skeleton, clip and sockets (`mixamorig1_Head`, `mixamorig1_HeadTop_End`)
+  skeleton, clip and sockets (`mixamorig1:Head`, `mixamorig1:HeadTop_End`)
   resolve.
 
 ### 5.2 Project code (uses only `Engine` SDK)
@@ -878,7 +878,7 @@ sections + generated system sections:
    queries, character/vehicle traversal profiles); project-owned `AI_Wander`
    system bound via Core SDK.
 8. [DONE] `entity-spawn` node + `Entity_Spawner` system + player spawn selection.
-9. Assemble `CCdemo` (rename, level instances/entity-spawn/nav config, project
+9. [DONE] Assemble `CCdemo` (level instances/entity-spawn/nav config, project
    scripts/input/HUD/map, validation).
 
 ---
@@ -1017,5 +1017,28 @@ tool visibility, travel-busy hide) and Core/BF_DAG/BF_MapDB tests landed.
   service ABI; the editor hierarchy tags `entity-spawn` rows. Core/Schema and
   BF_ECS tests cover archetype config, spawning/caps, cleanup, nav deferral,
   runtime terrain fallback and player spawn selection.
-- **Next:** Stage 9 — assemble `CCdemo` (rename, level instances/entity-spawn/nav
-  config, project scripts/input/HUD/map, validation).
+- **Stage 9 — `CCdemo` assembly: done.** `Project/import/maps/CCdemo.bmap`
+  was rebuilt from `terraintest` terrain cropped to 128 cells (256 m at 2 m
+  cells) so the nav grid fits the `BF_Agent` cell budget; the old `Ch36.bmap`
+  (an asset test map with no terrain) was removed and `Ch36.blevel` renamed to
+  `CCdemo.blevel`. The map contains two placed `human-character` entities and
+  an `entity-spawn` node configured for `human-character` (count 2, max active
+  5, radius 10, `place_on_terrain`, `allow_player_spawn`). `project.toml` now
+  starts on `CCdemo` and enables `BF_Box3D_Physics`; `editor.toml` startup map
+  updated. Ch36 assets were re-cooked so `skeletons/ch36.bSK` carries joint
+  names and `human-character` points at `models/Mesh.bmodel` with socket
+  `mixamorig1:Head`. BF_ECS fixes: runtime-spawned archetype entities join a
+  visible chunk (`Chunk_Membership`/`Spatial_State` plus chunk index), entity
+  destroy clears chunk membership, and `Camera_Rig` publishes `look_yaw`/
+  `look_pitch` on `Character_Move_Intent`; `BF_Box3D_Physics` exports its DLL
+  entry point under the rbs-generated `BUILDING_BF_BOX3D_PHYSICS_DLL` define;
+  Core `Input_Key` gained `Y`/`Tab`. Project code added `demo_input.odin`,
+  `demo_characters.odin`, `demo_hud.odin`, `demo_map.odin`, rewrote
+  `game_camera.odin` and `main.odin` (all Core-SDK-only, game-domain systems,
+  possession-gated input, camera-relative movement, map-scoped HUD/events and
+  fail-restore, optional F5/F6 QA travel). Tests/checks: Core, Core/Schema,
+  BF_ECS, BF_Input, BF_MapDB, BF_Agent, BF_Box3D_Physics, Project tests and
+  Project checks (default/editor/headless) pass. Manual interactive control
+  pass in the Debug profile remains for a desktop run.
+- **Next:** manual control pass in `CCdemo` Debug build (WASD, Y, TAB, MMB/wheel,
+  FP look, HUD, F5/F6 travel sanity).

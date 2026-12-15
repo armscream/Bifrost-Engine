@@ -180,7 +180,7 @@ ai_rng_unit :: proc(state: ^u64) -> f32 {
 @(private = "file")
 ai_entity_seed_state :: proc(state: ^AI_Wander_State, entity: Core.Entity_Handle, seed: i32) {
 	if state == nil do return
-	entity_key := u64(transmute(i64)entity)
+	entity_key := u64(i64(entity))
 	seed_value := u64(u32(seed)) ~ (entity_key * u64(0x9E3779B97F4A7C15))
 	if seed_value == 0 do seed_value = u64(0x9E3779B97F4A7C15)
 	if !state.initialized || state.last_seed != seed {

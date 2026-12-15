@@ -1,0 +1,172 @@
+// Project/demo_characters.odin
+//
+// Local-client possession and character input. All character controls are
+// gated on possession; movement is written camera-relative into the possessed
+// character's Character_Move_Intent and consumed by Character_Movement.
+package Project
+
+import "core:math"
+import Core "../Engine/src/Core"
+import mth "../Engine/src/Core/BF_Math"
+
+DEMO_MAP_NAME :: "CCdemo"
+
+Demo_Control_State :: struct {
+	possessed: Core.Entity_Handle,
+}
+
+PROJECT_DEMO_CONTROL := Demo_Control_State{
+	possessed = Core.ENTITY_HANDLE_INVALID,
+}
+
+project_demo_controls_allowed :: proc() -> bool {
+	if PROJECT_DEMO_MAP.travel_in_flight do return false
+	if !Core.engine_map_is_active(DEMO_MAP_NAME) do return false
+	return PROJECT_DEMO_CONTROL.possessed != Core.ENTITY_HANDLE_INVALID
+}
+
+project_demo_release_possession :: proc() {
+	st := &PROJECT_DEMO_CONTROL
+	controller := Core.engine_controller_local()
+	if st.possessed != Core.ENTITY_HANDLE_INVALID {
+		_ = Core.engine_controller_release(controller)
+		st.possessed = Core.ENTITY_HANDLE_INVALID
+	}
+	project_demo_input_deactivate()
+	_ = Core.engine_input_set_mouse_capture(false)
+	project_demo_hud_clear()
+}
+
+@(private = "file")
+project_demo_select_entity :: proc() -> Core.Entity_Handle {
+	node := Core.engine_spawn_node_find_player_spawn()
+	if node != Core.ENTITY_HANDLE_INVALID {
+		if entity := Core.engine_spawn_player_at_node(node);
+		   entity != Core.ENTITY_HANDLE_INVALID &&
+		   Core.engine_ecs_entity_is_alive(entity) {
+			return entity
+		}
+	}
+	total := Core.engine_ecs_archetype_query("human-character", nil)
+	if total == 0 do return Core.ENTITY_HANDLE_INVALID
+	list := make([]Core.Entity_Handle, int(total), context.temp_allocator)
+	defer delete(list, context.temp_allocator)
+	count := Core.engine_ecs_archetype_query("human-character", list)
+	if count == 0 do return Core.ENTITY_HANDLE_INVALID
+	for i in 0 ..< min(int(count), len(list)) {
+		if Core.engine_ecs_entity_is_alive(list[i]) do return list[i]
+	}
+	return Core.ENTITY_HANDLE_INVALID
+}
+
+@(private = "file")
+project_demo_try_acquire :: proc() -> bool {
+	if PROJECT_DEMO_MAP.travel_in_flight do return false
+	if !Core.engine_map_is_active(DEMO_MAP_NAME) do return false
+	st := &PROJECT_DEMO_CONTROL
+	controller := Core.engine_controller_local()
+	entity := project_demo_select_entity()
+	if entity == Core.ENTITY_HANDLE_INVALID do return false
+	if !Core.engine_controller_possess(controller, entity) do return false
+	_ = Core.engine_controller_set_input_context(controller, PROJECT_DEMO_INPUT.context_handle)
+	st.possessed = entity
+	project_demo_input_activate()
+	return true
+}
+
+@(private = "file")
+project_demo_write_movement :: proc(entity: Core.Entity_Handle) {
+	forward_action := Core.engine_input_action_bool(DEMO_INPUT_PLAYER, "Move.Forward")
+	back_action := Core.engine_input_action_bool(DEMO_INPUT_PLAYER, "Move.Back")
+	left_action := Core.engine_input_action_bool(DEMO_INPUT_PLAYER, "Move.Left")
+	right_action := Core.engine_input_action_bool(DEMO_INPUT_PLAYER, "Move.Right")
+
+	fwd_input := f32(0)
+	if forward_action do fwd_input += 1
+	if back_action do fwd_input -= 1
+	strafe_input := f32(0)
+	if right_action do strafe_input += 1
+	if left_action do strafe_input -= 1
+
+	move := mth.Vec3{}
+	if fwd_input != 0 || strafe_input != 0 {
+		yaw := project_camera_look_yaw(entity)
+		forward := mth.Vec3 {
+			f32(math.sin(f64(yaw))),
+			0,
+			-f32(math.cos(f64(yaw))),
+		}
+		right := mth.Vec3{-forward[2], 0, forward[0]}
+		move = {
+			forward[0] * fwd_input + right[0] * strafe_input,
+			0,
+			forward[2] * fwd_input + right[2] * strafe_input,
+		}
+		length := f32(math.sqrt(f64(move[0] * move[0] + move[2] * move[2])))
+		if length > 1e-5 {
+			move[0] /= length
+			move[2] /= length
+		}
+	}
+	fields := [1]Core.Component_Field_Value {
+		{name = "move_dir", value = Core.component_value_vec3(move)},
+	}
+	_ = Core.engine_ecs_component_set(entity, "character_move_intent", "", fields[:])
+}
+
+project_demo_control_tick :: proc() {
+	st := &PROJECT_DEMO_CONTROL
+	controller := Core.engine_controller_local()
+
+	if PROJECT_DEMO_MAP.map_swapped {
+		PROJECT_DEMO_MAP.map_swapped = false
+		project_demo_release_possession()
+	}
+
+	if st.possessed != Core.ENTITY_HANDLE_INVALID {
+		if !Core.engine_ecs_entity_is_alive(st.possessed) ||
+		   !Core.engine_controller_is_possessing(controller, st.possessed) ||
+		   !Core.engine_map_is_active(DEMO_MAP_NAME) {
+			project_demo_release_possession()
+		}
+	}
+
+	if !PROJECT_DEMO_MAP.travel_in_flight {
+		if Core.engine_input_action_triggered(DEMO_INPUT_PLAYER, "Map.TravelCCdemo") {
+			_ = project_demo_map_travel(DEMO_MAP_NAME)
+		}
+		if Core.engine_input_action_triggered(DEMO_INPUT_PLAYER, "Map.TravelTerrainTest") {
+			_ = project_demo_map_travel("terraintest")
+		}
+	}
+
+	if st.possessed == Core.ENTITY_HANDLE_INVALID {
+		_ = project_demo_try_acquire()
+	}
+
+	if !project_demo_controls_allowed() {
+		project_demo_input_deactivate()
+		return
+	}
+	project_demo_input_activate()
+
+	if Core.engine_input_action_triggered(DEMO_INPUT_PLAYER, "Player.NextCharacter") {
+		next := Core.engine_controller_next(controller)
+		if next == Core.ENTITY_HANDLE_INVALID {
+			project_demo_release_possession()
+			return
+		}
+		st.possessed = next
+		_ = Core.engine_controller_set_input_context(controller, PROJECT_DEMO_INPUT.context_handle)
+	}
+	if Core.engine_input_action_triggered(DEMO_INPUT_PLAYER, "Camera.NextView") {
+		_ = project_camera_next_view()
+	}
+
+	project_demo_write_movement(st.possessed)
+}
+
+project_demo_shutdown :: proc() {
+	project_demo_release_possession()
+	project_demo_input_shutdown()
+}

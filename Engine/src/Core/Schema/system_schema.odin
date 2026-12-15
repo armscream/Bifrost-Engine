@@ -391,7 +391,7 @@ archetype_register_human_character :: proc(registry: ^Archetype_Registry) {
 		fv("scale", Core.component_value_vec3({1, 1, 1})),
 	}
 	render_fields := []Core.Component_Field_Value {
-		fv("model", Core.component_value_asset("models/Ch36.bmodel", .Model)),
+		fv("model", Core.component_value_asset("models/Mesh.bmodel", .Model)),
 		fv("flags", Core.component_value_i32(23)),
 	}
 	mover_fields := []Core.Component_Field_Value {
@@ -406,7 +406,7 @@ archetype_register_human_character :: proc(registry: ^Archetype_Registry) {
 		fv("ground_snap", Core.component_value_f32(0.2)),
 	}
 	arm_fields := []Core.Component_Field_Value {
-		fv("socket", Core.Component_Value{type = .Socket, string_value = "mixamorig1_Head"}),
+		fv("socket", Core.Component_Value{type = .Socket, string_value = "mixamorig1:Head"}),
 		fv("socket_offset", Core.component_value_vec3({0, 0, 0})),
 		fv("yaw", Core.component_value_f32(0)),
 		fv("pitch", Core.component_value_f32(0.35)),
@@ -430,7 +430,7 @@ archetype_register_human_character :: proc(registry: ^Archetype_Registry) {
 		fv("aspect", Core.component_value_f32(0)),
 		fv("ortho_height", Core.component_value_f32(10)),
 		fv("attach_mode", Core.component_value_i32(2)),
-		fv("socket", Core.Component_Value{type = .Socket, string_value = "mixamorig1_Head"}),
+		fv("socket", Core.Component_Value{type = .Socket, string_value = "mixamorig1:Head"}),
 		fv("socket_offset", Core.component_value_vec3({0, 0, 0})),
 		fv("inherit_socket_rotation", Core.component_value_bool(false)),
 		fv("use_view_angles", Core.component_value_bool(false)),
@@ -446,7 +446,7 @@ archetype_register_human_character :: proc(registry: ^Archetype_Registry) {
 		fv("aspect", Core.component_value_f32(0)),
 		fv("ortho_height", Core.component_value_f32(10)),
 		fv("attach_mode", Core.component_value_i32(1)),
-		fv("socket", Core.Component_Value{type = .Socket, string_value = "mixamorig1_Head"}),
+		fv("socket", Core.Component_Value{type = .Socket, string_value = "mixamorig1:Head"}),
 		fv("socket_offset", Core.component_value_vec3({0, 0.08, 0})),
 		fv("inherit_socket_rotation", Core.component_value_bool(false)),
 		fv("use_view_angles", Core.component_value_bool(true)),
