@@ -1,7 +1,7 @@
 package UI
 
 UI_WIDGET_SERVICE_NAME    :: "BF_UI.Widgets"
-UI_WIDGET_SERVICE_VERSION :: u32(28)
+UI_WIDGET_SERVICE_VERSION :: u32(29)
 
 UI_ICON_NONE :: u32(0)
 
@@ -193,6 +193,333 @@ UI_Menu_Item :: struct {
 }
 
 UI_Widget_Selected :: proc "c" (user: rawptr, widget: u64, index: i32)
+
+// Node-graph handles and values. The facade keeps CalcUI's handles opaque to
+// consumers, so the two u32 fields are copied through unchanged.
+UI_Graph_Node_ID :: struct {
+	index:      u32,
+	generation: u32,
+}
+
+UI_Graph_Port_ID :: struct {
+	index:      u32,
+	generation: u32,
+}
+
+UI_Graph_Wire_ID :: struct {
+	index:      u32,
+	generation: u32,
+}
+
+UI_Graph_Region_ID :: struct {
+	index:      u32,
+	generation: u32,
+}
+
+UI_Graph_Port_Direction :: enum u32 {
+	Input,
+	Output,
+	Both,
+}
+
+UI_Graph_Port_Kind :: enum u32 {
+	Data,
+	Exec,
+}
+
+UI_Graph_Value_Kind :: enum u32 {
+	Bool,
+	Int,
+	Float,
+	Vec2,
+	Vec3,
+	Colour,
+	String,
+}
+
+UI_Graph_Value :: struct {
+	kind:        UI_Graph_Value_Kind,
+	bool_value:  bool,
+	int_value:   i32,
+	float_value: f32,
+	vec2:        [2]f32,
+	vec3:        [3]f32,
+	colour:      [4]f32,
+	text:        [^]u8,
+	text_len:    u32,
+}
+
+UI_Graph_Port_Desc :: struct {
+	name:                [^]u8,
+	name_len:            u32,
+	direction:           UI_Graph_Port_Direction,
+	port_kind:           UI_Graph_Port_Kind,
+	type:                [^]u8,
+	type_len:            u32,
+	colour:              [4]f32,
+	capacity:            i32,
+	default_value:       UI_Graph_Value,
+	tooltip:             [^]u8,
+	tooltip_len:         u32,
+	visible:             bool,
+	components_expanded: bool,
+}
+
+UI_Graph_Config_Entry :: struct {
+	key:            [^]u8,
+	key_len:        u32,
+	value:          UI_Graph_Value,
+	read_only:      bool,
+	hidden_in_body: bool,
+	options:        [^]UI_Widget_String,
+	option_count:   u32,
+}
+
+UI_Graph_Port_Policy :: struct {
+	add_inputs:    bool,
+	add_outputs:   bool,
+	max_inputs:    i32,
+	max_outputs:   i32,
+	input_type:    [^]u8,
+	input_type_len: u32,
+	output_type:   [^]u8,
+	output_type_len: u32,
+	input_prefix:  [^]u8,
+	input_prefix_len: u32,
+	output_prefix: [^]u8,
+	output_prefix_len: u32,
+}
+
+UI_Widget_Graph_Configure :: proc "c" (user: rawptr, graph: u64, node: UI_Graph_Node_ID)
+
+UI_Graph_Node_Type_Desc :: struct {
+	name:          [^]u8,
+	name_len:      u32,
+	short_title:   [^]u8,
+	short_title_len: u32,
+	category:      [^]u8,
+	category_len:  u32,
+	description:   [^]u8,
+	description_len: u32,
+	colour:        [4]f32,
+	default_size:  [2]f32,
+	min_size:      [2]f32,
+	max_size:      [2]f32,
+	resizable:     bool,
+	collapsible:   bool,
+	inputs:        [^]UI_Graph_Port_Desc,
+	input_count:   u32,
+	outputs:       [^]UI_Graph_Port_Desc,
+	output_count:  u32,
+	config:        [^]UI_Graph_Config_Entry,
+	config_count:  u32,
+	policy:        UI_Graph_Port_Policy,
+	configure:     UI_Widget_Graph_Configure,
+	configure_user: rawptr,
+	preview_size:  [2]f32,
+}
+
+UI_Graph_Kind_Desc :: struct {
+	name:          [^]u8,
+	name_len:      u32,
+	description:   [^]u8,
+	description_len: u32,
+	execution:     bool,
+	allowed_nodes: [^]UI_Widget_String,
+	allowed_count: u32,
+}
+
+UI_Widget_Graph_Node_Event :: proc "c" (
+	user: rawptr,
+	graph: u64,
+	node: UI_Graph_Node_ID,
+)
+
+UI_Widget_Graph_Wire_Event :: proc "c" (
+	user: rawptr,
+	graph: u64,
+	wire: UI_Graph_Wire_ID,
+	x, y: f32,
+)
+
+UI_Widget_Graph_Connect_Failed :: proc "c" (
+	user: rawptr,
+	graph: u64,
+	from_node: UI_Graph_Node_ID,
+	from_port: UI_Graph_Port_ID,
+	to_node: UI_Graph_Node_ID,
+	to_port: UI_Graph_Port_ID,
+)
+
+UI_Widget_Graph_Type_Compatible :: proc "c" (
+	user: rawptr,
+	from_type: [^]u8,
+	from_len: u32,
+	to_type: [^]u8,
+	to_len: u32,
+) -> bool
+
+UI_Widget_Graph_Validate :: proc "c" (
+	user: rawptr,
+	graph: u64,
+	from_node: UI_Graph_Node_ID,
+	from_port: UI_Graph_Port_ID,
+	to_node: UI_Graph_Node_ID,
+	to_port: UI_Graph_Port_ID,
+) -> bool
+
+UI_Graph_Connection_Policy :: struct {
+	allow_cycles:    bool,
+	type_compatible: UI_Widget_Graph_Type_Compatible,
+	validate:        UI_Widget_Graph_Validate,
+	user:            rawptr,
+}
+
+UI_Graph_Opts :: struct {
+	zoom:         f32,
+	min_zoom:     f32,
+	max_zoom:     f32,
+	grid_visible: bool,
+	grid_size:    f32,
+	grid_major:   f32,
+	snap:         bool,
+}
+
+UI_Graph_Inspector_Opts :: struct {
+	graph:         u64,
+	show_header:   bool,
+	show_tabs:     bool,
+	label_width:   f32,
+	content_width: f32,
+}
+
+UI_Graph_Selection_Kind :: enum u32 {
+	None,
+	Node,
+	Nodes,
+	Wire,
+	Wires,
+	Region,
+	Regions,
+	Mixed,
+}
+
+UI_Graph_Selection :: struct {
+	kind:         UI_Graph_Selection_Kind,
+	node_count:   i32,
+	wire_count:   i32,
+	region_count: i32,
+}
+
+// Custom widget classes. Hooks receive the same opaque packed widget handle the
+// facade uses everywhere else; a hook that draws or measures does so through the
+// custom_draw_* / custom_measure_text entries on the service.
+UI_Key :: enum u32 {
+	None,
+	A, B, C, D, E, F, G, H, I, J, K, L, M,
+	N, O, P, Q, R, S, T, U, V, W, X, Y, Z,
+	Digit0, Digit1, Digit2, Digit3, Digit4,
+	Digit5, Digit6, Digit7, Digit8, Digit9,
+	Space, Enter, Escape, Tab, Backspace, Delete, Insert,
+	Left, Right, Up, Down, Home, End,
+	Page_Up, Page_Down,
+	F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12,
+}
+
+UI_FOCUS_NONE  :: u32(0)
+UI_FOCUS_CLICK :: u32(1)
+UI_FOCUS_ALL   :: u32(2)
+
+UI_DIRTY_MEASURE :: u32(1 << 0)
+UI_DIRTY_ARRANGE :: u32(1 << 1)
+UI_DIRTY_VISUAL  :: u32(1 << 2)
+UI_DIRTY_HIT     :: u32(1 << 3)
+
+UI_Custom_Pointer_Event_Kind :: enum u32 {
+	Down,
+	Up,
+	Move,
+	Wheel,
+}
+
+UI_Custom_Pointer_Event :: struct {
+	kind:   UI_Custom_Pointer_Event_Kind,
+	pos:    [2]f32,
+	local:  [2]f32,
+	global: [2]f32,
+	button: u32, // 0 = left, 1 = middle, 2 = right
+	clicks: i32,
+	amount: f32,
+}
+
+UI_Custom_Key_Event :: struct {
+	key:    UI_Key,
+	mods:   u32,
+	repeat: bool,
+}
+
+UI_Widget_Custom_Construct :: proc "c" (user: rawptr, widget: u64)
+UI_Widget_Custom_Destroy :: proc "c" (user: rawptr, widget: u64)
+UI_Widget_Custom_Draw :: proc "c" (user: rawptr, widget: u64, x, y, w, h: f32)
+UI_Widget_Custom_Layout :: proc "c" (user: rawptr, widget: u64, x, y, w, h: f32)
+UI_Widget_Custom_Measure :: proc "c" (user: rawptr, widget: u64, out: ^[2]f32)
+UI_Widget_Custom_Measure_Width :: proc "c" (
+	user: rawptr,
+	widget: u64,
+	width: f32,
+	out: ^[2]f32,
+)
+UI_Widget_Custom_Update :: proc "c" (user: rawptr, widget: u64, dt: f32)
+UI_Widget_Custom_Click :: proc "c" (user: rawptr, widget: u64)
+UI_Widget_Custom_Pointer :: proc "c" (
+	user: rawptr,
+	widget: u64,
+	event: ^UI_Custom_Pointer_Event,
+)
+UI_Widget_Custom_Key :: proc "c" (
+	user: rawptr,
+	widget: u64,
+	event: ^UI_Custom_Key_Event,
+)
+UI_Widget_Custom_Text_Input :: proc "c" (
+	user: rawptr,
+	widget: u64,
+	text: [^]u8,
+	text_len: u32,
+)
+UI_Widget_Custom_Hit_Test :: proc "c" (
+	user: rawptr,
+	widget: u64,
+	x, y: f32,
+) -> bool
+
+UI_Custom_Widget_Hooks :: struct {
+	construct:     UI_Widget_Custom_Construct,
+	destroy:       UI_Widget_Custom_Destroy,
+	draw:          UI_Widget_Custom_Draw,
+	layout:        UI_Widget_Custom_Layout,
+	measure:       UI_Widget_Custom_Measure,
+	measure_width: UI_Widget_Custom_Measure_Width,
+	content_size:  UI_Widget_Custom_Measure,
+	update:        UI_Widget_Custom_Update,
+	post_update:   UI_Widget_Custom_Update,
+	click:         UI_Widget_Custom_Click,
+	pointer:       UI_Widget_Custom_Pointer,
+	key:           UI_Widget_Custom_Key,
+	text_input:    UI_Widget_Custom_Text_Input,
+	hit_test:      UI_Widget_Custom_Hit_Test,
+}
+
+UI_Custom_Widget_Class_Desc :: struct {
+	name:             [^]u8,
+	name_len:         u32,
+	style:            ^UI_Widget_Style,
+	hooks:            UI_Custom_Widget_Hooks,
+	uses_arrow_keys:  bool,
+	interactive:      bool,
+	focus_ring:       bool,
+	owns_children:    bool,
+}
 
 UI_TABLE_SORT_NONE       :: u32(0)
 UI_TABLE_SORT_ASCENDING  :: u32(1)
@@ -1815,4 +2142,531 @@ UI_Widget_Service :: struct {
 	),
 	audio_volume: proc(instance: rawptr, ctx_raw: rawptr) -> f32,
 	set_audio_volume: proc(instance: rawptr, ctx_raw: rawptr, volume: f32),
+
+	make_node_graph: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		parent: u64,
+		name: [^]u8,
+		name_len: u32,
+		offsets: [4]f32,
+		style: ^UI_Widget_Style,
+		opts: ^UI_Graph_Opts,
+	) -> u64,
+	node_graph_set_callbacks: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		on_node_double_click: UI_Widget_Graph_Node_Event,
+		on_wire_double_click: UI_Widget_Graph_Wire_Event,
+		on_connect_failed: UI_Widget_Graph_Connect_Failed,
+		user: rawptr,
+	),
+	node_graph_register_type: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		desc: ^UI_Graph_Node_Type_Desc,
+	) -> i32,
+	node_graph_register_kind: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		desc: ^UI_Graph_Kind_Desc,
+	) -> i32,
+	node_graph_set_kind: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		name: [^]u8,
+		name_len: u32,
+	) -> bool,
+	node_graph_kind_name: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		out: [^]u8,
+		capacity: u32,
+	) -> u32,
+	node_graph_kind_allows: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		type_name: [^]u8,
+		type_len: u32,
+	) -> bool,
+	node_graph_add_node: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		title: [^]u8,
+		title_len: u32,
+		x, y: f32,
+	) -> UI_Graph_Node_ID,
+	node_graph_add_typed_node: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		type_name: [^]u8,
+		type_len: u32,
+		x, y: f32,
+	) -> UI_Graph_Node_ID,
+	node_graph_remove_node: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		node: UI_Graph_Node_ID,
+	),
+	node_graph_set_node_title: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		node: UI_Graph_Node_ID,
+		title: [^]u8,
+		title_len: u32,
+	) -> bool,
+	node_graph_node_title: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		node: UI_Graph_Node_ID,
+		out: [^]u8,
+		capacity: u32,
+	) -> u32,
+	node_graph_node_type_name: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		node: UI_Graph_Node_ID,
+		out: [^]u8,
+		capacity: u32,
+	) -> u32,
+	node_graph_node_position: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		node: UI_Graph_Node_ID,
+		out: ^[2]f32,
+	) -> bool,
+	node_graph_node_count: proc(instance: rawptr, ctx_raw: rawptr, widget: u64) -> i32,
+	node_graph_wire_count: proc(instance: rawptr, ctx_raw: rawptr, widget: u64) -> i32,
+	node_graph_region_count: proc(instance: rawptr, ctx_raw: rawptr, widget: u64) -> i32,
+	node_graph_port_count: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		node: UI_Graph_Node_ID,
+	) -> i32,
+	node_graph_port_at: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		node: UI_Graph_Node_ID,
+		index: i32,
+	) -> UI_Graph_Port_ID,
+	node_graph_port_name: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		node: UI_Graph_Node_ID,
+		port: UI_Graph_Port_ID,
+		out: [^]u8,
+		capacity: u32,
+	) -> u32,
+	node_graph_port_type: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		node: UI_Graph_Node_ID,
+		port: UI_Graph_Port_ID,
+		out: [^]u8,
+		capacity: u32,
+	) -> u32,
+	node_graph_revision: proc(instance: rawptr, ctx_raw: rawptr, widget: u64) -> u64,
+	node_graph_add_port: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		node: UI_Graph_Node_ID,
+		name: [^]u8,
+		name_len: u32,
+		direction: UI_Graph_Port_Direction,
+	) -> UI_Graph_Port_ID,
+	node_graph_add_typed_port: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		node: UI_Graph_Node_ID,
+		desc: ^UI_Graph_Port_Desc,
+	) -> UI_Graph_Port_ID,
+	node_graph_remove_port: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		node: UI_Graph_Node_ID,
+		port: UI_Graph_Port_ID,
+	) -> bool,
+	node_graph_set_ports: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		node: UI_Graph_Node_ID,
+		descs: [^]UI_Graph_Port_Desc,
+		desc_count: u32,
+	),
+	node_graph_set_port_properties: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		node: UI_Graph_Node_ID,
+		port: UI_Graph_Port_ID,
+		name: [^]u8,
+		name_len: u32,
+		type_name: [^]u8,
+		type_len: u32,
+	) -> bool,
+	node_graph_set_config_value: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		node: UI_Graph_Node_ID,
+		key: [^]u8,
+		key_len: u32,
+		value: ^UI_Graph_Value,
+	),
+	node_graph_get_config_value: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		node: UI_Graph_Node_ID,
+		key: [^]u8,
+		key_len: u32,
+		out: ^UI_Graph_Value,
+		out_text: [^]u8,
+		out_text_capacity: u32,
+	) -> bool,
+	node_graph_connect: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		from_node: UI_Graph_Node_ID,
+		from_port: UI_Graph_Port_ID,
+		to_node: UI_Graph_Node_ID,
+		to_port: UI_Graph_Port_ID,
+	) -> UI_Graph_Wire_ID,
+	node_graph_disconnect: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		wire: UI_Graph_Wire_ID,
+	),
+	node_graph_reconnect: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		wire: UI_Graph_Wire_ID,
+		to_node: UI_Graph_Node_ID,
+		to_port: UI_Graph_Port_ID,
+	) -> UI_Graph_Wire_ID,
+	node_graph_set_connection_policy: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		policy: ^UI_Graph_Connection_Policy,
+	),
+	node_graph_select_node: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		node: UI_Graph_Node_ID,
+		add: bool,
+	),
+	node_graph_select_wire: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		wire: UI_Graph_Wire_ID,
+		add: bool,
+	),
+	node_graph_select_all: proc(instance: rawptr, ctx_raw: rawptr, widget: u64),
+	node_graph_clear_selection: proc(instance: rawptr, ctx_raw: rawptr, widget: u64),
+	node_graph_delete_selection: proc(instance: rawptr, ctx_raw: rawptr, widget: u64),
+	node_graph_copy: proc(instance: rawptr, ctx_raw: rawptr, widget: u64),
+	node_graph_cut: proc(instance: rawptr, ctx_raw: rawptr, widget: u64),
+	node_graph_paste: proc(instance: rawptr, ctx_raw: rawptr, widget: u64),
+	node_graph_duplicate: proc(instance: rawptr, ctx_raw: rawptr, widget: u64),
+	node_graph_undo_begin: proc(instance: rawptr, ctx_raw: rawptr, widget: u64),
+	node_graph_undo_commit: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		label: [^]u8,
+		label_len: u32,
+	),
+	node_graph_undo_cancel: proc(instance: rawptr, ctx_raw: rawptr, widget: u64),
+	node_graph_can_undo: proc(instance: rawptr, ctx_raw: rawptr, widget: u64) -> bool,
+	node_graph_can_redo: proc(instance: rawptr, ctx_raw: rawptr, widget: u64) -> bool,
+	node_graph_undo: proc(instance: rawptr, ctx_raw: rawptr, widget: u64) -> bool,
+	node_graph_redo: proc(instance: rawptr, ctx_raw: rawptr, widget: u64) -> bool,
+	node_graph_add_region: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		title: [^]u8,
+		title_len: u32,
+		x, y, w, h: f32,
+	) -> UI_Graph_Region_ID,
+	node_graph_add_region_around_selection: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		title: [^]u8,
+		title_len: u32,
+	) -> UI_Graph_Region_ID,
+	node_graph_remove_region: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		region: UI_Graph_Region_ID,
+	),
+	node_graph_set_region_title: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		region: UI_Graph_Region_ID,
+		title: [^]u8,
+		title_len: u32,
+	) -> bool,
+	node_graph_set_region_colour: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		region: UI_Graph_Region_ID,
+		colour: [4]f32,
+	) -> bool,
+	node_graph_set_region_move_contained: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		region: UI_Graph_Region_ID,
+		move_contained: bool,
+	) -> bool,
+	node_graph_align_selection: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		mode: u32,
+	) -> bool,
+	node_graph_distribute_selection: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		horizontal: bool,
+	) -> bool,
+	node_graph_zoom: proc(instance: rawptr, ctx_raw: rawptr, widget: u64) -> f32,
+	node_graph_set_zoom: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		zoom: f32,
+	),
+	node_graph_pan: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		out: ^[2]f32,
+	) -> bool,
+	node_graph_set_pan: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		x, y: f32,
+	),
+	node_graph_reset_view: proc(instance: rawptr, ctx_raw: rawptr, widget: u64),
+	node_graph_fit_view: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		padding: f32,
+	),
+	node_graph_fit_selection: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		padding: f32,
+	),
+	node_graph_set_grid: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		visible: bool,
+		size: f32,
+		major: f32,
+	),
+	node_graph_set_snap: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		snap: bool,
+	),
+	node_graph_save: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		out: [^]u8,
+		capacity: u32,
+	) -> u32,
+	node_graph_load: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		text: [^]u8,
+		text_len: u32,
+	) -> bool,
+	node_graph_save_file: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		path: [^]u8,
+		path_len: u32,
+	) -> bool,
+	node_graph_load_file: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		path: [^]u8,
+		path_len: u32,
+	) -> bool,
+	node_graph_set_metadata: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		key: [^]u8,
+		key_len: u32,
+		value: [^]u8,
+		value_len: u32,
+	),
+	node_graph_get_metadata: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		key: [^]u8,
+		key_len: u32,
+		out: [^]u8,
+		capacity: u32,
+	) -> u32,
+
+	make_node_graph_inspector: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		parent: u64,
+		name: [^]u8,
+		name_len: u32,
+		offsets: [4]f32,
+		style: ^UI_Widget_Style,
+		opts: ^UI_Graph_Inspector_Opts,
+	) -> u64,
+	node_graph_inspector_refresh: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+	) -> bool,
+	node_graph_selection: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+	) -> UI_Graph_Selection,
+	node_graph_selection_title: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		out: [^]u8,
+		capacity: u32,
+	) -> u32,
+	node_graph_inspector_action_invoke: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		name: [^]u8,
+		name_len: u32,
+	) -> bool,
+
+	register_custom_class: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		desc: ^UI_Custom_Widget_Class_Desc,
+	) -> u32,
+	make_custom_widget: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		parent: u64,
+		name: [^]u8,
+		name_len: u32,
+		offsets: [4]f32,
+		style: ^UI_Widget_Style,
+		class: u32,
+		focus_mode: u32,
+		user: rawptr,
+	) -> u64,
+	custom_draw_rect: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		rect: [4]f32,
+		colour: [4]f32,
+		radius: f32,
+	),
+	custom_draw_line: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		ax, ay, bx, by: f32,
+		width: f32,
+		colour: [4]f32,
+	),
+	custom_draw_polygon: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		points: [^]f32,
+		point_count: u32,
+		colour: [4]f32,
+	),
+	custom_draw_text: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		text: [^]u8,
+		text_len: u32,
+		rect: [4]f32,
+		size: f32,
+		align: u32,
+		valign: u32,
+		colour: [4]f32,
+	),
+	custom_measure_text: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		text: [^]u8,
+		text_len: u32,
+		size: f32,
+		out: ^[2]f32,
+	) -> bool,
+	custom_invalidate: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		flags: u32,
+	),
+	custom_content_rect: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		out: [^]f32,
+	) -> bool,
+	custom_event_handled: proc(instance: rawptr, ctx_raw: rawptr),
+	custom_capture_pointer: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+	) -> bool,
+	custom_release_pointer: proc(instance: rawptr, ctx_raw: rawptr),
 }
