@@ -2,7 +2,13 @@ package Core
 
 REPLICATION_MAX_COMPONENTS :: 8
 REPLICATION_SERVICE_NAME :: "BF_REP.Service"
-REPLICATION_SERVICE_ABI_VERSION :: u32(1)
+REPLICATION_SERVICE_ABI_VERSION :: u32(2)
+
+// Input buttons use the same bit order as BF_REP's Rep_Input_Buttons.
+REPLICATION_INPUT_JUMP     :: u16(1 << 0)
+REPLICATION_INPUT_SPRINT   :: u16(1 << 1)
+REPLICATION_INPUT_INTERACT :: u16(1 << 2)
+REPLICATION_INPUT_FIRE     :: u16(1 << 3)
 
 Replication_Ownership :: enum u8 {
 	All = 0,
@@ -139,6 +145,209 @@ Replication_Entity_State :: struct {
 	replicated:        bool,
 }
 
+// -- RPC ----------------------------------------------------------------------
+
+Replication_RPC_Target :: enum u8 {
+	Server = 0,
+	Client,
+	Multicast,
+}
+
+Replication_RPC_Message :: struct {
+	id:            u32,
+	target:        Replication_RPC_Target,
+	sender:        u32,
+	target_client: u32,
+	// Borrowed for the duration of the handler call.
+	payload:       []u8,
+}
+
+Replication_RPC_Handler :: proc(
+	message: ^Replication_RPC_Message,
+	user_data: rawptr,
+) -> bool
+
+// -- RepNotify ----------------------------------------------------------------
+
+Replication_Notify_Message :: struct {
+	entity:            Entity_Handle,
+	network_entity_id: u64,
+	component:         Network_Component_ID,
+	revision:          u64,
+}
+
+Replication_Notify_Handler :: proc(
+	message: ^Replication_Notify_Message,
+	user_data: rawptr,
+)
+
+// -- Prediction / input -------------------------------------------------------
+
+Replication_Prediction_Config :: struct {
+	fixed_dt:             f32,
+	move_speed:           f32,
+	max_inputs_per_tick:  u32,
+	smoothing_ticks:      u32,
+	correction_threshold: f32,
+	position_min:         [3]f32,
+	position_max:         [3]f32,
+	velocity_min:         [3]f32,
+	velocity_max:         [3]f32,
+}
+
+Replication_Move_State :: struct {
+	position:       [3]f32,
+	velocity:       [3]f32,
+	yaw:            f32,
+	interact_count: u16,
+}
+
+Replication_Input_Sample :: struct {
+	move_x:  f32,
+	move_z:  f32,
+	yaw:     f32,
+	buttons: u16,
+}
+
+Replication_Move_Step_Proc :: proc(
+	state: ^Replication_Move_State,
+	input: Replication_Input_Sample,
+	dt: f32,
+	user_data: rawptr,
+)
+
+Replication_Input_Validate_Proc :: proc(
+	entity: Entity_Handle,
+	input: Replication_Input_Sample,
+	current: Replication_Move_State,
+	candidate: Replication_Move_State,
+	user_data: rawptr,
+) -> bool
+
+// -- Lag compensation ---------------------------------------------------------
+
+Replication_Lag_Apply_Proc :: proc(
+	entity: Entity_Handle,
+	position: [3]f32,
+	rotation: quaternion128,
+	scale: [3]f32,
+	user_data: rawptr,
+)
+
+Replication_Lag_Trace_Proc :: proc(
+	entity: Entity_Handle,
+	position: [3]f32,
+	rotation: quaternion128,
+	scale: [3]f32,
+	user_data: rawptr,
+) -> bool
+
+Replication_Lag_Settings :: struct {
+	history_ticks:        u32,
+	use_physics_snapshot: bool,
+	apply:                Replication_Lag_Apply_Proc,
+	apply_data:           rawptr,
+}
+
+Replication_Lag_Trace_Result :: struct {
+	hit:           Entity_Handle,
+	hit_position:  [3]f32,
+	hit_rotation:  quaternion128,
+	hit_scale:     [3]f32,
+	tested:        int,
+}
+
+// -- Terrain deformation hooks ------------------------------------------------
+
+Replication_Terrain_Tool :: enum u8 {
+	Raise = 0,
+	Lower,
+	Smooth,
+	Flatten,
+	Stamp,
+	Squash,
+}
+
+Replication_Terrain_Command :: struct {
+	tool:            Replication_Terrain_Tool,
+	center_x:        i32,
+	center_z:        i32,
+	radius:          f32,
+	strength:        f32,
+	falloff:         f32,
+	sequence:        u64,
+	region:          u32,
+	seed:            u32,
+	profile_id:      u32,
+	noise_amplitude: f32,
+	noise_frequency: f32,
+	noise_octaves:   u32,
+	rim_offset:      f32,
+	rim_width:       f32,
+	rim_gain:        f32,
+	max_depth:       f32,
+}
+
+Replication_Terrain_Page_Key :: struct {
+	region: u32,
+	page_x: u32,
+	page_z: u32,
+}
+
+Replication_Terrain_Page :: struct {
+	key:      Replication_Terrain_Page_Key,
+	width:    u16,
+	height:   u16,
+	offset:   f32,
+	scale:    f32,
+	sequence: u64,
+	samples:  []i16,
+}
+
+Replication_Terrain_Apply_Command_Proc :: proc(
+	user: rawptr,
+	command: Replication_Terrain_Command,
+) -> bool
+
+Replication_Terrain_Collect_Pages_Proc :: proc(
+	user: rawptr,
+	command: Replication_Terrain_Command,
+	out: ^[dynamic]Replication_Terrain_Page_Key,
+) -> bool
+
+Replication_Terrain_Capture_Page_Proc :: proc(
+	user: rawptr,
+	key: Replication_Terrain_Page_Key,
+	out: ^Replication_Terrain_Page,
+) -> bool
+
+Replication_Terrain_Apply_Page_Proc :: proc(
+	user: rawptr,
+	page: ^Replication_Terrain_Page,
+) -> bool
+
+Replication_Terrain_Persist_Page_Proc :: proc(
+	user: rawptr,
+	key: Replication_Terrain_Page_Key,
+	data: []u8,
+) -> bool
+
+Replication_Terrain_Load_Page_Proc :: proc(
+	user: rawptr,
+	key: Replication_Terrain_Page_Key,
+	out: ^[dynamic]u8,
+) -> bool
+
+Replication_Terrain_Backend :: struct {
+	user:                  rawptr,
+	apply_command:         Replication_Terrain_Apply_Command_Proc,
+	collect_command_pages: Replication_Terrain_Collect_Pages_Proc,
+	capture_page:          Replication_Terrain_Capture_Page_Proc,
+	apply_page:            Replication_Terrain_Apply_Page_Proc,
+	persist_page:          Replication_Terrain_Persist_Page_Proc,
+	load_page:             Replication_Terrain_Load_Page_Proc,
+}
+
 Replication_Service_ABI :: struct {
 	instance: rawptr,
 	destroy:  proc(instance: rawptr),
@@ -169,6 +378,46 @@ Replication_Service_ABI :: struct {
 	request_chunk:   proc(instance: rawptr, client: u32, chunk: u64, release: bool) -> bool,
 
 	server_info: proc(instance: rawptr, out: ^Replication_Server_Info) -> bool,
+
+	// ABI v2: explicit gameplay/service hooks. Existing fields above stay in
+	// place; new operations are appended.
+	rpc_set_user_data:     proc(instance: rawptr, user_data: rawptr) -> bool,
+	rpc_send_ex:           proc(instance: rawptr, id: u32, target: Replication_RPC_Target, target_client: u32, payload: []u8) -> bool,
+	notify_set_user_data:  proc(instance: rawptr, user_data: rawptr) -> bool,
+	entity_from_network_id: proc(instance: rawptr, network_id: u64, out: ^Entity_Handle) -> bool,
+
+	prediction_configure_server: proc(
+		instance: rawptr,
+		config: ^Replication_Prediction_Config,
+		mover: Replication_Move_Step_Proc,
+		mover_data: rawptr,
+		validate: Replication_Input_Validate_Proc,
+		validate_data: rawptr,
+	) -> bool,
+	prediction_configure_client: proc(
+		instance: rawptr,
+		config: ^Replication_Prediction_Config,
+		mover: Replication_Move_Step_Proc,
+		mover_data: rawptr,
+	) -> bool,
+	prediction_track: proc(instance: rawptr, entity: Entity_Handle, owner: u32) -> bool,
+	prediction_send_input: proc(instance: rawptr, entity: Entity_Handle, sample: Replication_Input_Sample) -> bool,
+	prediction_server_state: proc(instance: rawptr, entity: Entity_Handle, out: ^Replication_Move_State, out_last_seq: ^u64) -> bool,
+	prediction_client_state: proc(instance: rawptr, entity: Entity_Handle, out: ^Replication_Move_State, out_acked_seq: ^u64) -> bool,
+
+	lag_configure: proc(instance: rawptr, settings: ^Replication_Lag_Settings) -> bool,
+	lag_trace: proc(
+		instance: rawptr,
+		target_tick: f32,
+		exclude: Entity_Handle,
+		trace: Replication_Lag_Trace_Proc,
+		trace_data: rawptr,
+		out: ^Replication_Lag_Trace_Result,
+	) -> bool,
+
+	terrain_set_server_backend: proc(instance: rawptr, backend: ^Replication_Terrain_Backend) -> bool,
+	terrain_set_client_backend: proc(instance: rawptr, backend: ^Replication_Terrain_Backend) -> bool,
+	terrain_apply_command: proc(instance: rawptr, command: Replication_Terrain_Command) -> bool,
 }
 
 @(private)
@@ -300,4 +549,161 @@ engine_replication_server_info :: proc(out: ^Replication_Server_Info) -> bool {
 	svc := replication_service()
 	if svc == nil || svc.server_info == nil do return false
 	return svc.server_info(svc.instance, out)
+}
+
+engine_replication_rpc_set_user_data :: proc(user_data: rawptr) -> bool {
+	svc := replication_service()
+	if svc == nil || svc.rpc_set_user_data == nil do return false
+	return svc.rpc_set_user_data(svc.instance, user_data)
+}
+
+// engine_replication_rpc_send_ex sends an RPC with an explicit target role.
+engine_replication_rpc_send_ex :: proc(
+	id: u32,
+	target: Replication_RPC_Target,
+	target_client: u32 = 0,
+	payload: []u8 = nil,
+) -> bool {
+	svc := replication_service()
+	if svc == nil || svc.rpc_send_ex == nil do return false
+	return svc.rpc_send_ex(svc.instance, id, target, target_client, payload)
+}
+
+engine_replication_rpc_send_to_server :: proc(id: u32, payload: []u8 = nil) -> bool {
+	return engine_replication_rpc_send_ex(id, .Server, 0, payload)
+}
+
+engine_replication_rpc_send_to_client :: proc(id: u32, client: u32, payload: []u8 = nil) -> bool {
+	if client == 0 do return false
+	return engine_replication_rpc_send_ex(id, .Client, client, payload)
+}
+
+engine_replication_rpc_send_multicast :: proc(id: u32, payload: []u8 = nil) -> bool {
+	return engine_replication_rpc_send_ex(id, .Multicast, 0, payload)
+}
+
+engine_replication_notify_set_user_data :: proc(user_data: rawptr) -> bool {
+	svc := replication_service()
+	if svc == nil || svc.notify_set_user_data == nil do return false
+	return svc.notify_set_user_data(svc.instance, user_data)
+}
+
+engine_replication_entity_from_network_id :: proc(network_id: u64) -> (Entity_Handle, bool) {
+	if network_id == 0 do return ENTITY_HANDLE_INVALID, false
+	svc := replication_service()
+	if svc == nil || svc.entity_from_network_id == nil {
+		return ENTITY_HANDLE_INVALID, false
+	}
+	out: Entity_Handle
+	if !svc.entity_from_network_id(svc.instance, network_id, &out) {
+		return ENTITY_HANDLE_INVALID, false
+	}
+	return out, true
+}
+
+engine_replication_prediction_configure_server :: proc(
+	config: Replication_Prediction_Config,
+	mover: Replication_Move_Step_Proc = nil,
+	mover_data: rawptr = nil,
+	validate: Replication_Input_Validate_Proc = nil,
+	validate_data: rawptr = nil,
+) -> bool {
+	svc := replication_service()
+	if svc == nil || svc.prediction_configure_server == nil do return false
+	copy := config
+	return svc.prediction_configure_server(
+		svc.instance, &copy, mover, mover_data, validate, validate_data,
+	)
+}
+
+engine_replication_prediction_configure_client :: proc(
+	config: Replication_Prediction_Config,
+	mover: Replication_Move_Step_Proc = nil,
+	mover_data: rawptr = nil,
+) -> bool {
+	svc := replication_service()
+	if svc == nil || svc.prediction_configure_client == nil do return false
+	copy := config
+	return svc.prediction_configure_client(svc.instance, &copy, mover, mover_data)
+}
+
+engine_replication_prediction_track :: proc(entity: Entity_Handle, owner: u32 = 0) -> bool {
+	svc := replication_service()
+	if svc == nil || svc.prediction_track == nil do return false
+	return svc.prediction_track(svc.instance, entity, owner)
+}
+
+engine_replication_prediction_send_input :: proc(
+	entity: Entity_Handle,
+	sample: Replication_Input_Sample,
+) -> bool {
+	svc := replication_service()
+	if svc == nil || svc.prediction_send_input == nil do return false
+	return svc.prediction_send_input(svc.instance, entity, sample)
+}
+
+engine_replication_prediction_server_state :: proc(
+	entity: Entity_Handle,
+	out: ^Replication_Move_State,
+	out_last_seq: ^u64 = nil,
+) -> bool {
+	if out == nil do return false
+	svc := replication_service()
+	if svc == nil || svc.prediction_server_state == nil do return false
+	return svc.prediction_server_state(svc.instance, entity, out, out_last_seq)
+}
+
+engine_replication_prediction_client_state :: proc(
+	entity: Entity_Handle,
+	out: ^Replication_Move_State,
+	out_acked_seq: ^u64 = nil,
+) -> bool {
+	if out == nil do return false
+	svc := replication_service()
+	if svc == nil || svc.prediction_client_state == nil do return false
+	return svc.prediction_client_state(svc.instance, entity, out, out_acked_seq)
+}
+
+engine_replication_lag_configure :: proc(settings: Replication_Lag_Settings) -> bool {
+	svc := replication_service()
+	if svc == nil || svc.lag_configure == nil do return false
+	copy := settings
+	return svc.lag_configure(svc.instance, &copy)
+}
+
+engine_replication_lag_trace :: proc(
+	target_tick: f32,
+	trace: Replication_Lag_Trace_Proc,
+	trace_data: rawptr = nil,
+	exclude: Entity_Handle = ENTITY_HANDLE_INVALID,
+	out: ^Replication_Lag_Trace_Result = nil,
+) -> bool {
+	svc := replication_service()
+	if svc == nil || svc.lag_trace == nil || trace == nil do return false
+	local: Replication_Lag_Trace_Result
+	if !svc.lag_trace(svc.instance, target_tick, exclude, trace, trace_data, &local) {
+		return false
+	}
+	if out != nil do out^ = local
+	return true
+}
+
+engine_replication_terrain_set_server_backend :: proc(backend: Replication_Terrain_Backend) -> bool {
+	svc := replication_service()
+	if svc == nil || svc.terrain_set_server_backend == nil do return false
+	copy := backend
+	return svc.terrain_set_server_backend(svc.instance, &copy)
+}
+
+engine_replication_terrain_set_client_backend :: proc(backend: Replication_Terrain_Backend) -> bool {
+	svc := replication_service()
+	if svc == nil || svc.terrain_set_client_backend == nil do return false
+	copy := backend
+	return svc.terrain_set_client_backend(svc.instance, &copy)
+}
+
+engine_replication_terrain_apply_command :: proc(command: Replication_Terrain_Command) -> bool {
+	svc := replication_service()
+	if svc == nil || svc.terrain_apply_command == nil do return false
+	return svc.terrain_apply_command(svc.instance, command)
 }

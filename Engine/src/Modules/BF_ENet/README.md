@@ -50,7 +50,11 @@ hold/duplicate hooks and persistent deterministic simulated-network scheduling.
   server metadata, deduplicates responses by address+port and expires stale
   entries.
 - `Server_Browser` stores direct query, LAN and relay results in one provider
-  with deduplication and TTL expiry.
+  with deduplication and TTL expiry. `server_browser_build_rows` filters by
+  text, map, source and full/password flags and sorts by name, players, ping,
+  source or recency without per-row allocations; direct `host:port` endpoints
+  can be added through `server_browser_add_direct_endpoint`. The BF_Editor
+  Server Browser modal is built over this provider.
 
 ## Layout
 
@@ -70,7 +74,8 @@ hold/duplicate hooks and persistent deterministic simulated-network scheduling.
 - `Discovery.odin` / `Browser.odin`: LAN discovery and server browser provider.
 - `Service.odin` / `BF_ENet.odin`: module entry point and service vtable.
 - `tests_enet.odin` / `tests_transport.odin`: transport, simulation, admission,
-  query, discovery/browser and optional real-GNS integration tests.
+  query, discovery/browser filtering/sorting/direct endpoints and optional
+  real-GNS integration tests.
 
 ## Build / Test
 

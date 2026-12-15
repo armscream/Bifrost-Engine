@@ -7,11 +7,35 @@
 package BF_ENet
 
 import "base:runtime"
+import "core:strings"
 
 Server_Browser_Source :: enum u8 {
 	Direct,
 	LAN,
 	Relay,
+}
+
+Server_Browser_Source_Filter :: bit_set[Server_Browser_Source]
+
+Server_Browser_Filter :: struct {
+	query:         string,
+	map_key:       string,
+	sources:       Server_Browser_Source_Filter,
+	hide_full:     bool,
+	hide_password: bool,
+}
+
+Server_Browser_Sort :: enum u8 {
+	Name,
+	Players,
+	Ping,
+	Source,
+	Recent,
+}
+
+Server_Browser_Row :: struct {
+	index: int,
+	entry: ^Server_Browser_Entry,
 }
 
 Server_Browser_Entry :: struct {
@@ -165,4 +189,151 @@ server_browser_count :: proc(browser: ^Server_Browser) -> int {
 server_browser_entries :: proc(browser: ^Server_Browser) -> []Server_Browser_Entry {
 	if browser == nil do return nil
 	return browser.entries[:]
+}
+
+server_browser_source_name :: proc(source: Server_Browser_Source) -> string {
+	switch source {
+	case .Direct: return "Direct"
+	case .LAN:    return "LAN"
+	case .Relay:  return "Relay"
+	}
+	return "Unknown"
+}
+
+@(private = "file")
+server_browser_contains_fold :: proc(haystack, needle: string) -> bool {
+	if len(needle) == 0 do return true
+	if len(needle) > len(haystack) do return false
+	for start in 0 ..= len(haystack) - len(needle) {
+		matched := true
+		for i in 0 ..< len(needle) {
+			a := haystack[start + i]
+			b := needle[i]
+			if a >= 'A' && a <= 'Z' do a += 'a' - 'A'
+			if b >= 'A' && b <= 'Z' do b += 'a' - 'A'
+			if a != b {
+				matched = false
+				break
+			}
+		}
+		if matched do return true
+	}
+	return false
+}
+
+server_browser_matches :: proc(entry: ^Server_Browser_Entry, filter: Server_Browser_Filter) -> bool {
+	if entry == nil do return false
+	if card(filter.sources) > 0 && !(entry.source in filter.sources) do return false
+	if filter.hide_full && entry.metadata.max_players > 0 &&
+	   entry.metadata.player_count >= entry.metadata.max_players {
+		return false
+	}
+	if filter.hide_password && entry.metadata.password_required do return false
+	if len(filter.map_key) > 0 && !strings.equal_fold(entry.metadata.map_key, filter.map_key) {
+		return false
+	}
+	if len(filter.query) > 0 {
+		if server_browser_contains_fold(entry.metadata.server_name, filter.query) ||
+		   server_browser_contains_fold(entry.metadata.map_key, filter.query) ||
+		   server_browser_contains_fold(entry.address, filter.query) {
+			return true
+		}
+		return false
+	}
+	return true
+}
+
+@(private = "file")
+server_browser_compare_fold :: proc(a, b: string) -> int {
+	n := min(len(a), len(b))
+	for i in 0 ..< n {
+		x := a[i]
+		y := b[i]
+		if x >= 'A' && x <= 'Z' do x += 'a' - 'A'
+		if y >= 'A' && y <= 'Z' do y += 'a' - 'A'
+		if x < y do return -1
+		if x > y do return 1
+	}
+	if len(a) < len(b) do return -1
+	if len(a) > len(b) do return 1
+	return 0
+}
+
+@(private = "file")
+server_browser_row_less :: proc(a, b: Server_Browser_Row, order: Server_Browser_Sort) -> bool {
+	ae := a.entry^
+	be := b.entry^
+	switch order {
+	case .Name:
+		if cmp := server_browser_compare_fold(ae.metadata.server_name, be.metadata.server_name); cmp != 0 {
+			return cmp < 0
+		}
+	case .Players:
+		if ae.metadata.player_count != be.metadata.player_count {
+			return ae.metadata.player_count > be.metadata.player_count
+		}
+	case .Ping:
+		if ae.ping_ms != be.ping_ms do return ae.ping_ms < be.ping_ms
+	case .Source:
+		if ae.source != be.source do return u8(ae.source) < u8(be.source)
+	case .Recent:
+		if ae.last_seen_ms != be.last_seen_ms do return ae.last_seen_ms > be.last_seen_ms
+	}
+	if ae.port != be.port do return ae.port < be.port
+	return ae.address < be.address
+}
+
+// server_browser_build_rows filters and sorts the current entries into a caller
+// owned row list. Rows point into browser.entries, so they are valid until the
+// browser is mutated.
+server_browser_build_rows :: proc(
+	browser: ^Server_Browser,
+	filter: Server_Browser_Filter,
+	order: Server_Browser_Sort,
+	out: ^[dynamic]Server_Browser_Row,
+) -> int {
+	if browser == nil || out == nil do return 0
+	clear(out)
+	for &entry, index in browser.entries {
+		if !server_browser_matches(&entry, filter) do continue
+		append(out, Server_Browser_Row{index = index, entry = &entry})
+	}
+	for i in 1 ..< len(out) {
+		current := out[i]
+		j := i
+		for j > 0 && server_browser_row_less(current, out[j - 1], order) {
+			out[j] = out[j - 1]
+			j -= 1
+		}
+		out[j] = current
+	}
+	return len(out)
+}
+
+// server_browser_upsert_direct adds or refreshes a direct-connect address in the
+// browser. The caller supplies metadata when a query response already exists;
+// otherwise the host name is shown as the display name.
+server_browser_upsert_direct :: proc(
+	browser: ^Server_Browser,
+	host: string,
+	port: u16,
+	metadata: Net_Server_Metadata = {},
+	now_ms: u64,
+) -> bool {
+	if browser == nil || len(host) == 0 || port == 0 do return false
+	meta := metadata
+	if len(meta.server_name) == 0 do meta.server_name = host
+	meta.port = port
+	return server_browser_upsert(browser, host, port, meta, .Direct, now_ms)
+}
+
+server_browser_add_direct_endpoint :: proc(
+	browser: ^Server_Browser,
+	endpoint_text: string,
+	now_ms: u64,
+	default_port: u16 = 0,
+) -> bool {
+	host, port, ok := net_parse_host_port(endpoint_text, default_port)
+	if !ok do return false
+	return server_browser_upsert_direct(browser, host, port, {}, now_ms)
 }

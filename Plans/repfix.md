@@ -1,6 +1,6 @@
 # BF_REP / BF_ENet Fix Plan
 
-Status: Phase 0, Phase 1, Phase 2 and Phase 3 complete; Phase 4 is next.
+Status: Phases 0–5 complete; in-process multi-window PIE remains optional/deferred.
 Scope: turn BF_REP into the replication **service** behind a first-class SDK `Replication` component, make BF_ENet/GNS a production-capable transport, and make editor `HEADLESS` / `LOCAL` multiplayer work with multiple windows talking over a simulated network.
 
 ---
@@ -553,10 +553,31 @@ Likely areas: `Engine/src/Modules/BF_Editor/`, `Project/rbs/`.
   - Added BF_Editor play launcher tests (server/client args, profile executable
     names, simulation validation); BF_Editor now runs in `rune test`. A live
     two-window LOCAL smoke run remains a manual check with GNS present.
+- Phase 5 - Gameplay networking features and performance
+  - Core replication ABI v2 adds explicit contracts and SDK wrappers for RPC
+    send/dispatch, RepNotify, prediction/input, lag compensation settings and
+    traces, and terrain server/client backends. BF_REP wire version 5 adds an
+    `RPC` kind and routes RPCs both directions; prediction packets travel by
+    stable network entity id; client component apply/remove and stale cleanup
+    invoke RepNotify; `Session.odin` adapts the ABI onto the existing
+    prediction, lag, RPC and terrain implementations. `tests_phase5.odin`
+    covers wire RPC codec validation, bidirectional session RPC routing,
+    RepNotify on component apply, end-to-end service ABI hooks and a 64-client
+    snapshot budget soak (BF_REP 60 tests, Core 23 tests).
+  - BF_ENet server browser provider gained allocation-free filtering (query,
+    map, source, hide full/password), sorting (name, players, ping, source,
+    recency) and direct endpoint upsert; BF_ENet tests cover these (20 tests).
+  - BF_Editor adds a Project → Server Browser modal over the BF_ENet provider:
+    filter/source/sort controls, hide-full/password toggles, LAN probe/refresh,
+    direct `host:port` add, row selection and Connect (configures Single
+    External `--connect` play and launches the client). BF_Editor now depends on
+    BF_ENet; editor tests pass (4 tests).
+  - In-process multi-window/PIE was explicitly deferred; the per-process play
+    modes remain the supported path.
 
 ### Next
 
-- Phase 5 - Gameplay networking features and performance: wire prediction,
-  input send, lag compensation, RPC and RepNotify APIs through explicit
-  services; add server browser UI, soak/benchmark tests, and optional
-  in-process multi-window PIE.
+- Optional: in-process multi-window/PIE only if the per-process play model is
+  no longer acceptable.
+- Live two-window LOCAL smoke test with the real GNS library present remains a
+  manual check.

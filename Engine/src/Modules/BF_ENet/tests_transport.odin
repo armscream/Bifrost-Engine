@@ -490,6 +490,84 @@ enet_lan_discovery_and_server_browser_dedupe_expire :: proc(t: ^testing.T) {
 }
 
 @(test)
+enet_server_browser_filter_sort_and_direct_endpoints :: proc(t: ^testing.T) {
+	browser: Server_Browser
+	if !server_browser_init(&browser, 10000) {
+		testing.fail(t)
+		return
+	}
+	defer server_browser_destroy(&browser)
+
+	alpha := Net_Server_Metadata{
+		server_name       = "Alpha Hills",
+		map_key           = "Hills",
+		player_count      = 2,
+		max_players       = 8,
+		password_required = false,
+	}
+	beta := Net_Server_Metadata{
+		server_name       = "beta docks",
+		map_key           = "Docks",
+		player_count      = 8,
+		max_players       = 8,
+		password_required = true,
+	}
+	gamma := Net_Server_Metadata{
+		server_name = "Gamma",
+		map_key     = "Hills",
+		player_count = 5,
+		max_players = 8,
+	}
+	if !server_browser_upsert(&browser, "10.0.0.1", 14600, alpha, .Direct, 100, 30) ||
+	   !server_browser_upsert(&browser, "10.0.0.2", 14600, beta, .LAN, 100, 10) ||
+	   !server_browser_upsert(&browser, "10.0.0.3", 14600, gamma, .Relay, 100, 20) {
+		testing.fail(t)
+		return
+	}
+
+	rows: [dynamic]Server_Browser_Row
+	defer delete(rows)
+	filter := Server_Browser_Filter{}
+	testing.expect_value(t, server_browser_build_rows(&browser, filter, .Name, &rows), 3)
+	testing.expect_value(t, rows[0].entry.metadata.server_name, "Alpha Hills")
+	testing.expect_value(t, rows[1].entry.metadata.server_name, "beta docks")
+	testing.expect_value(t, rows[2].entry.metadata.server_name, "Gamma")
+
+	testing.expect_value(t, server_browser_build_rows(&browser, filter, .Players, &rows), 3)
+	testing.expect_value(t, rows[0].entry.address, "10.0.0.2")
+	testing.expect_value(t, rows[1].entry.address, "10.0.0.3")
+	testing.expect_value(t, rows[2].entry.address, "10.0.0.1")
+
+	testing.expect_value(t, server_browser_build_rows(&browser, filter, .Ping, &rows), 3)
+	testing.expect_value(t, rows[0].entry.address, "10.0.0.2")
+
+	filter = Server_Browser_Filter{
+		sources       = {.Direct, .Relay},
+		hide_full     = true,
+		hide_password = true,
+	}
+	testing.expect_value(t, server_browser_build_rows(&browser, filter, .Name, &rows), 2)
+
+	filter = Server_Browser_Filter{query = "HILLS"}
+	testing.expect_value(t, server_browser_build_rows(&browser, filter, .Name, &rows), 2)
+	filter = Server_Browser_Filter{query = "docks"}
+	testing.expect_value(t, server_browser_build_rows(&browser, filter, .Name, &rows), 1)
+	filter = Server_Browser_Filter{map_key = "hills"}
+	testing.expect_value(t, server_browser_build_rows(&browser, filter, .Name, &rows), 2)
+
+	testing.expect(t, server_browser_add_direct_endpoint(&browser, "play.example:14650", 200))
+	testing.expect(t, !server_browser_add_direct_endpoint(&browser, "bad", 200))
+	testing.expect(t, server_browser_add_direct_endpoint(&browser, "play.example:14650", 300))
+	testing.expect_value(t, server_browser_count(&browser), 4)
+	direct := server_browser_find(&browser, "play.example", 14650)
+	testing.expect(t, direct != nil)
+	if direct != nil {
+		testing.expect_value(t, direct.source, Server_Browser_Source.Direct)
+		testing.expect_value(t, direct.last_seen_ms, u64(300))
+	}
+}
+
+@(test)
 enet_lan_discovery_udp_roundtrip :: proc(t: ^testing.T) {
 	server: Lan_Discovery_Server
 	meta := Net_Server_Metadata{
