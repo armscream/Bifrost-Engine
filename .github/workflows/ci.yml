@@ -51,6 +51,7 @@ jobs:
           odin check Engine/src/Modules/BF_Box3D_Physics -no-entry-point
           odin check Engine/src/Modules/BF_GPU -no-entry-point
           odin check Engine/src/Modules/BF_REP -no-entry-point
+          odin check Engine/src/Modules/BF_UI -no-entry-point
 
       - name: Run module tests
         shell: bash
@@ -66,7 +67,8 @@ jobs:
             Engine/src/Modules/BF_MapDB \
             Engine/src/Modules/BF_Box3D_Physics \
             Engine/src/Modules/BF_GPU \
-            Engine/src/Modules/BF_REP; do
+            Engine/src/Modules/BF_REP \
+            Engine/src/Modules/BF_UI; do
             echo "::group::$pkg"
             odin test "$pkg" -define:ODIN_TEST_THREADS=1
             echo "::endgroup::"

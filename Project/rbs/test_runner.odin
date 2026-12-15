@@ -22,6 +22,7 @@ TEST_PACKAGES := []string {
 	"../../Engine/src/Modules/BF_Box3D_Physics",
 	"../../Engine/src/Modules/BF_GPU",
 	"../../Engine/src/Modules/BF_REP",
+	"../../Engine/src/Modules/BF_UI",
 }
 
 run_tests :: proc() -> bool {

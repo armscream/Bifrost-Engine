@@ -30,7 +30,7 @@ this builds the rune.exe which you will need to build the engine and all modules
 `odin test <pkg> -define:ODIN_TEST_THREADS=1` and fails on the first broken
 suite. The package list lives in `Project/rbs/test_runner.odin` (scheduler,
 Core, asset formats, editor level, BF_ENet, BF_ECS, BF_MapDB,
-BF_Box3D_Physics, BF_GPU and BF_REP). Individual suites can be run directly:
+BF_Box3D_Physics, BF_GPU, BF_REP and BF_UI). Individual suites can be run directly:
 
 ```sh
 odin test Engine/src/Modules/BF_REP -define:ODIN_TEST_THREADS=1
