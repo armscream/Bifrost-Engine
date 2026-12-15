@@ -1,0 +1,463 @@
+#+test
+// Engine/src/Modules/BF_Agent/tests_nav.odin
+//
+// Grid nav service tests: incremental build safety, flat-terrain path and
+// queries, obstacle rasterization + clearance erosion, slope rejection, and
+// default-world refresh from map terrain.
+package BF_Agent
+
+import "core:testing"
+import Core "../../Core"
+import mth "../../Core/BF_Math"
+
+@(private)
+Agent_Test_Map :: struct {
+	active:    bool,
+	cells:     u32,
+	cell_size: f32,
+	origin:    [3]f32,
+	heights:   []f32,
+	map_id:    u64,
+}
+
+@(private)
+AGENT_TEST_MAP: Agent_Test_Map
+
+@(private)
+agent_test_map_has_map :: proc() -> bool {
+	return AGENT_TEST_MAP.active
+}
+
+@(private)
+agent_test_map_terrain_info :: proc(out: ^Core.Map_DB_Terrain_Info) -> bool {
+	if out == nil || !AGENT_TEST_MAP.active || AGENT_TEST_MAP.cells == 0 do return false
+	out^ = Core.Map_DB_Terrain_Info{
+		cells        = AGENT_TEST_MAP.cells,
+		cell_size    = AGENT_TEST_MAP.cell_size,
+		height_scale = 1,
+		origin       = AGENT_TEST_MAP.origin,
+		samples      = u32(len(AGENT_TEST_MAP.heights)),
+		tiled        = false,
+	}
+	return true
+}
+
+@(private)
+agent_test_map_terrain_copy :: proc(heights: [^]f32, samples: u32) -> bool {
+	if heights == nil || len(AGENT_TEST_MAP.heights) == 0 do return false
+	n := min(int(samples), len(AGENT_TEST_MAP.heights))
+	if n <= 0 do return false
+	for i in 0 ..< n do heights[i] = AGENT_TEST_MAP.heights[i]
+	return true
+}
+
+@(private)
+agent_test_map_terrain_materialize :: proc(heights: [^]f32, samples: u32) -> bool {
+	return agent_test_map_terrain_copy(heights, samples)
+}
+
+@(private)
+agent_test_map_active_name :: proc() -> string {
+	if !AGENT_TEST_MAP.active do return ""
+	return "CCdemo"
+}
+
+@(private)
+agent_test_map_active_id :: proc() -> u64 {
+	return AGENT_TEST_MAP.map_id
+}
+
+@(private)
+agent_test_set_flat_map :: proc(cells: u32, cell_size: f32, origin: [3]f32, height: f32) {
+	if AGENT_TEST_MAP.heights != nil do delete(AGENT_TEST_MAP.heights)
+	count := (int(cells) + 1) * (int(cells) + 1)
+	heights := make([]f32, count, context.allocator)
+	for &h in heights do h = height
+	AGENT_TEST_MAP = Agent_Test_Map{
+		active    = true,
+		cells     = cells,
+		cell_size = cell_size,
+		origin    = origin,
+		heights   = heights,
+		map_id    = AGENT_TEST_MAP.map_id + 1,
+	}
+}
+
+@(private)
+agent_test_clear_map :: proc() {
+	if AGENT_TEST_MAP.heights != nil {
+		delete(AGENT_TEST_MAP.heights)
+		AGENT_TEST_MAP.heights = nil
+	}
+	AGENT_TEST_MAP.active = false
+	AGENT_TEST_MAP.cells = 0
+}
+
+@(private)
+Agent_Test_Env :: struct {
+	registry:       Core.Service_Registry,
+	nav_svc:        Core.Nav_Service_ABI,
+	agent_svc:      Core.Agent_Service_ABI,
+	map_abi:        Core.Map_DB_Service_ABI,
+	initialized:    bool,
+}
+
+@(private)
+agent_test_env_init :: proc(env: ^Agent_Test_Env) -> bool {
+	if env == nil do return false
+	MODULE_STATE_VALUE.allocator = context.allocator
+	nav_runtime_init(&MODULE_STATE_VALUE.nav_runtime, context.allocator)
+	agent_runtime_init(&MODULE_STATE_VALUE.agent_runtime, context.allocator)
+	MODULE_STATE_VALUE.initialized = true
+
+	if !Core.service_registry_init(&env.registry, context.allocator) do return false
+	env.map_abi = Core.Map_DB_Service_ABI{
+		has_map           = agent_test_map_has_map,
+		terrain_info      = agent_test_map_terrain_info,
+		terrain_copy      = agent_test_map_terrain_copy,
+		terrain_materialize = agent_test_map_terrain_materialize,
+		active_map_name   = agent_test_map_active_name,
+		active_map_id     = agent_test_map_active_id,
+	}
+	nav_service_build_vtable(&env.nav_svc)
+	agent_service_build_vtable(&env.agent_svc)
+	if _, ok := Core.service_register(
+		&env.registry,
+		Core.INVALID_COMPONENT_HANDLE,
+		Core.Service_Registration{
+			name     = Core.NAV_SERVICE_NAME,
+			instance = cast(rawptr)&env.nav_svc,
+		},
+	); !ok {
+		return false
+	}
+	if _, ok := Core.service_register(
+		&env.registry,
+		Core.INVALID_COMPONENT_HANDLE,
+		Core.Service_Registration{
+			name     = Core.AGENT_SERVICE_NAME,
+			instance = cast(rawptr)&env.agent_svc,
+		},
+	); !ok {
+		return false
+	}
+	if _, ok := Core.service_register(
+		&env.registry,
+		Core.INVALID_COMPONENT_HANDLE,
+		Core.Service_Registration{
+			name     = Core.MAPDB_SERVICE_NAME,
+			instance = cast(rawptr)&env.map_abi,
+		},
+	); !ok {
+		return false
+	}
+	Core.engine_sdk_bind_registry(&env.registry)
+	env.initialized = true
+	return true
+}
+
+@(private)
+agent_test_env_destroy :: proc(env: ^Agent_Test_Env) {
+	Core.engine_sdk_bind_registry(nil)
+	if env.initialized {
+		Core.service_registry_destroy(&env.registry)
+		env.initialized = false
+	}
+	if MODULE_STATE_VALUE.initialized {
+		nav_runtime_destroy(&MODULE_STATE_VALUE.nav_runtime)
+		agent_runtime_destroy(&MODULE_STATE_VALUE.agent_runtime)
+		MODULE_STATE_VALUE.initialized = false
+	}
+}
+
+@(private)
+agent_test_pump_until_ready :: proc(
+	handle: Core.Nav_World_Handle,
+	budget: u32 = 512,
+	max_iters := 10000,
+) -> bool {
+	for _ in 0 ..< max_iters {
+		if Core.engine_nav_world_ready(handle) do return true
+		if Core.engine_nav_world_pump(handle, budget) do return true
+	}
+	return Core.engine_nav_world_ready(handle)
+}
+
+@(test)
+nav_grid_builds_async_and_answers_queries :: proc(t: ^testing.T) {
+	env: Agent_Test_Env
+	if !agent_test_env_init(&env) {
+		testing.fail(t)
+		return
+	}
+	defer agent_test_env_destroy(&env)
+	defer agent_test_clear_map()
+
+	cells := u32(16)
+	cell_size := f32(2.0)
+	origin := [3]f32{-16, 0, -16}
+	stride := int(cells) + 1
+	heights := make([]f32, stride * stride, context.allocator)
+	defer delete(heights, context.allocator)
+
+	world := Core.engine_nav_world_create(Core.Nav_Build_Desc{
+		origin    = origin,
+		cells     = cells,
+		cell_size = cell_size,
+		heights   = raw_data(heights),
+	})
+	if world == Core.NAV_WORLD_HANDLE_INVALID {
+		testing.fail(t)
+		return
+	}
+	defer Core.engine_nav_world_destroy(world)
+
+	status, ok := Core.engine_nav_world_status(world)
+	testing.expect(t, ok)
+	testing.expect_value(t, status.status, Core.Nav_Status.Building)
+
+	// Queries fail safely while the build is pending.
+	testing.expect(t, !Core.engine_nav_is_walkable(world, {0, 0, 0}))
+	count, path_ok := Core.engine_nav_find_path(world, {-8, 0, -8}, {8, 0, 8})
+	testing.expect(t, !path_ok)
+	testing.expect_value(t, count, u32(0))
+
+	Core.engine_nav_world_pump(world, 128)
+	status, _ = Core.engine_nav_world_status(world)
+	testing.expect_value(t, status.status, Core.Nav_Status.Building)
+	testing.expect(t, status.progress > 0 && status.progress < 1)
+
+	if !agent_test_pump_until_ready(world) {
+		testing.fail(t)
+		return
+	}
+	status, _ = Core.engine_nav_world_status(world)
+	testing.expect_value(t, status.status, Core.Nav_Status.Ready)
+	testing.expect_value(t, status.progress, f32(1))
+	testing.expect_value(t, status.grid_width, u32(64))
+	testing.expect_value(t, status.grid_height, u32(64))
+	testing.expect(t, status.revision >= 1)
+
+	testing.expect(t, Core.engine_nav_is_walkable(world, {0, 0, 0}))
+	testing.expect(t, !Core.engine_nav_is_walkable(world, {100, 0, 100}))
+
+	start := mth.Vec3{-12, 0, -12}
+	goal := mth.Vec3{12, 0, 12}
+	count, path_ok = Core.engine_nav_find_path(world, start, goal)
+	testing.expect(t, path_ok)
+	testing.expect(t, count >= 2)
+
+	path := make([]mth.Vec3, int(count), context.allocator)
+	defer delete(path, context.allocator)
+	got, got_ok := Core.engine_nav_find_path(world, start, goal, {}, path)
+	testing.expect(t, got_ok)
+	testing.expect_value(t, got, count)
+	testing.expectf(t, abs(path[0][0] - start[0]) <= 1.0, "path start x=%f", path[0][0])
+	testing.expectf(t, abs(path[0][2] - start[2]) <= 1.0, "path start z=%f", path[0][2])
+	last := path[len(path) - 1]
+	testing.expectf(t, abs(last[0] - goal[0]) <= 1.0, "path end x=%f", last[0])
+	testing.expectf(t, abs(last[2] - goal[2]) <= 1.0, "path end z=%f", last[2])
+	for point in path {
+		testing.expectf(t, abs(point[1]) < 0.01, "path stays on terrain y=%f", point[1])
+	}
+
+	// Border cells within the agent radius are eroded; the nearest walkable cell
+	// center is one cell inward.
+	near, near_ok := Core.engine_nav_nearest_walkable(world, {-17, 0, -17}, 3.0)
+	testing.expect(t, near_ok)
+	testing.expectf(t, abs(near[0] + 15.25) < 0.01, "nearest x=%f", near[0])
+	testing.expectf(t, abs(near[2] + 15.25) < 0.01, "nearest z=%f", near[2])
+	testing.expect(t, Core.engine_nav_is_walkable(world, near))
+
+	random_a, random_ok := Core.engine_nav_random_reachable_point(world, {0, 0, 0}, 6.0, 42)
+	testing.expect(t, random_ok)
+	testing.expect(t, Core.engine_nav_is_walkable(world, random_a))
+	dx := random_a[0]
+	dz := random_a[2]
+	testing.expectf(t, dx * dx + dz * dz <= 6.75 * 6.75, "random target within radius")
+	random_b, random_b_ok := Core.engine_nav_random_reachable_point(world, {0, 0, 0}, 6.0, 42)
+	testing.expect(t, random_b_ok)
+	testing.expect_value(t, random_b, random_a)
+
+	testing.expect(
+		t,
+		Core.engine_nav_line_walkable(world, {-4, 0, -4}, {4, 0, 4}),
+	)
+}
+
+@(test)
+nav_obstacles_erode_by_agent_radius :: proc(t: ^testing.T) {
+	env: Agent_Test_Env
+	if !agent_test_env_init(&env) {
+		testing.fail(t)
+		return
+	}
+	defer agent_test_env_destroy(&env)
+	defer agent_test_clear_map()
+
+	cells := u32(16)
+	stride := int(cells) + 1
+	heights := make([]f32, stride * stride, context.allocator)
+	defer delete(heights, context.allocator)
+	// Wall spanning the full Z extent at X = 0.
+	wall := [1]Core.Nav_Static_Box {
+		{center = {0, 2, 0}, half_extents = {1, 4, 16}},
+	}
+	world := Core.engine_nav_world_create(Core.Nav_Build_Desc{
+		origin         = {-16, 0, -16},
+		cells          = cells,
+		cell_size      = 2.0,
+		heights        = raw_data(heights),
+		obstacles      = raw_data(wall[:]),
+		obstacle_count = u32(len(wall)),
+	})
+	if world == Core.NAV_WORLD_HANDLE_INVALID {
+		testing.fail(t)
+		return
+	}
+	defer Core.engine_nav_world_destroy(world)
+	if !agent_test_pump_until_ready(world) {
+		testing.fail(t)
+		return
+	}
+
+	testing.expect(t, !Core.engine_nav_is_walkable(world, {0, 0, 0}))
+	_, path_ok := Core.engine_nav_find_path(world, {-8, 0, 0}, {8, 0, 0})
+	testing.expect(t, !path_ok, "wall blocks the only crossing")
+
+	// Cell center at x=1.25 is adjacent to the wall: walkable for a tiny agent,
+	// eroded away for the default 0.35 m radius.
+	testing.expect(t, !Core.engine_nav_is_walkable(world, {1.25, 0, 0}))
+	testing.expect(t, Core.engine_nav_is_walkable(
+		world,
+		{1.25, 0, 0},
+		Core.Nav_Query_Filter{agent_radius = 0.1},
+	))
+}
+
+@(test)
+nav_rejects_steep_slope_and_rebuilds :: proc(t: ^testing.T) {
+	env: Agent_Test_Env
+	if !agent_test_env_init(&env) {
+		testing.fail(t)
+		return
+	}
+	defer agent_test_env_destroy(&env)
+	defer agent_test_clear_map()
+
+	cells := u32(8)
+	stride := int(cells) + 1
+	heights := make([]f32, stride * stride, context.allocator)
+	defer delete(heights, context.allocator)
+	// 3 m rise per 1 m horizontal cell -> far beyond the default 45° limit.
+	for z in 0 ..< stride {
+		for x in 0 ..< stride {
+			heights[z * stride + x] = f32(x) * 6.0
+		}
+	}
+	desc := Core.Nav_Build_Desc{
+		origin    = {-4, 0, -4},
+		cells     = cells,
+		cell_size = 2.0,
+		heights   = raw_data(heights),
+	}
+	world := Core.engine_nav_world_create(desc)
+	if world == Core.NAV_WORLD_HANDLE_INVALID {
+		testing.fail(t)
+		return
+	}
+	defer Core.engine_nav_world_destroy(world)
+	if !agent_test_pump_until_ready(world) {
+		testing.fail(t)
+		return
+	}
+	testing.expect(t, !Core.engine_nav_is_walkable(world, {0, 0, 0}))
+
+	// Rebuild with flat terrain using the same handle.
+	for &h in heights do h = 0
+	testing.expect(t, Core.engine_nav_world_rebuild(world, desc))
+	status, ok := Core.engine_nav_world_status(world)
+	testing.expect(t, ok)
+	testing.expect_value(t, status.status, Core.Nav_Status.Building)
+	if !agent_test_pump_until_ready(world) {
+		testing.fail(t)
+		return
+	}
+	testing.expect(t, Core.engine_nav_is_walkable(world, {0, 0, 0}))
+	status, _ = Core.engine_nav_world_status(world)
+	testing.expect(t, status.revision >= 2)
+}
+
+@(test)
+nav_default_world_tracks_map_terrain_and_rebuilds :: proc(t: ^testing.T) {
+	env: Agent_Test_Env
+	if !agent_test_env_init(&env) {
+		testing.fail(t)
+		return
+	}
+	defer agent_test_env_destroy(&env)
+	defer agent_test_clear_map()
+
+	agent_test_set_flat_map(8, 4.0, {-16, 0, -16}, 0)
+
+	handle := Core.engine_nav_default_world()
+	if handle == Core.NAV_WORLD_HANDLE_INVALID {
+		testing.fail(t)
+		return
+	}
+	status, ok := Core.engine_nav_world_status(handle)
+	testing.expect(t, ok)
+	testing.expect_value(t, status.status, Core.Nav_Status.Building)
+
+	for _ in 0 ..< 32 {
+		nav_update_system(nil)
+		if Core.engine_nav_world_ready(handle) do break
+	}
+	testing.expect(t, Core.engine_nav_world_ready(handle))
+	testing.expect(t, Core.engine_nav_is_walkable(handle, {0, 0, 0}))
+	first_info, _ := Core.engine_nav_world_status(handle)
+	first_revision := first_info.revision
+
+	// A map change rebuilds the auto world asynchronously.
+	AGENT_TEST_MAP.map_id += 1
+	same_handle := Core.engine_nav_default_world()
+	testing.expect_value(t, same_handle, handle)
+	status, _ = Core.engine_nav_world_status(handle)
+	testing.expect_value(t, status.status, Core.Nav_Status.Building)
+	testing.expect(t, !Core.engine_nav_is_walkable(handle, {0, 0, 0}))
+
+	for _ in 0 ..< 32 {
+		nav_update_system(nil)
+		if Core.engine_nav_world_ready(handle) do break
+	}
+	testing.expect(t, Core.engine_nav_world_ready(handle))
+	second_info, _ := Core.engine_nav_world_status(handle)
+	testing.expect(t, second_info.revision > first_revision)
+
+	// Unloading the map drops the default world.
+	AGENT_TEST_MAP.active = false
+	testing.expect_value(t, Core.engine_nav_default_world(), Core.NAV_WORLD_HANDLE_INVALID)
+	_, status_ok := Core.engine_nav_world_status(handle)
+	testing.expect(t, !status_ok)
+}
+
+@(test)
+nav_filter_normalizes_defaults :: proc(t: ^testing.T) {
+	filter := Core.nav_query_filter_normalized(Core.Nav_Query_Filter{})
+	testing.expect_value(t, filter.agent_radius, Core.NAV_DEFAULT_AGENT_RADIUS)
+	testing.expect_value(t, filter.agent_height, Core.NAV_DEFAULT_AGENT_HEIGHT)
+	testing.expect_value(t, filter.walkable_slope, Core.NAV_DEFAULT_WALKABLE_SLOPE)
+	testing.expect_value(t, filter.step_height, Core.NAV_DEFAULT_STEP_HEIGHT)
+	testing.expect_value(t, filter.area_mask, Core.NAV_DEFAULT_AREA_MASK)
+
+	custom := Core.nav_query_filter_normalized(Core.Nav_Query_Filter{
+		agent_radius   = 1.0,
+		agent_height   = 2.5,
+		walkable_slope = 0.5,
+		step_height    = 0.6,
+		area_mask      = 2,
+	})
+	testing.expect_value(t, custom.agent_radius, f32(1.0))
+	testing.expect_value(t, custom.step_height, f32(0.6))
+	testing.expect_value(t, custom.area_mask, u32(2))
+}

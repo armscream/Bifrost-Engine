@@ -873,7 +873,7 @@ sections + generated system sections:
    switching + possession.
 6. [DONE] Async map travel + map-change events + map-scoped system/UI gating +
    HUD SDK.
-7. `BF_Agent` module: `Nav_Service_ABI` navmesh (terrain grid build +
+7. [DONE] `BF_Agent` module: `Nav_Service_ABI` navmesh (terrain grid build +
    queries) and `AI_Wander` system.
 8. `entity-spawn` node + `Entity_Spawner` system + player spawn selection.
 9. Assemble `CCdemo` (rename, level instances/entity-spawn/nav config, project
@@ -977,4 +977,19 @@ travel/status/cancel/list/identity APIs and main-thread change events landed
   service ABI + BF_UI game-only CalcUI overlay host with map-scoped layers;
   editor map-event handling (undo/selection/hierarchy refresh on swap, map-scoped
 tool visibility, travel-busy hide) and Core/BF_DAG/BF_MapDB tests landed.
-- **Next:** Stage 7 — `BF_Agent` module (navmesh + `AI_Wander`).
+- **Stage 7 — `BF_Agent` navigation and AI: done.** Core navigation/agent SDK
+  (`Core/nav.odin`: append-only `Nav_Service_ABI` and `Agent_Service_ABI` with
+  safe wrappers) and the `BF_Agent` module landed with terrain-aware grid
+  navmesh: incremental async build from map terrain heightfield or explicit
+  heights, slope/step checks, static box footprint rasterization, clearance
+  erosion by agent radius, 8-connected A* with path smoothing, nearest
+  walkable, deterministic random reachable point, walkability/line queries,
+  and default-world tracking/rebuild on map changes. `AI_Wander` is bound to
+  the `ai_wander` schema with per-entity path/RNG/idle state, random waypoints
+  and forced waypoints, possession pause/resume, and Agent service commands
+  (status, radius, waypoint, enable/disable, force repath, forget).
+  `Character_Movement` honors intent magnitude as a speed multiplier so AI
+  speed config applies. Project defaults/config, test runner, CI check/test
+  lists and `odin test Engine/src/Modules/BF_Agent` coverage updated.
+- **Next:** Stage 8 — `entity-spawn` node + `Entity_Spawner` system + player
+  spawn selection.

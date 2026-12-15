@@ -63,6 +63,7 @@ inject_default_project_settings :: proc() {
 		{name = "BF_GPU", version = Core.BASEVERSION, enabled = true, required = true},
 		{name = "BF_DAG", version = Core.BASEVERSION, enabled = true, required = true},
 		{name = "BF_ECS", version = Core.BASEVERSION, enabled = true, required = true},
+		{name = "BF_Agent", version = Core.BASEVERSION, enabled = true},
 		{name = "BF_MapDB", version = Core.BASEVERSION, enabled = true, required = true},
 		{name = "BF_REP", version = Core.BASEVERSION, enabled = true},
 		{name = "BF_Input", version = Core.BASEVERSION, enabled = true, required = true},

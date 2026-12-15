@@ -47,6 +47,7 @@ jobs:
           set -euo pipefail
           odin check Engine/src/Modules/BF_ENet -no-entry-point
           odin check Engine/src/Modules/BF_ECS -no-entry-point
+          odin check Engine/src/Modules/BF_Agent -no-entry-point
           odin check Engine/src/Modules/BF_MapDB -no-entry-point
           odin check Engine/src/Modules/BF_Box3D_Physics -no-entry-point
           odin check Engine/src/Modules/BF_GPU -no-entry-point
@@ -64,6 +65,7 @@ jobs:
             Engine/src/Extensions/BF_Editor_Level \
             Engine/src/Modules/BF_ENet \
             Engine/src/Modules/BF_ECS \
+            Engine/src/Modules/BF_Agent \
             Engine/src/Modules/BF_MapDB \
             Engine/src/Modules/BF_Box3D_Physics \
             Engine/src/Modules/BF_GPU \

@@ -19,6 +19,10 @@ enabled = true
 required = true
 version = { major = 0, minor = 0, patch = 1 }
 [[modules]]
+name = "BF_Agent"
+enabled = true
+version = { major = 0, minor = 0, patch = 1 }
+[[modules]]
 name = "BF_REP"
 enabled = false
 version = { major = 0, minor = 0, patch = 1 }
