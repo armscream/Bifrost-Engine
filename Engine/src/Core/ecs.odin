@@ -114,6 +114,12 @@ ECS_Service_ABI :: struct {
 	) -> bool,
 	replication_entry_remove: proc(entity: Entity_Handle, component: Network_Component_ID) -> bool,
 	replication_entry_clear: proc(entity: Entity_Handle) -> bool,
+
+	// Entity spawner / player spawn selection (appended so older offsets stay
+	// valid).
+	spawner_find_player_spawn: proc() -> Entity_Handle,
+	spawner_spawn_player:      proc(node: Entity_Handle) -> Entity_Handle,
+	spawner_stats:             proc(node: Entity_Handle, out: ^Spawner_Stats) -> bool,
 }
 
 @(private)

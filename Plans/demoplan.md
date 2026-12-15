@@ -877,7 +877,7 @@ sections + generated system sections:
 7. [DONE] `BF_Agent` module: `Nav_Service_ABI` navmesh (terrain grid build +
    queries, character/vehicle traversal profiles); project-owned `AI_Wander`
    system bound via Core SDK.
-8. `entity-spawn` node + `Entity_Spawner` system + player spawn selection.
+8. [DONE] `entity-spawn` node + `Entity_Spawner` system + player spawn selection.
 9. Assemble `CCdemo` (rename, level instances/entity-spawn/nav config, project
    scripts/input/HUD/map, validation).
 
@@ -1003,5 +1003,19 @@ tool visibility, travel-busy hide) and Core/BF_DAG/BF_MapDB tests landed.
   `Engine.bind_entity_system_runtime` (`Core.Entity_System_Context`) and
   `ai_wander` schema runtime `Project.AIWander`, with Project integration
   tests. All Core, BF_ECS, BF_Agent and Project tests/checks pass.
-- **Next:** Stage 8 — `entity-spawn` node + `Entity_Spawner` system + player
-  spawn selection.
+- **Stage 8 — `entity-spawn` node, spawner system and player spawn selection: done.**
+  Core spawn SDK (`Core/spawn.odin`: `Spawner_Config`, defaults, config parsing,
+  `Spawner_Stats`/`Spawn_Failure`) and the `entity-spawn` archetype with an
+  enabled `entity_spawner` system landed. The `Entity_Spawner` runtime
+  (`BF_ECS/EntitySpawner.odin`, bound by BF_ECS) spawns the target archetype on
+  the initial count and configured interval within radius, samples nav/terrain
+  height to place characters on the surface, validates walkability, respects
+  `max_active`/`min_spacing`, defers and retries while terrain/nav is not ready,
+  records stats, and cleans spawned entities up on node removal/map unload.
+  Player spawn selection helpers find the lowest-handle eligible
+  `allow_player_spawn` node and spawn/track the player there through the ECS
+  service ABI; the editor hierarchy tags `entity-spawn` rows. Core/Schema and
+  BF_ECS tests cover archetype config, spawning/caps, cleanup, nav deferral,
+  runtime terrain fallback and player spawn selection.
+- **Next:** Stage 9 — assemble `CCdemo` (rename, level instances/entity-spawn/nav
+  config, project scripts/input/HUD/map, validation).

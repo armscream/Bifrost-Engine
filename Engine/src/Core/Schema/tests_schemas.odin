@@ -66,6 +66,17 @@ schema_registry_registers_builtins_and_archetype :: proc(t: ^testing.T) {
 	testing.expect_value(t, camera_count, 2)
 	testing.expect(t, has_arm)
 	testing.expect_value(t, len(archetype.systems), 3)
+
+	spawn_archetype := archetype_find(&registry.archetypes, "entity-spawn")
+	if spawn_archetype == nil {
+		testing.fail(t)
+		return
+	}
+	has_spawner := false
+	for sys in spawn_archetype.systems {
+		if sys.type_key == "entity_spawner" && sys.enabled do has_spawner = true
+	}
+	testing.expect(t, has_spawner, "entity-spawn archetype carries entity_spawner")
 }
 
 @(test)

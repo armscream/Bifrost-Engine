@@ -232,16 +232,16 @@ system_schema_register_builtins :: proc(registry: ^System_Schema_Registry) {
 		map_scope_include = []string{"CCdemo"},
 		runtime_system = "BF_ECS.EntitySpawner",
 		fields = []Core.Component_Field_Desc {
-			Core.component_field_string("target_archetype", "Target Archetype", .String, "human-character"),
-			Core.component_field_i32("spawn_count", "Spawn Count", 1, 0, 1000, 1),
-			Core.component_field_i32("max_active", "Max Active", 4, 0, 1000, 1),
-			Core.component_field_f32("spawn_frequency", "Spawn Frequency", 1.0, 0.01, 600, 0.05),
-			Core.component_field_f32("spawn_radius", "Spawn Radius", 5.0, 0, 500, 0.1),
-			Core.component_field_bool("place_on_terrain", "Place On Terrain", true),
-			Core.component_field_bool("allow_player_spawn", "Allow Player Spawn", true),
-			Core.component_field_bool("spawn_on_start", "Spawn On Start", true),
-			Core.component_field_i32("seed", "Seed", 0, 0, 0, 1),
-			Core.component_field_f32("min_spacing", "Min Spacing", 0.0, 0, 100, 0.1),
+			Core.component_field_string("target_archetype", "Target Archetype", .String, Core.SPAWNER_DEFAULT_TARGET_ARCHETYPE),
+			Core.component_field_i32("spawn_count", "Spawn Count", Core.SPAWNER_DEFAULT_SPAWN_COUNT, 0, 1000, 1),
+			Core.component_field_i32("max_active", "Max Active", Core.SPAWNER_DEFAULT_MAX_ACTIVE, 0, 1000, 1),
+			Core.component_field_f32("spawn_frequency", "Spawn Frequency", Core.SPAWNER_DEFAULT_SPAWN_FREQUENCY, 0.01, 600, 0.05),
+			Core.component_field_f32("spawn_radius", "Spawn Radius", Core.SPAWNER_DEFAULT_SPAWN_RADIUS, 0, 500, 0.1),
+			Core.component_field_bool("place_on_terrain", "Place On Terrain", Core.SPAWNER_DEFAULT_PLACE_ON_TERRAIN),
+			Core.component_field_bool("allow_player_spawn", "Allow Player Spawn", Core.SPAWNER_DEFAULT_ALLOW_PLAYER_SPAWN),
+			Core.component_field_bool("spawn_on_start", "Spawn On Start", Core.SPAWNER_DEFAULT_SPAWN_ON_START),
+			Core.component_field_i32("seed", "Seed", Core.SPAWNER_DEFAULT_SEED, 0, 0, 1),
+			Core.component_field_f32("min_spacing", "Min Spacing", Core.SPAWNER_DEFAULT_MIN_SPACING, 0, 100, 0.1),
 		},
 	})
 }
@@ -488,6 +488,39 @@ archetype_register_human_character :: proc(registry: ^Archetype_Registry) {
 	})
 }
 
+archetype_register_entity_spawn :: proc(registry: ^Archetype_Registry) {
+if registry == nil || !registry.initialized do return
+
+transform_fields := []Core.Component_Field_Value {
+	fv("position", Core.component_value_vec3({0, 0, 0})),
+	fv("rotation", Core.component_value_quat(quaternion(w = 1, x = 0, y = 0, z = 0))),
+	fv("scale", Core.component_value_vec3({1, 1, 1})),
+}
+spawner_fields := []Core.Component_Field_Value {
+	fv("target_archetype", Core.component_value_string(Core.SPAWNER_DEFAULT_TARGET_ARCHETYPE)),
+	fv("spawn_count", Core.component_value_i32(Core.SPAWNER_DEFAULT_SPAWN_COUNT)),
+	fv("max_active", Core.component_value_i32(Core.SPAWNER_DEFAULT_MAX_ACTIVE)),
+	fv("spawn_frequency", Core.component_value_f32(Core.SPAWNER_DEFAULT_SPAWN_FREQUENCY)),
+	fv("spawn_radius", Core.component_value_f32(Core.SPAWNER_DEFAULT_SPAWN_RADIUS)),
+	fv("place_on_terrain", Core.component_value_bool(Core.SPAWNER_DEFAULT_PLACE_ON_TERRAIN)),
+	fv("allow_player_spawn", Core.component_value_bool(Core.SPAWNER_DEFAULT_ALLOW_PLAYER_SPAWN)),
+	fv("spawn_on_start", Core.component_value_bool(Core.SPAWNER_DEFAULT_SPAWN_ON_START)),
+	fv("seed", Core.component_value_i32(Core.SPAWNER_DEFAULT_SEED)),
+	fv("min_spacing", Core.component_value_f32(Core.SPAWNER_DEFAULT_MIN_SPACING)),
+}
+
+archetype_register(registry, Archetype_Desc{
+	key = "entity-spawn",
+	display_name = "Entity Spawn",
+	components = []Archetype_Component {
+		{type_key = "transform", fields = transform_fields},
+	},
+	systems = []Archetype_System {
+		{type_key = "entity_spawner", enabled = true, config = spawner_fields},
+	},
+})
+}
+
 Schema_Registry :: struct {
 	allocator:   runtime.Allocator,
 	components:  Component_Schema_Registry,
@@ -511,6 +544,7 @@ schema_registry_init :: proc(
 	component_schema_register_builtins(&registry.components)
 	system_schema_register_builtins(&registry.systems)
 	archetype_register_human_character(&registry.archetypes)
+	archetype_register_entity_spawn(&registry.archetypes)
 	registry.initialized = true
 	return true
 }
