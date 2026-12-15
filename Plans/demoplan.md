@@ -403,6 +403,25 @@ Core SDK physics additions (append-only to `Physics_Service_ABI`):
     character around +Y toward movement direction, updates grounded state
   - physics body created/destroyed with the entity via SDK entity descriptors
 
+  **Landed (stage 4):**
+  - `Core/sdk_physics.odin`: append-only `Physics_Service_ABI` additions for
+    generic body/shape descriptors, entity association, capsule
+    `move_and_slide`, velocity/entity getters/setters and world raycast, with
+    `engine_physics_*` wrappers; `PHYSICS_ACCESS_WORLD` access word in Core.
+  - `BF_Box3D_Physics`: generic sphere/capsule/box body creation, body records
+    with entity/capsule data, swept capsule `move_and_slide` (plane solve +
+    grounded/wall normals), world raycast and a fixed-step DAG system with
+    accumulator/substep cap. Tests cover terrain sliding, raycast, entity
+    association and fixed-step capping.
+  - `Core/runtime_terrain.odin`: runtime terrain collider mount/release from
+    map load/release, materialize cap for large tiled maps, and
+    `engine_runtime_terrain_height_at` bilinear queries.
+  - `BF_ECS/Character.odin`: `Character_Movement` runtime bound to the
+    `character_movement` schema, consuming/clearing `Character_Move_Intent`,
+    creating/destroying kinematic capsule bodies with entities, sliding,
+    turning around +Y and recording grounded/velocity state; integration test
+    with the physics module passes.
+
 ### 3.6 Client possession / control gating
 
 Add an SDK/ECS possession layer:
@@ -830,7 +849,7 @@ sections + generated system sections:
    `human-character` archetype.
 3. [DONE] Editor hierarchy component/system rows + schema-driven Inspector sections +
    fuzzy-search add pickers + undo/persistence.
-4. Generic physics `move_and_slide`, fixed-step system, runtime terrain
+4. [DONE] Generic physics `move_and_slide`, fixed-step system, runtime terrain
    collider; `Character_Move_Intent` + `Character_Movement` system.
 5. Camera socket attachment + camera boom; component-driven camera rig + view
    switching + possession.
@@ -922,6 +941,10 @@ sections + generated system sections:
   with expansion persistence and Inspector focus routing; schema-driven
   Inspector sections with add/remove pickers, warnings, and native undo; Core
   extension point v17 and widget service v22 additions landed with tests.
-- **Next:** Stage 4 — generic physics `move_and_slide`, fixed-step physics
-  system, runtime terrain collider, and `Character_Move_Intent` +
-  `Character_Movement` system.
+- **Stage 4 — Generic physics and character movement: done.** Core physics
+  SDK body/shape/move_and_slide/raycast additions, Box3D generic bodies and
+  capsule slide, fixed-step runtime system, runtime terrain collider + height
+  query, and `Character_Move_Intent` + `Character_Movement` bound to the
+  schema with body lifecycle and tests all landed.
+- **Next:** Stage 5 — camera socket attachment + camera boom; component-driven
+  camera rig + view switching + possession.

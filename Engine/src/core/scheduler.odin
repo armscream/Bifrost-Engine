@@ -323,6 +323,11 @@ EDITOR_ACCESS_LEVEL_TERRAIN :: u32(240)
 MAPDB_ACCESS_CHUNK_STATE :: u32(241)
 MAPDB_ACCESS_STREAM_PLAN :: u32(242)
 
+// PHYSICS_ACCESS_WORLD gates the fixed-step physics simulation. Character
+// movement performs swept queries and body writes through the physics service
+// outside the fixed step, so it shares this access word.
+PHYSICS_ACCESS_WORLD :: u32(243)
+
 access_mask_empty :: #force_inline proc() -> Access_Mask {
 	return {}
 }
