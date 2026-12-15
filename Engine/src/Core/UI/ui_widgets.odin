@@ -1,7 +1,7 @@
 package UI
 
 UI_WIDGET_SERVICE_NAME    :: "BF_UI.Widgets"
-UI_WIDGET_SERVICE_VERSION :: u32(30)
+UI_WIDGET_SERVICE_VERSION :: u32(31)
 
 UI_ICON_NONE :: u32(0)
 
@@ -179,6 +179,30 @@ UI_Audio_Binding :: struct {
 UI_Widget_String :: struct {
 	ptr: [^]u8,
 	len: u32,
+}
+
+UI_Widget_String_Row :: struct {
+	values: [^]UI_Widget_String,
+	count:  u32,
+}
+
+// A table row source: rows stay in the host and are read on demand. Returned
+// text is borrowed until the frame ends.
+UI_Table_Source :: struct {
+	user:   rawptr,
+	count:  proc "c" (user: rawptr) -> i32,
+	values: proc "c" (user: rawptr, row: i32) -> UI_Widget_String_Row,
+	key:    proc "c" (user: rawptr, row: i32) -> u64,
+}
+
+// A virtual-list row source. `key` and `height` are optional (nil keeps the
+// index key and the row height). Returned text is borrowed until the frame ends.
+UI_List_Source :: struct {
+	user:   rawptr,
+	count:  proc "c" (user: rawptr) -> i32,
+	text:   proc "c" (user: rawptr, row: i32) -> UI_Widget_String,
+	key:    proc "c" (user: rawptr, row: i32) -> u64,
+	height: proc "c" (user: rawptr, row: i32) -> f32,
 }
 
 UI_MENU_ITEM_SEPARATOR :: u32(1 << 0)
@@ -2972,5 +2996,80 @@ UI_Widget_Service :: struct {
 		name: [^]u8,
 		name_len: u32,
 		value: ^UI_Custom_Signal_Value,
+	),
+
+	make_tabs: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		parent: u64,
+		name: [^]u8,
+		name_len: u32,
+		style: ^UI_Widget_Style,
+	) -> u64,
+
+	make_scroll_area: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		parent: u64,
+		name: [^]u8,
+		name_len: u32,
+		offsets: [4]f32,
+		style: ^UI_Widget_Style,
+	) -> u64,
+
+	make_popup_panel: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		parent: u64,
+		name: [^]u8,
+		name_len: u32,
+		offsets: [4]f32,
+		style: ^UI_Widget_Style,
+	) -> u64,
+	popup_panel_open: proc(instance: rawptr, ctx_raw: rawptr, widget: u64),
+	popup_panel_close: proc(instance: rawptr, ctx_raw: rawptr, widget: u64),
+	popup_panel_is_open: proc(instance: rawptr, ctx_raw: rawptr, widget: u64) -> bool,
+
+	make_tooltip: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		parent: u64,
+		name: [^]u8,
+		name_len: u32,
+		offsets: [4]f32,
+		text: [^]u8,
+		text_len: u32,
+		target: u64,
+		style: ^UI_Widget_Style,
+	) -> u64,
+	tooltip_show: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		target: u64,
+		text: [^]u8,
+		text_len: u32,
+	),
+	tooltip_hide: proc(instance: rawptr, ctx_raw: rawptr, widget: u64),
+	tooltip_is_visible: proc(instance: rawptr, ctx_raw: rawptr, widget: u64) -> bool,
+	set_tooltip_enabled: proc(instance: rawptr, ctx_raw: rawptr, enabled: bool),
+	tooltip_enabled: proc(instance: rawptr, ctx_raw: rawptr) -> bool,
+
+	item_list_clear: proc(instance: rawptr, ctx_raw: rawptr, widget: u64),
+
+	data_table_set_source: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		source: ^UI_Table_Source,
+	),
+	data_table_clear_source: proc(instance: rawptr, ctx_raw: rawptr, widget: u64),
+	data_table_source_row_count: proc(instance: rawptr, ctx_raw: rawptr, widget: u64) -> i32,
+
+	virtual_list_set_source: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		source: ^UI_List_Source,
 	),
 }

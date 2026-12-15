@@ -48,6 +48,12 @@ engine_ui_wants_keyboard :: proc() -> bool {
 	return svc.wants_keyboard(svc.instance)
 }
 
+engine_ui_wants_pointer :: proc() -> bool {
+	svc := service_abi(UI.UI_SERVICE_NAME, UI.UI_Service)
+	if svc == nil || svc.wants_pointer == nil do return false
+	return svc.wants_pointer(svc.instance)
+}
+
 
 //* SERVICES
 service_find :: proc(registry: ^Service_Registry, name: string) -> (ServiceHandle, bool) {

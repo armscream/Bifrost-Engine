@@ -740,6 +740,64 @@ the frame-buffer flushes now cover only the written range.
   custom inspector actions, plus class base types, signal connect/emit/
   disconnect, accessibility role/metadata and a scene constructor round-trip.
 
+## Wave 15 — remaining facade constructors, data sources and binding cleanup
+
+### 46. Tabs, ScrollArea, PopupPanel and Tooltip
+
+- `UI_Widget_Service` (v31) gains `make_tabs`, `make_scroll_area`,
+  `make_popup_panel` (`popup_panel_open`/`_close`/`_is_open`) and
+  `make_tooltip` (`tooltip_show`/`_hide`/`_is_visible`, `set_tooltip_enabled`,
+  `tooltip_enabled`). `set_tab_active`/`get_tab_active` and the scroll queries
+  already work for the new widget kinds; the popup panel attaches under the
+  root. Tooltip text is cloned into the facade's tooltip-text ownership map.
+
+### 47. Custom table and list sources
+
+- `UI_Table_Source` (`count`, `values`, `key`) and `UI_List_Source` (`count`,
+  `text`, `key`, `height`) mirror CalcUI's table/list sources with C callbacks;
+  returned text is borrowed until the frame ends.
+- `data_table_set_source`, `data_table_clear_source`,
+  `data_table_source_row_count` and `virtual_list_set_source` manage per-widget
+  bindings. Clearing a source restores the facade-owned rows (or CalcUI's own
+  table rows). `virtual_list_text` now reads through CalcUI so it sees the
+  active source. CalcUI exports `data_table_set_source`,
+  `data_table_clear_source`, `virtual_list_set_source` and `virtual_list_text`.
+
+### 48. Item-list clear and lifecycle cleanup
+
+- CalcUI gains `item_list_clear`; the facade frees its cloned rows and clears
+  the item list.
+- Chart label replacement frees the previous label clones (tracked separately
+  from chart series names).
+- `bf_ui_widgets_prune` runs once per frame and frees graph action bindings,
+  table/list source bindings and chart labels whose widget has been freed.
+- `UI_Service` (v6) adds `wants_pointer` mirroring `wants_keyboard`, with an
+  `engine_ui_wants_pointer` Core wrapper.
+- Tests: CalcUI's `data_source_test.odin` covers the table/list sources and
+  item-list clear; BF_UI's `tests_widgets` covers the constructors, sources,
+  item list, tooltip lifecycle, chart label replacement and graph-action
+  pruning; `tests_multi_window` checks `wants_pointer`.
+
+## Files touched (Wave 15)
+
+| File | Change |
+| --- | --- |
+| `Engine/src/Core/UI/ui_widgets.odin` | v31 facade ABI: remaining constructors, table/list sources, item-list clear |
+| `Engine/src/Core/UI/ui_service.odin` | v6 service ABI: `wants_pointer` |
+| `Engine/src/Core/sdk_core.odin` | `engine_ui_wants_pointer` wrapper |
+| `Engine/src/Modules/BF_UI/CalcUI/src/GUI/Widgets/widget_simple.odin` | `item_list_clear` |
+| `Engine/src/Modules/BF_UI/CalcUI/src/GUI/Widgets/widget_data_table.odin` | `data_table_clear_source` |
+| `Engine/src/Modules/BF_UI/CalcUI/src/GUI/Widgets/widget_virtual_list.odin` | `virtual_list_set_source`, `virtual_list_text` |
+| `Engine/src/Modules/BF_UI/CalcUI/src/GUI/api.odin` | re-export source and item-list operations |
+| `Engine/src/Modules/BF_UI/CalcUI/src/Tests/data_source_test.odin` (new) | source and item-list clear coverage |
+| `Engine/src/Modules/BF_UI/CalcUI/docs/widgets.md` | document source setters and `item_list_clear` |
+| `Engine/src/Modules/BF_UI/Context.odin` | source/chart-label maps, cleanup, per-frame prune |
+| `Engine/src/Modules/BF_UI/Service.odin` | `wants_pointer` implementation |
+| `Engine/src/Modules/BF_UI/Widgets.odin` | Wave 15 facade implementation |
+| `Engine/src/Modules/BF_UI/tests_widgets.odin` | Wave 15 constructor, source and cleanup tests |
+| `Engine/src/Modules/BF_UI/tests_multi_window.odin` | `wants_pointer` assertions |
+| `Engine/src/Modules/BF_UI/README.md` | Wave 15 facade coverage status |
+
 ## Files touched (Wave 14)
 
 | File | Change |
@@ -948,6 +1006,17 @@ the frame-buffer flushes now cover only the written range.
 
 ## Validation
 
+- Wave 15: `odin check src/GUI -no-entry-point` and `odin check src/Tests
+  -no-entry-point` pass in CalcUI; `odin test src/Tests
+  -define:ODIN_TEST_THREADS=1` passes all 39 tests including the new source and
+  item-list clear cases. `odin check Engine/src/Core -no-entry-point`,
+  `odin check Engine/src/Modules/BF_UI -no-entry-point` and
+  `odin check Engine/src/Modules/BF_Editor -no-entry-point` pass (the editor
+  check reports only the existing schema warnings);
+  `odin test Engine/src/Modules/BF_UI -define:ODIN_TEST_THREADS=1` passes all 20
+  tests including the Wave 15 constructor, source, tooltip, chart-label and
+  graph-action cleanup cases, with no leak or bad-free reports. No interactive
+  editor run or GPU draw was performed for these items.
 - Wave 14: `odin check src/GUI -no-entry-point` and `odin check src/Tests
   -no-entry-point` pass in CalcUI; `odin test src/Tests
   -define:ODIN_TEST_THREADS=1` passes all 36 tests. `odin check
@@ -1050,14 +1119,25 @@ the frame-buffer flushes now cover only the written range.
 
 ## Caveats from this wave
 
+- Wave 15 source callbacks borrow their strings until the end of the frame;
+  the facade copies only string headers into per-widget scratch storage and does
+  not clone text. A custom source overrides the facade-owned rows; clearing it
+  restores them, and `virtual_list_clear`/`_add` still edit the owned rows while
+  a custom source is active. `make_tabs` is a layout child like
+  `make_tab_container`, and a popup panel attaches under the root. The tooltip
+  enable flag is GUI-wide. Chart series names remain owned until context destroy
+  while replaced labels free early. Pruning runs in `frame_begin`, so a freed
+  widget's bindings release on the next rendered frame; context destroy still
+  frees anything left. `UI_Service` v6 and `UI_Widget_Service` v31 are ABI bumps,
+  so consumers must be rebuilt.
 - Wave 14 node previews are looked up by graph model and node type name; a
   re-registered type with a nil preview clears the callback. `UI_Graph_Style`
   exposes the override fields only, not CalcUI's resolved metrics, and a zero
   field keeps the theme value. Custom inspector action callbacks receive the
   selection kind and counts in `UI_Graph_Selection`, not the summary title and
   node type; action bindings and strings live until context destroy (replacing
-  an action frees its previous strings), and destroying a graph widget leaves
-  its action bindings allocated until context destroy. `UI_Widget_Type`,
+  an action frees its previous strings), and Wave 15 prunes a graph widget's
+  action bindings after the widget is freed. `UI_Widget_Type`,
   `UI_Access_Role` and access state bits mirror CalcUI's enum order and must be
   updated if CalcUI changes them.
 - Wave 14 custom class signals are declared on the class and connected/emitted
@@ -1118,9 +1198,9 @@ the frame-buffer flushes now cover only the written range.
 - The meshlet pass still re-targets the swapchain after the post chain, so a
   meshlet frame falls back to the standalone UI pass. That ordering predates
   this work.
-- Menu icons are not exposed through the facade yet; context menus position in
-  window coordinates because the facade attaches them under the root, and popup
-  menus open at the pointer. Both deliver one selected-index callback per menu.
+- Context menus position in window coordinates because the facade attaches them
+  under the root, and popup menus open at the pointer. Both deliver one
+  selected-index callback per menu.
 - `data_table_clear_rows` only clears the table's own rows; a table fed by a
   custom `Table_Source` keeps its source data.
 - Menu bars now lay their `Menu_Button` children out through the box layout, so
@@ -1145,8 +1225,8 @@ the frame-buffer flushes now cover only the written range.
   with an icon shows the icon instead of its check tick.
 - The new controls fall back gracefully when the owning widget kind does not
   match: `get_checked`, `get_selected` and `get_text` return false/-1/empty.
-  Item-list rows are owned by the facade and freed with the context; clearing
-  them through a future ABI entry is not exposed yet.
+  Item-list rows are owned by the facade and freed with the context; Wave 15
+  exposes `item_list_clear` to clear them.
 - Link button callbacks use the pressed callback signature and return true to
   suppress `open_url`; without a callback the link opens through the existing
   backend `open_url` path.
@@ -1166,10 +1246,10 @@ the frame-buffer flushes now cover only the written range.
   dialog attach under the root, so their offsets are root-relative. The file
   dialog still browses with the host filesystem from its path field.
 - Wave 12 virtual lists use facade-owned string rows with optional stable
-  keys; a host with a custom `List_Source` still passes it through CalcUI
-  directly. Chart series names/labels and rich-text rule strings are owned by
-  the facade until context destroy (replacing chart labels does not free the
-  prior label clones early). Canvas paint callbacks run during CalcUI's update
+  keys; Wave 15 adds custom `UI_List_Source` callbacks through the facade.
+  Chart series names and rich-text rule strings are owned by the facade until
+  context destroy; chart labels are owned separately and free their previous
+  clones when replaced. Canvas paint callbacks run during CalcUI's update
   pass; text added from the callback is refreshed each paint, while text added
   without a paint callback lives until `canvas_clear` or context destroy.
 - Wave 12 audio-player `is_playing`/`position`/`length` read the widget's
@@ -1205,6 +1285,9 @@ the frame-buffer flushes now cover only the written range.
   by Wave 13. Wave 14 closes the remaining CalcUI-only surfaces: NodeGraph
   node previews, graph style overrides, custom inspector action registration,
   and custom widget base types, named signals, accessibility metadata and scene
-  constructors. `data_table_clear_rows` only clears the table's own rows; a table
-  fed by a custom `Table_Source` keeps its source data, and hosts with a custom
-  `List_Source` still pass it through CalcUI directly.
+  constructors. Wave 15 closes the remaining facade gaps: Tabs, ScrollArea,
+  PopupPanel and Tooltip constructors, custom `Table_Source`/`List_Source`
+  callbacks, item-list clearing, chart-label and graph-action binding cleanup,
+  and the `UI_Service.wants_pointer` query. `data_table_clear_rows` still clears
+  only the table's own rows; a table fed by a custom `Table_Source` keeps its
+  source data until `data_table_clear_source` or `data_table_set_source`.

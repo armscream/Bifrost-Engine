@@ -1,7 +1,7 @@
 package UI
 
 UI_SERVICE_NAME    :: "BF_UI.Service"
-UI_SERVICE_VERSION :: u32(5)
+UI_SERVICE_VERSION :: u32(6)
 
 UI_Context_Settings :: struct {
 	width:     i32,
@@ -42,6 +42,7 @@ UI_Service :: struct {
 	get_gui:         proc(instance: rawptr, ctx_raw: rawptr) -> rawptr,
 
 	wants_keyboard:  proc(instance: rawptr) -> bool,
+	wants_pointer:   proc(instance: rawptr) -> bool,
 
 	api_version:     u32,
 }
