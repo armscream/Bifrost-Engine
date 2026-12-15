@@ -245,15 +245,18 @@ engine_camera_bind_input :: proc(
 	state, ok := camera_state(handle)
 	if !ok do return false
 
+	ctx := engine_input_context_ensure("Engine.Camera", 0, 0)
+	if ctx == INPUT_CONTEXT_HANDLE_INVALID do return false
+
 	bound := true
-	bound = engine_input_rebind_key("Camera.Forward", keys.forward) && bound
-	bound = engine_input_rebind_key("Camera.Back", keys.back) && bound
-	bound = engine_input_rebind_key("Camera.Left", keys.left) && bound
-	bound = engine_input_rebind_key("Camera.Right", keys.right) && bound
+	bound = engine_input_action_rebind(ctx, "Camera.Forward", keys.forward) && bound
+	bound = engine_input_action_rebind(ctx, "Camera.Back", keys.back) && bound
+	bound = engine_input_action_rebind(ctx, "Camera.Left", keys.left) && bound
+	bound = engine_input_action_rebind(ctx, "Camera.Right", keys.right) && bound
 	if state.config.vertical {
-		bound = engine_input_rebind_key("Camera.Up", keys.up) && bound
-		bound = engine_input_rebind_key("Camera.Down", keys.down) && bound
-		bound = engine_input_rebind_key("Camera.DownAlt", keys.down_alt) && bound
+		bound = engine_input_action_rebind(ctx, "Camera.Up", keys.up) && bound
+		bound = engine_input_action_rebind(ctx, "Camera.Down", keys.down) && bound
+		bound = engine_input_action_rebind(ctx, "Camera.DownAlt", keys.down_alt) && bound
 	}
 	return bound
 }

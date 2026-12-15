@@ -34,10 +34,12 @@ engine_debug_view_cycle :: proc(delta: int) {
 // F1 / F2 / F3. Idempotent; retried until the input service is live.
 engine_debug_view_bind_keys :: proc() -> bool {
 	if DEBUG_KEYS_BOUND do return true
+	ctx := engine_input_context_ensure("Engine.DebugView", 0, 0)
+	if ctx == INPUT_CONTEXT_HANDLE_INVALID do return false
 	ok := true
-	ok = engine_input_rebind_key("Debug.Next", u32(Input_Key.F1)) && ok
-	ok = engine_input_rebind_key("Debug.Prev", u32(Input_Key.F2)) && ok
-	ok = engine_input_rebind_key("Debug.Off", u32(Input_Key.F3)) && ok
+	ok = engine_input_action_rebind(ctx, "Debug.Next", u32(Input_Key.F1)) && ok
+	ok = engine_input_action_rebind(ctx, "Debug.Prev", u32(Input_Key.F2)) && ok
+	ok = engine_input_action_rebind(ctx, "Debug.Off", u32(Input_Key.F3)) && ok
 	DEBUG_KEYS_BOUND = ok
 	return ok
 }
