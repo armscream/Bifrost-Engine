@@ -20,11 +20,20 @@ import "core:strings"
 import Core "../../Core"
 import mth "../../Core/BF_Math"
 
-NAV_MAX_GRID_CELLS      :: 2_000_000
-NAV_MAX_TERRAIN_SAMPLES :: 4_000_000
-NAV_CLEARANCE_INF       :: f32(1.0e9)
-NAV_SQRT2               :: f32(1.41421356)
-NAV_PUMP_DEFAULT_BUDGET :: u32(16384)
+// Small grids keep a flat cell field and flat A* scratch for speed. Larger
+// grids (or tiled map terrain) build cells lazily in bounded LRU pages and run
+// sparse A* so memory stays O(pages + visited nodes), not O(world).
+NAV_MAX_GRID_CELLS        :: 2_000_000
+NAV_MAX_TERRAIN_SAMPLES   :: 4_000_000
+NAV_PAGE_SIZE             :: 64
+NAV_PAGE_CAP              :: 64
+NAV_PAGE_HALO             :: 8
+NAV_SOURCE_TILE_PAGE_CAP  :: 8
+NAV_SOURCE_TILE_SAMPLE_BUDGET :: 8_000_000
+NAV_SOURCE_TILE_MAX_CELLS :: 4096
+NAV_CLEARANCE_INF         :: f32(1.0e9)
+NAV_SQRT2                 :: f32(1.41421356)
+NAV_PUMP_DEFAULT_BUDGET   :: u32(16384)
 
 Nav_Build_Phase :: enum u8 {
 	Cells,
@@ -42,8 +51,28 @@ Nav_Cell :: struct {
 }
 
 Nav_Heap_Node :: struct {
-	index: i32,
+	index: int,
 	f:     f32,
+}
+
+Nav_Paged_State :: struct {
+	g:      f32,
+	came:   int,
+	closed: bool,
+}
+
+Nav_Page :: struct {
+	px, pz:    int,
+	last_used: u64,
+	valid:     bool,
+	cells:     []Nav_Cell,
+}
+
+Nav_Source_Tile :: struct {
+	mip, tile: u32,
+	last_used: u64,
+	valid:     bool,
+	samples:   []f32,
 }
 
 Nav_World :: struct {
@@ -63,6 +92,20 @@ Nav_World :: struct {
 	terrain_cell_size: f32,
 	heights:       []f32,
 
+	paged:          bool,
+	terrain_tiled:  bool,
+	terrain_source: Core.Terrain_Source_Desc,
+	terrain_mip:    int,
+	tile_pages:     [NAV_SOURCE_TILE_PAGE_CAP]Nav_Source_Tile,
+	tile_table:     map[[2]u32]int,
+	tile_clock:     u64,
+	tile_page_cap:  int,
+
+	pages:          [NAV_PAGE_CAP]Nav_Page,
+	page_table:     map[[2]int]int,
+	page_clock:     u64,
+	page_scratch:   []Nav_Cell,
+
 	grid_w:         int,
 	grid_h:         int,
 	grid_origin:    [3]f32,
@@ -75,12 +118,13 @@ Nav_World :: struct {
 
 	query_gen:    u32,
 	a_star_g:     []f32,
-	a_star_came:  []i32,
+	a_star_came:  []int,
 	a_star_visit: []u32,
 	a_star_closed: []u32,
 	heap:         [dynamic]Nav_Heap_Node,
-	cell_path:    []i32,
+	cell_path:    []int,
 	cell_path_cost: []f32,
+	paged_state:  map[int]Nav_Paged_State,
 }
 
 Nav_Runtime :: struct {
@@ -155,6 +199,29 @@ nav_world_clear_arrays :: proc(world: ^Nav_World) {
 	if world.cell_path != nil { delete(world.cell_path, world.allocator); world.cell_path = nil }
 	if world.cell_path_cost != nil { delete(world.cell_path_cost, world.allocator); world.cell_path_cost = nil }
 	if world.obstacles != nil { delete(world.obstacles); world.obstacles = nil }
+	for i in 0 ..< NAV_PAGE_CAP {
+		if world.pages[i].cells != nil {
+			delete(world.pages[i].cells, world.allocator)
+		}
+		world.pages[i] = {}
+	}
+	if world.page_table != nil { delete(world.page_table); world.page_table = nil }
+	if world.page_scratch != nil { delete(world.page_scratch, world.allocator); world.page_scratch = nil }
+	if world.paged_state != nil { delete(world.paged_state); world.paged_state = nil }
+	for i in 0 ..< NAV_SOURCE_TILE_PAGE_CAP {
+		if world.tile_pages[i].samples != nil {
+			delete(world.tile_pages[i].samples, world.allocator)
+		}
+		world.tile_pages[i] = {}
+	}
+	if world.tile_table != nil { delete(world.tile_table); world.tile_table = nil }
+	world.paged = false
+	world.terrain_tiled = false
+	world.terrain_source = {}
+	world.terrain_mip = 0
+	world.tile_clock = 0
+	world.tile_page_cap = 0
+	world.page_clock = 0
 }
 
 @(private = "file")
@@ -178,9 +245,142 @@ nav_world_fail :: proc(world: ^Nav_World, message: string) {
 	nav_world_set_error(world, message)
 }
 
+//* TILED TERRAIN SOURCE SAMPLING
+
+@(private = "file")
+nav_tiled_mip_index :: proc(world: ^Nav_World) -> int {
+	if world == nil do return -1
+	n := int(world.terrain_source.mip_count)
+	if n > int(len(world.terrain_source.mips)) do n = int(len(world.terrain_source.mips))
+	best := -1
+	for i in 0 ..< n {
+		m := world.terrain_source.mips[i]
+		if m.step == 0 || m.tile_cells == 0 || m.tiles_x == 0 || m.tiles_z == 0 do continue
+		if m.overlap == 0 do continue
+		if best < 0 || m.step < world.terrain_source.mips[best].step do best = i
+	}
+	return best
+}
+
+@(private = "file")
+nav_tiled_page :: proc(world: ^Nav_World, mip, tile: u32) -> ^Nav_Source_Tile {
+	if world == nil || world.terrain_source.read_tile == nil do return nil
+	if int(mip) >= int(world.terrain_source.mip_count) do return nil
+	if world.tile_table == nil do return nil
+	key := [2]u32{mip, tile}
+	if idx, ok := world.tile_table[key]; ok {
+		p := &world.tile_pages[idx]
+		if p.valid && p.mip == mip && p.tile == tile {
+			world.tile_clock += 1
+			p.last_used = world.tile_clock
+			return p
+		}
+		delete_key(&world.tile_table, key)
+	}
+	cap := clamp(world.tile_page_cap, 1, NAV_SOURCE_TILE_PAGE_CAP)
+	slot := -1
+	for i in 0 ..< cap {
+		if !world.tile_pages[i].valid {
+			slot = i
+			break
+		}
+	}
+	if slot < 0 {
+		oldest := ~u64(0)
+		for i in 0 ..< cap {
+			p := &world.tile_pages[i]
+			if p.last_used < oldest {
+				oldest = p.last_used
+				slot = i
+			}
+		}
+	}
+	if slot < 0 do return nil
+	p := &world.tile_pages[slot]
+	if p.valid {
+		delete_key(&world.tile_table, [2]u32{p.mip, p.tile})
+		p.valid = false
+	}
+	if p.samples == nil {
+		m := world.terrain_source.mips[mip]
+		axis := int(m.tile_cells) + int(m.overlap)
+		n := axis * axis
+		if n <= 0 do return nil
+		p.samples = make([]f32, n, world.allocator)
+		if p.samples == nil do return nil
+	}
+	if !world.terrain_source.read_tile(world.terrain_source.user, mip, tile, raw_data(p.samples)) {
+		return nil
+	}
+	world.tile_clock += 1
+	p.mip = mip
+	p.tile = tile
+	p.last_used = world.tile_clock
+	p.valid = true
+	world.tile_table[key] = slot
+	return p
+}
+
+@(private = "file")
+nav_tiled_lattice_sample :: proc(
+	world: ^Nav_World,
+	mip_idx: int,
+	ix, iz: int,
+) -> (height: f32, ok: bool) {
+	m := world.terrain_source.mips[mip_idx]
+	t := int(m.tile_cells)
+	if t <= 0 do return 0, false
+	last_x := int(m.tiles_x) * t
+	last_z := int(m.tiles_z) * t
+	cix := clamp(ix, 0, last_x)
+	ciz := clamp(iz, 0, last_z)
+	tx := min(cix / t, int(m.tiles_x) - 1)
+	tz := min(ciz / t, int(m.tiles_z) - 1)
+	tile := u32(tz * int(m.tiles_x) + tx)
+	page := nav_tiled_page(world, u32(mip_idx), tile)
+	if page == nil do return 0, false
+	axis := t + int(m.overlap)
+	lx := clamp(cix - tx * t, 0, axis - 1)
+	lz := clamp(ciz - tz * t, 0, axis - 1)
+	return page.samples[lz * axis + lx], true
+}
+
+@(private = "file")
+nav_sample_height_tiled :: proc(world: ^Nav_World, x, z: f32) -> (height: f32, ok: bool) {
+	src := &world.terrain_source
+	if src.read_tile == nil || !(src.cell_size > 0) do return 0, false
+	mip := world.terrain_mip
+	if mip < 0 || mip >= int(src.mip_count) do return 0, false
+	step := int(src.mips[mip].step)
+	if step <= 0 do return 0, false
+	cells := f32(src.cells)
+	fx := (x - src.origin[0]) / src.cell_size
+	fz := (z - src.origin[2]) / src.cell_size
+	if fx < 0 || fz < 0 || fx > cells || fz > cells do return 0, false
+	lfx := fx / f32(step)
+	lfz := fz / f32(step)
+	x0 := int(math.floor(f64(lfx)))
+	z0 := int(math.floor(f64(lfz)))
+	tx := lfx - f32(x0)
+	tz := lfz - f32(z0)
+	h00, ok00 := nav_tiled_lattice_sample(world, mip, x0, z0)
+	if !ok00 do return 0, false
+	h10, ok10 := nav_tiled_lattice_sample(world, mip, x0 + 1, z0)
+	if !ok10 do h10 = h00
+	h01, ok01 := nav_tiled_lattice_sample(world, mip, x0, z0 + 1)
+	if !ok01 do h01 = h00
+	h11, ok11 := nav_tiled_lattice_sample(world, mip, x0 + 1, z0 + 1)
+	if !ok11 do h11 = h10
+	top := mth.lerp(h00, h10, tx)
+	bottom := mth.lerp(h01, h11, tx)
+	return mth.lerp(top, bottom, tz), true
+}
+
 @(private = "file")
 nav_sample_height :: proc(world: ^Nav_World, x, z: f32) -> (height: f32, ok: bool) {
-	if world == nil || len(world.heights) == 0 || !(world.terrain_cell_size > 0) do return 0, false
+	if world == nil do return 0, false
+	if world.terrain_tiled do return nav_sample_height_tiled(world, x, z)
+	if len(world.heights) == 0 || !(world.terrain_cell_size > 0) do return 0, false
 	cells := f32(world.terrain_cells)
 	fx := (x - world.terrain_origin[0]) / world.terrain_cell_size
 	fz := (z - world.terrain_origin[2]) / world.terrain_cell_size
@@ -202,60 +402,64 @@ nav_sample_height :: proc(world: ^Nav_World, x, z: f32) -> (height: f32, ok: boo
 }
 
 @(private = "file")
-nav_build_cells_range :: proc(world: ^Nav_World, start, end: int) {
+nav_fill_cell :: proc(world: ^Nav_World, cx, cz: int, cell: ^Nav_Cell) {
 	cs := world.grid_cell_size
 	filter := world.filter
+	x := world.grid_origin[0] + (f32(cx) + 0.5) * cs
+	z := world.grid_origin[2] + (f32(cz) + 0.5) * cs
+	cell^ = Nav_Cell{clearance = NAV_CLEARANCE_INF}
+
+	h, ok := nav_sample_height(world, x, z)
+	if !ok {
+		cell.area = 0
+		cell.clearance = 0
+		return
+	}
+	cell.height = h
+
+	delta := max(cs * 0.5, world.terrain_cell_size * 0.5)
+	h_l, ok_l := nav_sample_height(world, x - delta, z)
+	if !ok_l do h_l = h
+	h_r, ok_r := nav_sample_height(world, x + delta, z)
+	if !ok_r do h_r = h
+	h_d, ok_d := nav_sample_height(world, x, z - delta)
+	if !ok_d do h_d = h
+	h_u, ok_u := nav_sample_height(world, x, z + delta)
+	if !ok_u do h_u = h
+	dhdx := (h_r - h_l) / (delta * 2.0)
+	dhdz := (h_u - h_d) / (delta * 2.0)
+	slope := f32(math.atan(math.sqrt(f64(dhdx * dhdx + dhdz * dhdz))))
+	cell.slope = slope
+
+	// Slope is evaluated per query filter (characters and wide profiles can
+	// expose different limits); the build stores the slope for path cost and
+	// walkability checks. Only static footprints block at build time.
+	blocked := false
+	for obs in world.obstacles {
+		he := obs.half_extents
+		if !(he[0] > 0) || !(he[1] > 0) || !(he[2] > 0) do continue
+		if abs(x - obs.center[0]) > he[0] do continue
+		if abs(z - obs.center[2]) > he[2] do continue
+		if obs.center[1] + he[1] <= h do continue
+		if obs.center[1] - he[1] >= h + filter.agent_height do continue
+		blocked = true
+		break
+	}
+	if blocked {
+		cell.area = 0
+		cell.clearance = 0
+	} else {
+		cell.area = Core.NAV_AREA_WALKABLE
+		cell.clearance = NAV_CLEARANCE_INF
+	}
+}
+
+@(private = "file")
+nav_build_cells_range :: proc(world: ^Nav_World, start, end: int) {
 	for index in start ..< end {
 		cx := index % world.grid_w
 		cz := index / world.grid_w
-		x := world.grid_origin[0] + (f32(cx) + 0.5) * cs
-		z := world.grid_origin[2] + (f32(cz) + 0.5) * cs
-		cell := &world.cells[index]
-		cell^ = Nav_Cell{clearance = NAV_CLEARANCE_INF}
-
-		h, ok := nav_sample_height(world, x, z)
-		if !ok {
-			cell.area = 0
-			cell.clearance = 0
-			continue
-		}
-		cell.height = h
-
-		delta := max(cs * 0.5, world.terrain_cell_size * 0.5)
-		h_l, ok_l := nav_sample_height(world, x - delta, z)
-		if !ok_l do h_l = h
-		h_r, ok_r := nav_sample_height(world, x + delta, z)
-		if !ok_r do h_r = h
-		h_d, ok_d := nav_sample_height(world, x, z - delta)
-		if !ok_d do h_d = h
-		h_u, ok_u := nav_sample_height(world, x, z + delta)
-		if !ok_u do h_u = h
-		dhdx := (h_r - h_l) / (delta * 2.0)
-		dhdz := (h_u - h_d) / (delta * 2.0)
-		slope := f32(math.atan(math.sqrt(f64(dhdx * dhdx + dhdz * dhdz))))
-		cell.slope = slope
-
-		// Slope is evaluated per query filter (characters and wide profiles can
-		// expose different limits); the build stores the slope for path cost and
-		// walkability checks. Only static footprints block at build time.
-		blocked := false
-		for obs in world.obstacles {
-			he := obs.half_extents
-			if !(he[0] > 0) || !(he[1] > 0) || !(he[2] > 0) do continue
-			if abs(x - obs.center[0]) > he[0] do continue
-			if abs(z - obs.center[2]) > he[2] do continue
-			if obs.center[1] + he[1] <= h do continue
-			if obs.center[1] - he[1] >= h + filter.agent_height do continue
-			blocked = true
-			break
-		}
-		if blocked {
-			cell.area = 0
-			cell.clearance = 0
-		} else {
-			cell.area = Core.NAV_AREA_WALKABLE
-			cell.clearance = NAV_CLEARANCE_INF
-		}
+		nav_fill_cell(world, cx, cz, &world.cells[index])
 	}
 }
 
@@ -341,17 +545,199 @@ nav_clearance_backward_range :: proc(world: ^Nav_World, processed: int, count: i
 	}
 }
 
+//* PAGED NAV CELLS
+
+@(private = "file")
+nav_page_scratch_resize :: proc(world: ^Nav_World, count: int) -> (patch: []Nav_Cell, ok: bool) {
+	if count <= 0 do return nil, false
+	if len(world.page_scratch) >= count do return world.page_scratch[:count], true
+	new_cap := max(count, len(world.page_scratch) * 2)
+	if new_cap < 1024 do new_cap = 1024
+	new_scratch := make([]Nav_Cell, new_cap, world.allocator)
+	if new_scratch == nil do return nil, false
+	if world.page_scratch != nil do delete(world.page_scratch, world.allocator)
+	world.page_scratch = new_scratch
+	return world.page_scratch[:count], true
+}
+
+@(private = "file")
+nav_page_build :: proc(world: ^Nav_World, page: ^Nav_Page, px, pz: int) -> bool {
+	cs := world.grid_cell_size
+	px0 := px * NAV_PAGE_SIZE
+	pz0 := pz * NAV_PAGE_SIZE
+	if px0 < 0 || pz0 < 0 || px0 >= world.grid_w || pz0 >= world.grid_h do return false
+	pw := min(NAV_PAGE_SIZE, world.grid_w - px0)
+	ph := min(NAV_PAGE_SIZE, world.grid_h - pz0)
+	if pw <= 0 || ph <= 0 do return false
+
+	hx0 := max(px0 - NAV_PAGE_HALO, 0)
+	hz0 := max(pz0 - NAV_PAGE_HALO, 0)
+	hx1 := min(px0 + pw + NAV_PAGE_HALO, world.grid_w)
+	hz1 := min(pz0 + ph + NAV_PAGE_HALO, world.grid_h)
+	patch_w := hx1 - hx0
+	patch_h := hz1 - hz0
+	if patch_w <= 0 || patch_h <= 0 do return false
+
+	patch, ok_patch := nav_page_scratch_resize(world, patch_w * patch_h)
+	if !ok_patch do return false
+
+	for lz in 0 ..< patch_h {
+		gz := hz0 + lz
+		for lx in 0 ..< patch_w {
+			gx := hx0 + lx
+			nav_fill_cell(world, gx, gz, &patch[lz * patch_w + lx])
+		}
+	}
+
+	// Chamfer clearance over the halo patch. Outside the patch is not treated as
+	// blocked: anything farther than the halo cannot affect typical agent radii,
+	// and the real world-boundary distance is applied below.
+	for lz in 0 ..< patch_h {
+		for lx in 0 ..< patch_w {
+			idx := lz * patch_w + lx
+			cell := &patch[idx]
+			if cell.area == 0 {
+				cell.clearance = 0
+				continue
+			}
+			best := cell.clearance
+			if lx > 0 {
+				d := patch[idx - 1].clearance + cs
+				if d < best do best = d
+			}
+			if lz > 0 {
+				d := patch[idx - patch_w].clearance + cs
+				if d < best do best = d
+				if lx > 0 {
+					d2 := patch[idx - patch_w - 1].clearance + cs * NAV_SQRT2
+					if d2 < best do best = d2
+				}
+				if lx + 1 < patch_w {
+					d2 := patch[idx - patch_w + 1].clearance + cs * NAV_SQRT2
+					if d2 < best do best = d2
+				}
+			}
+			cell.clearance = best
+		}
+	}
+	for lz := patch_h - 1; lz >= 0; lz -= 1 {
+		for lx := patch_w - 1; lx >= 0; lx -= 1 {
+			idx := lz * patch_w + lx
+			cell := &patch[idx]
+			if cell.area == 0 {
+				cell.clearance = 0
+				continue
+			}
+			best := cell.clearance
+			if lx + 1 < patch_w {
+				d := patch[idx + 1].clearance + cs
+				if d < best do best = d
+			}
+			if lz + 1 < patch_h {
+				d := patch[idx + patch_w].clearance + cs
+				if d < best do best = d
+				if lx + 1 < patch_w {
+					d2 := patch[idx + patch_w + 1].clearance + cs * NAV_SQRT2
+					if d2 < best do best = d2
+				}
+				if lx > 0 {
+					d2 := patch[idx + patch_w - 1].clearance + cs * NAV_SQRT2
+					if d2 < best do best = d2
+				}
+			}
+			cell.clearance = best
+		}
+	}
+
+	page_cell_count := NAV_PAGE_SIZE * NAV_PAGE_SIZE
+	if page.cells == nil {
+		page.cells = make([]Nav_Cell, page_cell_count, world.allocator)
+		if page.cells == nil do return false
+	}
+	for lz in 0 ..< ph {
+		gz := pz0 + lz
+		for lx in 0 ..< pw {
+			gx := px0 + lx
+			cell := patch[(gz - hz0) * patch_w + (gx - hx0)]
+			if cell.area == 0 {
+				cell.clearance = 0
+			} else {
+				best := cell.clearance
+				boundary_cells := min(f32(gx) + 0.5, f32(world.grid_w - gx) - 0.5)
+				boundary_cells = min(boundary_cells, f32(gz) + 0.5)
+				boundary_cells = min(boundary_cells, f32(world.grid_h - gz) - 0.5)
+				boundary := boundary_cells * cs
+				if boundary < 0 do boundary = 0
+				edge := boundary
+				if best < NAV_CLEARANCE_INF * 0.5 {
+					blocked_edge := max(best - cs * 0.5, f32(0))
+					if blocked_edge < edge do edge = blocked_edge
+				}
+				cell.clearance = edge
+			}
+			page.cells[lz * NAV_PAGE_SIZE + lx] = cell
+		}
+	}
+	return true
+}
+
+@(private = "file")
+nav_page_get_or_build :: proc(world: ^Nav_World, px, pz: int) -> ^Nav_Page {
+	if world == nil || world.page_table == nil do return nil
+	key := [2]int{px, pz}
+	if idx, ok := world.page_table[key]; ok {
+		p := &world.pages[idx]
+		if p.valid && p.px == px && p.pz == pz {
+			world.page_clock += 1
+			p.last_used = world.page_clock
+			return p
+		}
+		delete_key(&world.page_table, key)
+	}
+	slot := -1
+	for i in 0 ..< NAV_PAGE_CAP {
+		if !world.pages[i].valid {
+			slot = i
+			break
+		}
+	}
+	if slot < 0 {
+		oldest := ~u64(0)
+		for i in 0 ..< NAV_PAGE_CAP {
+			p := &world.pages[i]
+			if p.last_used < oldest {
+				oldest = p.last_used
+				slot = i
+			}
+		}
+	}
+	if slot < 0 do return nil
+	p := &world.pages[slot]
+	if p.valid {
+		delete_key(&world.page_table, [2]int{p.px, p.pz})
+		p.valid = false
+	}
+	if !nav_page_build(world, p, px, pz) do return nil
+	world.page_clock += 1
+	p.px = px
+	p.pz = pz
+	p.last_used = world.page_clock
+	p.valid = true
+	world.page_table[key] = slot
+	return p
+}
+
 @(private = "file")
 nav_world_alloc_scratch :: proc(world: ^Nav_World) -> bool {
 	if world == nil do return false
 	grid_cells := world.grid_w * world.grid_h
 	if grid_cells <= 0 do return false
 	world.a_star_g = make([]f32, grid_cells, world.allocator)
-	world.a_star_came = make([]i32, grid_cells, world.allocator)
+	world.a_star_came = make([]int, grid_cells, world.allocator)
 	world.a_star_visit = make([]u32, grid_cells, world.allocator)
 	world.a_star_closed = make([]u32, grid_cells, world.allocator)
 	world.heap = make([dynamic]Nav_Heap_Node, 0, grid_cells, world.allocator)
-	world.cell_path = make([]i32, grid_cells, world.allocator)
+	world.cell_path = make([]int, grid_cells, world.allocator)
 	world.cell_path_cost = make([]f32, grid_cells, world.allocator)
 	world.query_gen = 0
 	if len(world.a_star_g) != grid_cells ||
@@ -368,7 +754,21 @@ nav_world_alloc_scratch :: proc(world: ^Nav_World) -> bool {
 @(private = "file")
 nav_world_finish_build :: proc(world: ^Nav_World) {
 	if world == nil do return
-	if !nav_world_alloc_scratch(world) {
+	if world.paged {
+		if world.page_table == nil {
+			world.page_table = make(map[[2]int]int, NAV_PAGE_CAP * 2, world.allocator)
+		}
+		if world.paged_state == nil {
+			world.paged_state = make(map[int]Nav_Paged_State, 256, world.allocator)
+		}
+		if world.heap == nil {
+			world.heap = make([dynamic]Nav_Heap_Node, 0, 256, world.allocator)
+		}
+		if world.page_table == nil || world.paged_state == nil || world.heap == nil {
+			nav_world_fail(world, "nav paged scratch allocation failed")
+			return
+		}
+	} else if !nav_world_alloc_scratch(world) {
 		nav_world_fail(world, "nav query scratch allocation failed")
 		return
 	}
@@ -428,25 +828,51 @@ nav_world_start_build :: proc(world: ^Nav_World, desc: Core.Nav_Build_Desc) -> b
 		terrain_origin = info.origin
 		terrain_cells = info.cells
 		terrain_cell_size = info.cell_size
-		stride := int(terrain_cells) + 1
-		samples := stride * stride
-		if samples <= 0 || samples > NAV_MAX_TERRAIN_SAMPLES {
-			nav_world_fail(world, "map terrain grid too large for navigation")
-			return false
-		}
-		heights := make([]f32, samples, world.allocator)
-		copied := false
 		if info.tiled {
-			copied = Core.engine_mapdb_terrain_materialize(raw_data(heights), u32(samples))
+			if !Core.engine_mapdb_terrain_source(&world.terrain_source) ||
+			   world.terrain_source.read_tile == nil || world.terrain_source.mip_count == 0 ||
+			   world.terrain_source.cells == 0 || !(world.terrain_source.cell_size > 0) {
+				nav_world_fail(world, "map tiled terrain source unavailable")
+				return false
+			}
+			mip := nav_tiled_mip_index(world)
+			if mip < 0 {
+				nav_world_fail(world, "map tiled terrain has no usable mip")
+				return false
+			}
+			m := world.terrain_source.mips[mip]
+			if m.tile_cells == 0 || m.tile_cells > NAV_SOURCE_TILE_MAX_CELLS || m.overlap != 1 {
+				nav_world_fail(world, "map tiled terrain layout invalid")
+				return false
+			}
+			axis := u64(m.tile_cells) + u64(m.overlap)
+			samples_per_tile := int(axis * axis)
+			cap := NAV_SOURCE_TILE_SAMPLE_BUDGET / samples_per_tile
+			if cap < 1 do cap = 1
+			if cap > NAV_SOURCE_TILE_PAGE_CAP do cap = NAV_SOURCE_TILE_PAGE_CAP
+			world.tile_page_cap = cap
+			world.tile_table = make(map[[2]u32]int, cap * 2, world.allocator)
+			if world.tile_table == nil {
+				nav_world_fail(world, "nav tile cache allocation failed")
+				return false
+			}
+			world.terrain_mip = mip
+			world.terrain_tiled = true
 		} else {
-			copied = Core.engine_mapdb_terrain_copy(raw_data(heights), u32(samples))
+			stride := int(terrain_cells) + 1
+			samples := stride * stride
+			if samples <= 0 || samples > NAV_MAX_TERRAIN_SAMPLES {
+				nav_world_fail(world, "map terrain grid too large for navigation")
+				return false
+			}
+			heights := make([]f32, samples, world.allocator)
+			if !Core.engine_mapdb_terrain_copy(raw_data(heights), u32(samples)) {
+				delete(heights, world.allocator)
+				nav_world_fail(world, "failed to read map terrain samples")
+				return false
+			}
+			world.heights = heights
 		}
-		if !copied {
-			delete(heights, world.allocator)
-			nav_world_fail(world, "failed to read map terrain samples")
-			return false
-		}
-		world.heights = heights
 	}
 
 	world.terrain_origin = terrain_origin
@@ -455,13 +881,25 @@ nav_world_start_build :: proc(world: ^Nav_World, desc: Core.Nav_Build_Desc) -> b
 	world.grid_origin = terrain_origin
 
 	extent := f32(terrain_cells) * terrain_cell_size
-	world.grid_w = max(int(math.ceil(f64(extent / world.grid_cell_size))), 1)
+	grid_dim_f := math.ceil(f64(extent / world.grid_cell_size))
+	if grid_dim_f < 1 do grid_dim_f = 1
+	if grid_dim_f > 1_000_000 {
+		nav_world_fail(world, "nav grid dimensions too large")
+		return false
+	}
+	world.grid_w = int(grid_dim_f)
 	world.grid_h = world.grid_w
-	grid_cells := world.grid_w * world.grid_h
-	if grid_cells <= 0 || grid_cells > NAV_MAX_GRID_CELLS {
+	grid_cells64 := u64(world.grid_w) * u64(world.grid_h)
+	if grid_cells64 == 0 {
 		nav_world_fail(world, "nav grid exceeds cell budget")
 		return false
 	}
+	world.paged = world.terrain_tiled || grid_cells64 > u64(NAV_MAX_GRID_CELLS)
+	if world.paged {
+		world.work_total = 1
+		return true
+	}
+	grid_cells := int(grid_cells64)
 	world.cells = make([]Nav_Cell, grid_cells, world.allocator)
 	if len(world.cells) != grid_cells {
 		nav_world_fail(world, "nav cell allocation failed")
@@ -475,6 +913,16 @@ nav_world_start_build :: proc(world: ^Nav_World, desc: Core.Nav_Build_Desc) -> b
 nav_world_pump_impl :: proc(world: ^Nav_World, budget_cells: u32) -> bool {
 	if world == nil do return false
 	if world.status != .Building do return world.status == .Ready
+	if world.paged {
+		if world.phase == .Cells {
+			world.work_done = world.work_total
+			nav_world_finish_build(world)
+		}
+		if world.work_total > 0 {
+			world.progress = clamp(f32(world.work_done) / f32(world.work_total), 0, 1)
+		}
+		return world.status == .Ready
+	}
 	remaining := int(budget_cells)
 	if remaining <= 0 do remaining = int(NAV_PUMP_DEFAULT_BUDGET)
 	grid_cells := world.grid_w * world.grid_h
@@ -570,20 +1018,46 @@ nav_cell_of_point :: proc(world: ^Nav_World, x, z: f32) -> (index: int, cx, cz: 
 }
 
 @(private = "file")
+nav_cell_by_coord :: proc(world: ^Nav_World, cx, cz: int) -> (cell: Nav_Cell, ok: bool) {
+	if world == nil || cx < 0 || cz < 0 || cx >= world.grid_w || cz >= world.grid_h do return {}, false
+	if !world.paged {
+		if world.cells == nil do return {}, false
+		return world.cells[cz * world.grid_w + cx], true
+	}
+	px := cx / NAV_PAGE_SIZE
+	pz := cz / NAV_PAGE_SIZE
+	page := nav_page_get_or_build(world, px, pz)
+	if page == nil do return {}, false
+	lx := cx - px * NAV_PAGE_SIZE
+	lz := cz - pz * NAV_PAGE_SIZE
+	return page.cells[lz * NAV_PAGE_SIZE + lx], true
+}
+
+@(private = "file")
+nav_cell_at_index :: proc(world: ^Nav_World, index: int) -> (cell: Nav_Cell, ok: bool) {
+	if world == nil || index < 0 || world.grid_w <= 0 do return {}, false
+	w := world.grid_w
+	return nav_cell_by_coord(world, index % w, index / w)
+}
+
+@(private = "file")
 nav_cell_center :: proc(world: ^Nav_World, index: int) -> mth.Vec3 {
 	cx := index % world.grid_w
 	cz := index / world.grid_w
+	cell, _ := nav_cell_at_index(world, index)
 	return {
 		world.grid_origin[0] + (f32(cx) + 0.5) * world.grid_cell_size,
-		world.cells[index].height,
+		cell.height,
 		world.grid_origin[2] + (f32(cz) + 0.5) * world.grid_cell_size,
 	}
 }
 
 @(private = "file")
-nav_cell_walkable :: proc(world: ^Nav_World, index: int, filter: Core.Nav_Query_Filter) -> bool {
-	if world == nil || index < 0 || index >= len(world.cells) do return false
-	cell := world.cells[index]
+nav_cell_filter_walkable :: proc(
+	world: ^Nav_World,
+	cell: Nav_Cell,
+	filter: Core.Nav_Query_Filter,
+) -> bool {
 	if cell.area == 0 do return false
 	if (cell.area & filter.area_mask) == 0 do return false
 	if cell.slope > filter.walkable_slope do return false
@@ -591,17 +1065,20 @@ nav_cell_walkable :: proc(world: ^Nav_World, index: int, filter: Core.Nav_Query_
 	return true
 }
 
-// nav_cell_traversal_cost returns the A* step multiplier for entering a cell.
-// Zero cost weights give 1.0 (uniform shortest path). Positive weights add a
-// slope penalty (normalized by the allowed slope) and an obstacle-density
-// penalty when clearance is close to the agent radius.
-nav_cell_traversal_cost :: proc(
+@(private = "file")
+nav_cell_walkable :: proc(world: ^Nav_World, index: int, filter: Core.Nav_Query_Filter) -> bool {
+	cell, ok := nav_cell_at_index(world, index)
+	if !ok do return false
+	return nav_cell_filter_walkable(world, cell, filter)
+}
+
+@(private = "file")
+nav_cell_traversal_cost_cell :: proc(
 	world: ^Nav_World,
-	index: int,
+	cell: Nav_Cell,
 	filter: Core.Nav_Query_Filter,
 ) -> f32 {
 	cost := f32(1.0)
-	cell := world.cells[index]
 	if filter.slope_cost > 0 && filter.walkable_slope > 0 {
 		ratio := clamp(cell.slope / filter.walkable_slope, 0, 1)
 		cost += filter.slope_cost * ratio
@@ -613,6 +1090,39 @@ nav_cell_traversal_cost :: proc(
 		cost += filter.obstacle_cost * density
 	}
 	return cost
+}
+
+// nav_cell_traversal_cost returns the A* step multiplier for entering a cell.
+// Zero cost weights give 1.0 (uniform shortest path). Positive weights add a
+// slope penalty (normalized by the allowed slope) and an obstacle-density
+// penalty when clearance is close to the agent radius.
+nav_cell_traversal_cost :: proc(
+	world: ^Nav_World,
+	index: int,
+	filter: Core.Nav_Query_Filter,
+) -> f32 {
+	cell, ok := nav_cell_at_index(world, index)
+	if !ok do return 1.0
+	return nav_cell_traversal_cost_cell(world, cell, filter)
+}
+
+@(private = "file")
+nav_path_reserve :: proc(world: ^Nav_World, count: int) -> bool {
+	if count <= 0 do return true
+	if len(world.cell_path) >= count && len(world.cell_path_cost) >= count do return true
+	new_cap := max(count, max(len(world.cell_path) * 2, 64))
+	new_path := make([]int, new_cap, world.allocator)
+	if new_path == nil do return false
+	new_cost := make([]f32, new_cap, world.allocator)
+	if new_cost == nil {
+		delete(new_path, world.allocator)
+		return false
+	}
+	if world.cell_path != nil do delete(world.cell_path, world.allocator)
+	if world.cell_path_cost != nil do delete(world.cell_path_cost, world.allocator)
+	world.cell_path = new_path
+	world.cell_path_cost = new_cost
+	return true
 }
 
 @(private = "file")
@@ -726,24 +1236,23 @@ nav_next_query_gen :: proc(world: ^Nav_World) -> u32 {
 }
 
 @(private = "file")
-nav_find_cell_path :: proc(
+nav_find_cell_path_paged :: proc(
 	world: ^Nav_World,
 	start_idx, goal_idx: int,
 	filter: Core.Nav_Query_Filter,
 ) -> int {
-	if world == nil || world.status != .Ready do return 0
+	if world == nil || world.status != .Ready || world.paged_state == nil do return 0
+	if !nav_path_reserve(world, 1) do return 0
 	if start_idx == goal_idx {
-		world.cell_path[0] = i32(start_idx)
+		world.cell_path[0] = start_idx
 		return 1
 	}
-	gen := nav_next_query_gen(world)
+	clear(&world.paged_state)
 	clear(&world.heap)
 
-	world.a_star_visit[start_idx] = gen
-	world.a_star_g[start_idx] = 0
-	world.a_star_came[start_idx] = -1
+	world.paged_state[start_idx] = Nav_Paged_State{g = 0, came = -1}
 	nav_heap_push(world, Nav_Heap_Node{
-		index = i32(start_idx),
+		index = start_idx,
 		f = nav_heuristic(world, start_idx, goal_idx),
 	})
 
@@ -757,7 +1266,125 @@ nav_find_cell_path :: proc(
 	for {
 		current, has := nav_heap_pop(world)
 		if !has do break
-		cur_idx := int(current.index)
+		cur_idx := current.index
+		cur_state, state_ok := world.paged_state[cur_idx]
+		if !state_ok || cur_state.closed do continue
+		cur_state.closed = true
+		world.paged_state[cur_idx] = cur_state
+		if cur_idx == goal_idx {
+			found = true
+			break
+		}
+		cur_cx := cur_idx % w
+		cur_cz := cur_idx / w
+		cur_cell, cur_ok := nav_cell_by_coord(world, cur_cx, cur_cz)
+		if !cur_ok do continue
+		cur_h := cur_cell.height
+		cur_g := cur_state.g
+
+		for dir in 0 ..< 8 {
+			dx := dxs[dir]
+			dz := dzs[dir]
+			nx := cur_cx + dx
+			nz := cur_cz + dz
+			if nx < 0 || nz < 0 || nx >= w || nz >= h do continue
+			n_idx := nz * w + nx
+			if st, exists := world.paged_state[n_idx]; exists && st.closed do continue
+			n_cell, n_ok := nav_cell_by_coord(world, nx, nz)
+			if !n_ok do continue
+			if !nav_cell_filter_walkable(world, n_cell, filter) do continue
+			diagonal := dx != 0 && dz != 0
+			if diagonal {
+				c1, ok1 := nav_cell_by_coord(world, nx, cur_cz)
+				c2, ok2 := nav_cell_by_coord(world, cur_cx, nz)
+				if !ok1 || !ok2 do continue
+				if !nav_cell_filter_walkable(world, c1, filter) do continue
+				if !nav_cell_filter_walkable(world, c2, filter) do continue
+			}
+			step_dist := cs
+			if diagonal do step_dist = cs * NAV_SQRT2
+			if !nav_step_allowed(cur_h, n_cell.height, step_dist, filter) do continue
+			tentative := cur_g + step_dist * nav_cell_traversal_cost_cell(world, n_cell, filter)
+			if st, exists := world.paged_state[n_idx]; exists && tentative >= st.g do continue
+			world.paged_state[n_idx] = Nav_Paged_State{g = tentative, came = cur_idx}
+			nav_heap_push(world, Nav_Heap_Node{
+				index = n_idx,
+				f = tentative + nav_heuristic(world, n_idx, goal_idx),
+			})
+		}
+	}
+
+	if !found do return 0
+
+	count := 0
+	cur := goal_idx
+	for {
+		count += 1
+		if cur == start_idx do break
+		st, ok := world.paged_state[cur]
+		if !ok || st.came < 0 do return 0
+		cur = st.came
+	}
+	if !nav_path_reserve(world, count) do return 0
+	cur = goal_idx
+	idx := count - 1
+	for {
+		world.cell_path[idx] = cur
+		if cur == start_idx do break
+		st := world.paged_state[cur]
+		cur = st.came
+		idx -= 1
+	}
+	world.cell_path_cost[0] = 0
+	for k in 1 ..< count {
+		prev_cell := world.cell_path[k - 1]
+		cur_cell := world.cell_path[k]
+		prev_center := nav_cell_center(world, prev_cell)
+		cur_center := nav_cell_center(world, cur_cell)
+		dx := cur_center[0] - prev_center[0]
+		dz := cur_center[2] - prev_center[2]
+		dist := f32(math.sqrt(f64(dx * dx + dz * dz)))
+		cell, _ := nav_cell_at_index(world, cur_cell)
+		world.cell_path_cost[k] = world.cell_path_cost[k - 1] +
+			dist * nav_cell_traversal_cost_cell(world, cell, filter)
+	}
+	return count
+}
+
+@(private = "file")
+nav_find_cell_path :: proc(
+	world: ^Nav_World,
+	start_idx, goal_idx: int,
+	filter: Core.Nav_Query_Filter,
+) -> int {
+	if world == nil || world.status != .Ready do return 0
+	if world.paged do return nav_find_cell_path_paged(world, start_idx, goal_idx, filter)
+	if start_idx == goal_idx {
+		world.cell_path[0] = start_idx
+		return 1
+	}
+	gen := nav_next_query_gen(world)
+	clear(&world.heap)
+
+	world.a_star_visit[start_idx] = gen
+	world.a_star_g[start_idx] = 0
+	world.a_star_came[start_idx] = -1
+	nav_heap_push(world, Nav_Heap_Node{
+		index = start_idx,
+		f = nav_heuristic(world, start_idx, goal_idx),
+	})
+
+	w := world.grid_w
+	h := world.grid_h
+	cs := world.grid_cell_size
+	dxs := [8]int{1, -1, 0, 0, 1, 1, -1, -1}
+	dzs := [8]int{0, 0, 1, -1, 1, -1, 1, -1}
+	found := false
+
+	for {
+		current, has := nav_heap_pop(world)
+		if !has do break
+		cur_idx := current.index
 		if world.a_star_closed[cur_idx] == gen do continue
 		world.a_star_closed[cur_idx] = gen
 		if cur_idx == goal_idx {
@@ -790,9 +1417,9 @@ nav_find_cell_path :: proc(
 			if world.a_star_visit[n_idx] == gen && tentative >= world.a_star_g[n_idx] do continue
 			world.a_star_visit[n_idx] = gen
 			world.a_star_g[n_idx] = tentative
-			world.a_star_came[n_idx] = i32(cur_idx)
+			world.a_star_came[n_idx] = cur_idx
 			nav_heap_push(world, Nav_Heap_Node{
-				index = i32(n_idx),
+				index = n_idx,
 				f = tentative + nav_heuristic(world, n_idx, goal_idx),
 			})
 		}
@@ -801,12 +1428,12 @@ nav_find_cell_path :: proc(
 	if !found do return 0
 
 	count := 0
-	cur := i32(goal_idx)
+	cur := goal_idx
 	for {
 		if count >= len(world.cell_path) do return 0
 		world.cell_path[count] = cur
 		count += 1
-		if int(cur) == start_idx do break
+		if cur == start_idx do break
 		cur = world.a_star_came[cur]
 		if cur < 0 do return 0
 	}
@@ -816,8 +1443,8 @@ nav_find_cell_path :: proc(
 	}
 	world.cell_path_cost[0] = 0
 	for k in 1 ..< count {
-		prev_cell := int(world.cell_path[k - 1])
-		cur_cell := int(world.cell_path[k])
+		prev_cell := world.cell_path[k - 1]
+		cur_cell := world.cell_path[k]
 		prev_center := nav_cell_center(world, prev_cell)
 		cur_center := nav_cell_center(world, cur_cell)
 		dx := cur_center[0] - prev_center[0]
@@ -888,7 +1515,9 @@ nav_cells_line_traversal :: proc(
 	}
 
 	prev_idx := start_idx
-	prev_h := world.cells[start_idx].height
+	start_cell, start_ok := nav_cell_at_index(world, start_idx)
+	if !start_ok do return 0, false
+	prev_h := start_cell.height
 	guard := 0
 	for {
 		guard += 1
@@ -928,15 +1557,17 @@ nav_cells_line_traversal :: proc(
 		}
 		if next_cx < 0 || next_cz < 0 || next_cx >= w || next_cz >= h do return 0, false
 		n_idx := next_cz * w + next_cx
-		if !nav_cell_walkable(world, n_idx, filter) do return 0, false
+		n_cell, n_ok := nav_cell_by_coord(world, next_cx, next_cz)
+		if !n_ok do return 0, false
+		if !nav_cell_filter_walkable(world, n_cell, filter) do return 0, false
 		step_dist := cs
 		if diagonal do step_dist = cs * NAV_SQRT2
-		if !nav_step_allowed(prev_h, world.cells[n_idx].height, step_dist, filter) do return 0, false
-		cost += step_dist * nav_cell_traversal_cost(world, n_idx, filter)
+		if !nav_step_allowed(prev_h, n_cell.height, step_dist, filter) do return 0, false
+		cost += step_dist * nav_cell_traversal_cost_cell(world, n_cell, filter)
 		cx = next_cx
 		cz = next_cz
 		prev_idx = n_idx
-		prev_h = world.cells[n_idx].height
+		prev_h = n_cell.height
 		if cx == ex && cz == ez do return cost, true
 	}
 	return cost, prev_idx == goal_idx

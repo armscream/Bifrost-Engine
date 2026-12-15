@@ -90,8 +90,8 @@ Build the start of a reusable character-controller demo:
   can build one later).
 - Recast/Detour voxel navmesh backend and multi-level/indoor navmesh support;
   the nav service ABI is backend-agnostic so it can be added later.
-- Full chunked/streamed navigation tiles; only single-tile nav for `CCdemo`
-  with tile metadata designed in.
+- Offline/navmesh baking tools; nav cells are built lazily from terrain and
+  collider data at runtime.
 - Sophisticated AI (behavior trees, perception, squad coordination); this
   milestone only needs `AI_Wander` inside `BF_Agent`.
 
@@ -569,8 +569,11 @@ with a backend-agnostic ABI implemented inside `BF_Agent`:
   indoor arbitrary geometry but much larger scope; a waypoint graph is too
   limited on open terrain. Keep `Nav_Service_ABI` backend-agnostic so a
   Recast-style backend can be added/replaced later.
-- Streaming: single nav tile for `CCdemo`; tile/chunk metadata designed in for
-  future large/streamed worlds.
+- Large / streamed worlds: tiled map terrain is sampled through the MapDB
+  tiled terrain source instead of materializing the heightfield. Large nav
+  grids (or any tiled source) use bounded 64x64 cell pages built lazily with
+  LRU eviction and sparse A* state, so memory stays O(pages + visited nodes)
+  rather than O(world grid). Small flat grids retain the fast full-grid build.
 - `Core/nav.odin` API:
   - `Nav_World_Handle`, `Nav_Query_Filter` (agent radius/height, walkable
     slope, step height, area mask, plus `slope_cost`/`obstacle_cost` path
@@ -1040,5 +1043,15 @@ tool visibility, travel-busy hide) and Core/BF_DAG/BF_MapDB tests landed.
   BF_ECS, BF_Input, BF_MapDB, BF_Agent, BF_Box3D_Physics, Project tests and
   Project checks (default/editor/headless) pass. Manual interactive control
   pass in the Debug profile remains for a desktop run.
+- **Stage 9 revision — paged large-scale navigation: done.** `BF_Agent` nav
+  now supports large-scale terrain without materializing the whole world into
+  RAM: tiled maps are sampled on demand through `engine_mapdb_terrain_source`
+  with a bounded LRU cache of decoded source tiles; nav grids above the legacy
+  cell budget (or any tiled map) store cells in lazily built 64x64 pages with a
+  bounded LRU page cache, halo-local chamfer clearance, and sparse paged A*
+  state/heap/path storage. Small flat grids keep the existing asynchronous
+  full-grid build and query path. `BF_Agent` tests cover a 4096x4096 tiled nav
+  grid (bounded pages/tiles, path/nearest/line queries, obstacle erosion, map
+  rebuild).
 - **Next:** manual control pass in `CCdemo` Debug build (WASD, Y, TAB, MMB/wheel,
   FP look, HUD, F5/F6 travel sanity).
