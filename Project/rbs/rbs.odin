@@ -431,6 +431,13 @@ build_component :: proc(
 	}
 	component_flags := fmt.tprintf("%s -define:BUILDING_%s_DLL=true", mode_flag, strings.to_upper(name))
 
+	// Headless is a build-wide property; pass it to modules so engine-process
+	// services (for example BF_REP's session autostart) can select the server
+	// mode without peeking at the executable's defines.
+	if profile_is_headless(profile.output) {
+		component_flags = fmt.tprintf("%s -define:BF_HEADLESS=true", component_flags)
+	}
+
 	// Debug builds always carry GPU validation so BF_GPU_DIAG_ENABLE_VALIDATION
 	// (#config(BF_GPU_ENABLE_VALIDATION, false)) resolves to true. EDITOR builds
 	// leave it off: validation is the wrong trade on the weak GPUs the editor

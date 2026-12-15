@@ -129,6 +129,12 @@ socket_system_step :: proc(raw_ctx: rawptr) {
 	}
 }
 
+// Kept as a separate proc so `core:log` stays used in headless builds too.
+@(private)
+socket_warn_registration_failed :: proc() {
+	log.warn("[Sockets] failed to register Engine.Sockets system")
+}
+
 // socket_subsystem_init creates the attachment registry and registers the
 // engine socket system (game builds only; the editor drives its own scene).
 @(private)
@@ -141,7 +147,7 @@ socket_subsystem_init :: proc() -> bool {
 				socket_system_step,
 				System_Info{stage = .PostUpdate, domain = .Game},
 			) {
-				log.warn("[Sockets] failed to register Engine.Sockets system")
+				socket_warn_registration_failed()
 			}
 		}
 	}

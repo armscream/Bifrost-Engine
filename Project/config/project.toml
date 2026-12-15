@@ -75,7 +75,7 @@ required = true
 version = { major = 0, minor = 0, patch = 1 }
 [[modules]]
 name = "BF_REP"
-enabled = false
+enabled = true
 version = { major = 0, minor = 0, patch = 1 }
 [[modules]]
 name = "BF_Input"
@@ -108,7 +108,7 @@ enabled = true
 version = { major = 0, minor = 2, patch = 0 }
 [[modules]]
 name = "BF_ENet"
-enabled = false
+enabled = true
 version = { major = 0, minor = 0, patch = 1 }
 
 [[extensions]]

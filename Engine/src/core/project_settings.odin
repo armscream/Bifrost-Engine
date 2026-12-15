@@ -511,14 +511,14 @@ inject_default_project_settings :: proc() {
 		{name = "BF_DAG", version = BASEVERSION, enabled = true, required = true},
 		{name = "BF_ECS", version = BASEVERSION, enabled = true, required = true},
 		{name = "BF_MapDB", version = BASEVERSION, enabled = true, required = true},
-		{name = "BF_REP", version = BASEVERSION, enabled = false},
+		{name = "BF_REP", version = BASEVERSION, enabled = true},
 		{name = "BF_Input", version = BASEVERSION, enabled = true, required = true},
 		{name = "BF_Miniaudio", version = BASEVERSION, enabled = false},
 		{name = "BF_Box3D_Physics", version = BASEVERSION, enabled = false},
 		{name = "ATLAS-RMGUI", version = BASEVERSION, enabled = false},
 		{name = "BF_Scripting", version = BASEVERSION, enabled = false},
 		{name = "BF_Editor", version = BASEVERSION, enabled = false},
-		{name = "BF_ENet", version = BASEVERSION, enabled = false},
+		{name = "BF_ENet", version = BASEVERSION, enabled = true},
 	}
 	append(&s.modules, ..default_modules)
 
