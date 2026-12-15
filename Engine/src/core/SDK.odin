@@ -324,6 +324,31 @@ Map_DB_Entity_Info :: struct {
 	// leaves `has_light` false.
 	has_light: bool,
 	light:     Map_DB_Light,
+
+	// Archetype assignment (e.g. "human-character"), if any. Borrowed from the
+	// document like `name`.
+	archetype:        [^]u8,
+	archetype_length: u32,
+}
+
+Map_DB_String_Info :: struct {
+	data:   [^]u8,
+	length: u32,
+}
+
+Map_DB_Component_Info :: struct {
+	type_key:        [^]u8,
+	type_key_length: u32,
+	name:            [^]u8,
+	name_length:     u32,
+	field_count:     u32,
+}
+
+Map_DB_System_Info :: struct {
+	type_key:        [^]u8,
+	type_key_length: u32,
+	enabled:         bool,
+	config_count:    u32,
 }
 
 // Map_DB_Terrain_Info is the read-back shape of the .bmap TERRAIN section (the
@@ -452,6 +477,66 @@ Map_DB_Service_ABI :: struct {
 	terrain_tiles_build_progress: proc(out: ^Terrain_Build_Progress) -> bool,
 	finish_terrain_tiles_build:   proc() -> bool,
 	cancel_terrain_tiles_build:   proc(),
+
+	// Authored component/system authoring records (COMPONENTS / SYSTEMS sections).
+	// Appended so older offsets stay valid.
+	add_component: proc(
+		entity_index: u32,
+		type_key: string,
+		instance_name: string,
+		fields: [^]Component_Field_Value,
+		field_count: u32,
+	) -> Map_DB_Service_Result,
+	set_component: proc(
+		entity_index: u32,
+		type_key: string,
+		instance_name: string,
+		fields: [^]Component_Field_Value,
+		field_count: u32,
+	) -> Map_DB_Service_Result,
+	get_component: proc(
+		entity_index: u32,
+		type_key: string,
+		instance_name: string,
+		out_fields: [^]Component_Field_Value,
+		capacity: u32,
+		out_count: ^u32,
+	) -> Map_DB_Service_Result,
+	remove_component: proc(entity_index: u32, type_key: string, instance_name: string) -> Map_DB_Service_Result,
+	component_count:  proc(entity_index: u32) -> u32,
+	component_at:     proc(entity_index: u32, index: u32, out: ^Map_DB_Component_Info) -> Map_DB_Service_Result,
+	set_entity_archetype: proc(entity_index: u32, archetype_key: string) -> Map_DB_Service_Result,
+	get_entity_archetype: proc(entity_index: u32, out: ^Map_DB_String_Info) -> Map_DB_Service_Result,
+	add_system_attachment: proc(
+		entity_index: u32,
+		system_key: string,
+		enabled: bool,
+		config: [^]Component_Field_Value,
+		config_count: u32,
+	) -> Map_DB_Service_Result,
+	set_system_attachment: proc(
+		entity_index: u32,
+		system_key: string,
+		enabled: bool,
+		config: [^]Component_Field_Value,
+		config_count: u32,
+	) -> Map_DB_Service_Result,
+	get_system_attachment: proc(
+		entity_index: u32,
+		system_key: string,
+		out_enabled: ^bool,
+		out_config: [^]Component_Field_Value,
+		capacity: u32,
+		out_count: ^u32,
+	) -> Map_DB_Service_Result,
+	set_system_attachment_enabled: proc(
+		entity_index: u32,
+		system_key: string,
+		enabled: bool,
+	) -> Map_DB_Service_Result,
+	remove_system_attachment: proc(entity_index: u32, system_key: string) -> Map_DB_Service_Result,
+	system_count:             proc(entity_index: u32) -> u32,
+	system_at: proc(entity_index: u32, index: u32, out: ^Map_DB_System_Info) -> Map_DB_Service_Result,
 }
 
 // map_db_service resolves the BF_MapDB.Service handle from the
@@ -850,6 +935,164 @@ engine_mapdb_revision :: proc() -> u64 {
 	svc := map_db_service()
 	if svc == nil do return 0
 	return svc.revision()
+}
+
+//* AUTHORED COMPONENTS / SYSTEM ATTACHMENTS (DP persistence)
+
+@(private)
+mapdb_field_ptr :: proc(values: []Component_Field_Value) -> [^]Component_Field_Value {
+	if len(values) == 0 do return nil
+	return raw_data(values)
+}
+
+engine_mapdb_add_component :: proc(
+	entity_index: u32,
+	type_key: string,
+	instance_name := "",
+	fields: []Component_Field_Value = nil,
+) -> Map_DB_Service_Result {
+	svc := map_db_service()
+	if svc == nil || svc.add_component == nil do return Map_DB_Service_Result{error = .Service_Missing}
+	return svc.add_component(entity_index, type_key, instance_name, mapdb_field_ptr(fields), u32(len(fields)))
+}
+
+engine_mapdb_set_component :: proc(
+	entity_index: u32,
+	type_key: string,
+	instance_name := "",
+	fields: []Component_Field_Value = nil,
+) -> Map_DB_Service_Result {
+	svc := map_db_service()
+	if svc == nil || svc.set_component == nil do return Map_DB_Service_Result{error = .Service_Missing}
+	return svc.set_component(entity_index, type_key, instance_name, mapdb_field_ptr(fields), u32(len(fields)))
+}
+
+engine_mapdb_get_component :: proc(
+	entity_index: u32,
+	type_key: string,
+	instance_name: string,
+	out_fields: []Component_Field_Value,
+) -> (count: u32, result: Map_DB_Service_Result) {
+	svc := map_db_service()
+	if svc == nil || svc.get_component == nil do return 0, Map_DB_Service_Result{error = .Service_Missing}
+	ptr: [^]Component_Field_Value
+	if len(out_fields) > 0 do ptr = raw_data(out_fields)
+	result = svc.get_component(entity_index, type_key, instance_name, ptr, u32(len(out_fields)), &count)
+	return
+}
+
+engine_mapdb_remove_component :: proc(
+	entity_index: u32,
+	type_key: string,
+	instance_name := "",
+) -> Map_DB_Service_Result {
+	svc := map_db_service()
+	if svc == nil || svc.remove_component == nil do return Map_DB_Service_Result{error = .Service_Missing}
+	return svc.remove_component(entity_index, type_key, instance_name)
+}
+
+engine_mapdb_component_count :: proc(entity_index: u32) -> u32 {
+	svc := map_db_service()
+	if svc == nil || svc.component_count == nil do return 0
+	return svc.component_count(entity_index)
+}
+
+engine_mapdb_component_at :: proc(
+	entity_index: u32,
+	index: u32,
+	out: ^Map_DB_Component_Info,
+) -> Map_DB_Service_Result {
+	svc := map_db_service()
+	if svc == nil || svc.component_at == nil do return Map_DB_Service_Result{error = .Service_Missing}
+	return svc.component_at(entity_index, index, out)
+}
+
+engine_mapdb_set_entity_archetype :: proc(
+	entity_index: u32,
+	archetype_key: string,
+) -> Map_DB_Service_Result {
+	svc := map_db_service()
+	if svc == nil || svc.set_entity_archetype == nil do return Map_DB_Service_Result{error = .Service_Missing}
+	return svc.set_entity_archetype(entity_index, archetype_key)
+}
+
+engine_mapdb_get_entity_archetype :: proc(
+	entity_index: u32,
+	out: ^Map_DB_String_Info,
+) -> Map_DB_Service_Result {
+	svc := map_db_service()
+	if svc == nil || svc.get_entity_archetype == nil do return Map_DB_Service_Result{error = .Service_Missing}
+	return svc.get_entity_archetype(entity_index, out)
+}
+
+engine_mapdb_add_system_attachment :: proc(
+	entity_index: u32,
+	system_key: string,
+	enabled := true,
+	config: []Component_Field_Value = nil,
+) -> Map_DB_Service_Result {
+	svc := map_db_service()
+	if svc == nil || svc.add_system_attachment == nil do return Map_DB_Service_Result{error = .Service_Missing}
+	return svc.add_system_attachment(entity_index, system_key, enabled, mapdb_field_ptr(config), u32(len(config)))
+}
+
+engine_mapdb_set_system_attachment :: proc(
+	entity_index: u32,
+	system_key: string,
+	enabled := true,
+	config: []Component_Field_Value = nil,
+) -> Map_DB_Service_Result {
+	svc := map_db_service()
+	if svc == nil || svc.set_system_attachment == nil do return Map_DB_Service_Result{error = .Service_Missing}
+	return svc.set_system_attachment(entity_index, system_key, enabled, mapdb_field_ptr(config), u32(len(config)))
+}
+
+engine_mapdb_get_system_attachment :: proc(
+	entity_index: u32,
+	system_key: string,
+	out_config: []Component_Field_Value,
+) -> (count: u32, enabled: bool, result: Map_DB_Service_Result) {
+	svc := map_db_service()
+	if svc == nil || svc.get_system_attachment == nil do return 0, false, Map_DB_Service_Result{error = .Service_Missing}
+	ptr: [^]Component_Field_Value
+	if len(out_config) > 0 do ptr = raw_data(out_config)
+	result = svc.get_system_attachment(entity_index, system_key, &enabled, ptr, u32(len(out_config)), &count)
+	return
+}
+
+engine_mapdb_set_system_attachment_enabled :: proc(
+	entity_index: u32,
+	system_key: string,
+	enabled: bool,
+) -> Map_DB_Service_Result {
+	svc := map_db_service()
+	if svc == nil || svc.set_system_attachment_enabled == nil do return Map_DB_Service_Result{error = .Service_Missing}
+	return svc.set_system_attachment_enabled(entity_index, system_key, enabled)
+}
+
+engine_mapdb_remove_system_attachment :: proc(
+	entity_index: u32,
+	system_key: string,
+) -> Map_DB_Service_Result {
+	svc := map_db_service()
+	if svc == nil || svc.remove_system_attachment == nil do return Map_DB_Service_Result{error = .Service_Missing}
+	return svc.remove_system_attachment(entity_index, system_key)
+}
+
+engine_mapdb_system_count :: proc(entity_index: u32) -> u32 {
+	svc := map_db_service()
+	if svc == nil || svc.system_count == nil do return 0
+	return svc.system_count(entity_index)
+}
+
+engine_mapdb_system_at :: proc(
+	entity_index: u32,
+	index: u32,
+	out: ^Map_DB_System_Info,
+) -> Map_DB_Service_Result {
+	svc := map_db_service()
+	if svc == nil || svc.system_at == nil do return Map_DB_Service_Result{error = .Service_Missing}
+	return svc.system_at(entity_index, index, out)
 }
 
 //* GAME-SIDE SYSTEM REGISTRATION

@@ -133,6 +133,14 @@ init :: proc(app: ^Engine_App_Interface, run_editor: bool) -> bool {
 		return false
 	}
 
+	// Component/system schema and archetype registries. Modules register
+	// entries into the host-owned copy through the schema_registry interface.
+	if !schema_registry_init(&GLOBAL_SCHEMAS, context.allocator) {
+		asset_db_destroy(&GLOBAL_ASSET_DB)
+		log.error("[Engine] schema registry init failed")
+		return false
+	}
+
 	RUN_EDITOR = run_editor
 	GLOBAL_APP_INTERFACE = app
 
@@ -173,8 +181,9 @@ init :: proc(app: ^Engine_App_Interface, run_editor: bool) -> bool {
 				case .RK_Event:
 					event_registry_destroy(cast(^Event_Registry)op.target)
 				case .RK_EngineState:
-	engine_state_destroy()
-	asset_db_destroy(&GLOBAL_ASSET_DB)
+					engine_state_destroy()
+					schema_registry_destroy(&GLOBAL_SCHEMAS)
+					asset_db_destroy(&GLOBAL_ASSET_DB)
 				}
 			}
 		}
@@ -563,6 +572,8 @@ destroy :: proc() -> bool {
 	delete(GLOBAL_QUIT_PROVIDERS)
 	GLOBAL_APP_INTERFACE = nil
 
+	schema_registry_destroy(&GLOBAL_SCHEMAS)
+	asset_db_destroy(&GLOBAL_ASSET_DB)
 	engine_state_destroy()
 
 	log.destroy_console_logger(context.logger)

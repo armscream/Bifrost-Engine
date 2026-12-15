@@ -248,6 +248,7 @@ CORE_LIB_INTERFACE_EVENT_REGISTRY          :: "event_registry"
 CORE_LIB_INTERFACE_PROJECT_SETTINGS        :: "project_settings"
 CORE_LIB_INTERFACE_ENGINE_STATE            :: "engine_state"
 CORE_LIB_INTERFACE_ASSET_DB                :: "asset_db"
+CORE_LIB_INTERFACE_SCHEMA_REGISTRY         :: "schema_registry"
 
 COMPONENT_REGISTRATION_API_VERSION :: u32(1)
 COMPONENT_CONTEXT_API_VERSION      :: u32(1)
@@ -264,6 +265,7 @@ EVENT_REGISTRY_API_VERSION         :: u32(1)
 PROJECT_SETTINGS_API_VERSION       :: u32(9)
 ENGINE_STATE_API_VERSION           :: u32(1)
 ASSET_DB_API_VERSION               :: u32(1)
+SCHEMA_REGISTRY_API_VERSION        :: u32(1)
 
 // Platform_Pump_Proc runs on the engine main thread once per frame,
 // BEFORE the DAG. Modules that own a windowing system (e.g. BF_GPU/SDL)
@@ -392,6 +394,10 @@ core_lib_query_interface :: proc(
 		core_ctx := cast(^Core_Lib_Context)user_data
 		if core_ctx.asset_db == nil do return nil
 		return cast(rawptr)core_ctx.asset_db
+
+	case CORE_LIB_INTERFACE_SCHEMA_REGISTRY:
+		if version != SCHEMA_REGISTRY_API_VERSION do return nil
+		return cast(rawptr)&GLOBAL_SCHEMAS
 	}
 	return nil
 }
