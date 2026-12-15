@@ -1,13 +1,9 @@
-//Engine/src/Core/Platform_Linux.odin
 #+build linux
-package Core
+package Engine
 
 import "core:strings"
 import "core:sys/posix"
 
-// dlopen/dlsym/dlerror come from core:sys/posix, which links the correct
-// system libraries per Unix. Declaring them locally collides with that
-// package's foreign block.
 
 dynamic_library_open :: proc(path: string) -> (Dynamic_Library, bool) {
 	c_path := strings.clone_to_cstring(path)

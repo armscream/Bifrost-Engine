@@ -1,0 +1,226 @@
+
+package Editor
+
+import UI "../UI"
+
+import Core ".."
+
+EDITOR_EXTENSION_POINT_SERVICE_NAME :: "BF_Editor.ExtensionPoint"
+EDITOR_EXTENSION_POINT_VERSION      :: u32(16)
+
+@(private)
+editor_extension_point :: proc() -> ^Editor_Extension_Point {
+	return Core.service_abi(EDITOR_EXTENSION_POINT_SERVICE_NAME, Editor_Extension_Point)
+}
+
+engine_editor_viewport_pointer :: proc() -> bool {
+	svc := editor_extension_point()
+	if svc == nil || svc.viewport_pointer == nil do return true
+	return svc.viewport_pointer(svc.instance)
+}
+
+engine_editor_viewport_active :: proc() -> bool {
+	svc := editor_extension_point()
+	if svc == nil || svc.viewport_active == nil do return true
+	return svc.viewport_active(svc.instance)
+}
+
+Editor_Dock :: enum u32 {
+	Default,
+	Left,
+	Right,
+	Top,
+	Bottom,
+	Float,
+	Center,
+}
+
+Editor_String :: struct {
+	data: [^]u8,
+	len:  u32,
+}
+
+Editor_Tool_Build :: proc "c" (
+	user: rawptr,
+	panel: u64,
+	ui_ctx: rawptr,
+	widgets: ^UI.UI_Widget_Service,
+)
+
+Editor_Tool_Desc :: struct {
+	key: Editor_String,
+	title:      Editor_String,
+	menu_label: Editor_String,
+	dock:       Editor_Dock,
+	default_on: bool,
+	min_width:  f32,
+	build:      Editor_Tool_Build,
+	user:       rawptr,
+}
+
+Editor_Dialog_Callback :: proc "c" (
+	user: rawptr,
+	path: [^]u8,
+	path_len: u32,
+)
+
+Editor_Level_IO_Save :: proc "c" (user: rawptr, bmap_path: [^]u8, path_len: u32) -> bool
+Editor_Level_IO_Load :: proc "c" (user: rawptr, bmap_path: [^]u8, path_len: u32) -> bool
+
+Editor_Level_IO_Handler :: struct {
+	user: rawptr,
+	save: Editor_Level_IO_Save,
+	load: Editor_Level_IO_Load,
+}
+
+Editor_External_Command_Apply :: proc "c" (user: rawptr) -> bool
+Editor_External_Command_Drop :: proc "c" (user: rawptr)
+
+Editor_External_Command :: struct {
+	owner:  rawptr,
+	user:   rawptr,
+	label:  Editor_String,
+	apply:  Editor_External_Command_Apply,
+	revert: Editor_External_Command_Apply,
+	drop:   Editor_External_Command_Drop,
+}
+
+Editor_Gizmo_Object_Begin :: proc "c" (user: rawptr)
+
+Editor_Gizmo_Object_Update :: proc "c" (user: rawptr, state: ^UI.UI_Gizmo3D_State)
+
+Editor_Gizmo_Object_End :: proc "c" (user: rawptr)
+
+Editor_Pick_Provider :: proc "c" (
+	user: rawptr,
+	origin: [3]f32,
+	direction: [3]f32,
+	max_distance: f32,
+	out_entity_index: ^u32,
+) -> bool
+
+Editor_Viewport_Info :: struct {
+	rect:       [4]f32,
+	visible:    bool,
+	focused:    bool,
+	projection: u8,
+}
+
+Editor_Extension_Point :: struct {
+	instance:    rawptr,
+	api_version: u32,
+
+	ui_context: proc "c" (instance: rawptr) -> rawptr,
+	root: proc "c" (instance: rawptr) -> u64,
+
+	add_tool: proc "c" (instance: rawptr, desc: ^Editor_Tool_Desc) -> u64,
+
+	add_dialog_handler: proc "c" (
+		instance: rawptr,
+		completion: u64,
+		callback: Editor_Dialog_Callback,
+		user: rawptr,
+	) -> bool,
+	remove_dialog_handler: proc "c" (instance: rawptr, completion: u64),
+
+	log: proc "c" (instance: rawptr, text: Editor_String),
+
+	reveal_terminal: proc "c" (instance: rawptr),
+
+	viewport_rect: proc "c" (instance: rawptr, out_rect: ^[4]f32) -> bool,
+
+	set_tool_visible: proc "c" (
+		instance: rawptr,
+		key: Editor_String,
+		visible: bool,
+	) -> bool,
+
+	set_gizmo_object: proc "c" (
+		instance: rawptr,
+		state: ^UI.UI_Gizmo3D_State,
+		user: rawptr,
+		begin: Editor_Gizmo_Object_Begin,
+		update: Editor_Gizmo_Object_Update,
+		end: Editor_Gizmo_Object_End,
+	) -> bool,
+
+	clear_gizmo_object: proc "c" (instance: rawptr),
+
+	viewport_pointer: proc "c" (instance: rawptr) -> bool,
+
+	viewport_active: proc "c" (instance: rawptr) -> bool,
+
+	set_pick_provider: proc "c" (
+		instance: rawptr,
+		user: rawptr,
+		pick: Editor_Pick_Provider,
+	) -> bool,
+
+	select_entity: proc "c" (instance: rawptr, entity_index: u32) -> bool,
+
+	clear_selection: proc "c" (instance: rawptr),
+
+	selected_entity: proc "c" (instance: rawptr, out_entity_index: ^u32) -> bool,
+
+	add_entity: proc "c" (
+		instance: rawptr,
+		name: Editor_String,
+		out_entity_index: ^u32,
+	) -> bool,
+
+	place_selected_model: proc "c" (instance: rawptr, out_entity_index: ^u32) -> bool,
+
+	delete_entity: proc "c" (instance: rawptr, entity_index: u32) -> bool,
+
+	duplicate_entity: proc "c" (instance: rawptr, entity_index: u32) -> bool,
+
+	add_level_io_handler: proc "c" (
+		instance: rawptr,
+		handler: ^Editor_Level_IO_Handler,
+	) -> bool,
+	remove_level_io_handler: proc "c" (instance: rawptr, user: rawptr) -> bool,
+
+	push_external_command: proc "c" (
+		instance: rawptr,
+		command: ^Editor_External_Command,
+	) -> bool,
+	drop_external_commands: proc "c" (instance: rawptr, owner: rawptr),
+
+	set_preview_mode: proc "c" (instance: rawptr, active: bool) -> bool,
+	preview_mode: proc "c" (instance: rawptr) -> bool,
+
+	add_hotkey: proc "c" (
+		instance: rawptr,
+		key: Editor_String,
+		label: Editor_String,
+		default_spec: Editor_String,
+		callback: UI.UI_Widget_Pressed,
+		user: rawptr,
+	) -> bool,
+
+	remove_hotkey: proc "c" (instance: rawptr, key: Editor_String),
+
+	viewport_count: proc "c" (instance: rawptr) -> u32,
+	viewport_info: proc "c" (
+		instance: rawptr,
+		index: u32,
+		out: ^Editor_Viewport_Info,
+	) -> bool,
+
+	frame_bounds: proc "c" (instance: rawptr, min, max: [3]f32) -> bool,
+
+	set_camera_pose: proc "c" (instance: rawptr, position, target: [3]f32) -> bool,
+
+	focus_inspector_component: proc "c" (
+		instance: rawptr,
+		entity_index: u32,
+		type_key: Editor_String,
+		instance_name: Editor_String,
+	) -> bool,
+
+	focus_inspector_system: proc "c" (
+		instance: rawptr,
+		entity_index: u32,
+		system_key: Editor_String,
+	) -> bool,
+}

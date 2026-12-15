@@ -18,8 +18,6 @@ lerp :: proc(a, b, t: f32) -> f32 {
 	return a + (b - a) * t
 }
 
-// bilinear interpolates the (a, b) top row and (c, d) bottom row along x by
-// `tx`, then between rows by `ty`.
 bilinear :: proc(a, b, c, d, tx, ty: f32) -> f32 {
 	return lerp(lerp(a, b, tx), lerp(c, d, tx), ty)
 }
@@ -45,7 +43,6 @@ vec3_norm :: proc(v: Vec3) -> Vec3 {
 	return {v[0] * inv, v[1] * inv, v[2] * inv}
 }
 
-// aabb_center_radius returns the AABB centre and its bounding-sphere radius.
 aabb_center_radius :: proc(lo, hi: Vec3) -> (center: Vec3, radius: f32) {
 	extent := vec3_sub(hi, lo)
 	return {lo[0] + extent[0] * 0.5, lo[1] + extent[1] * 0.5, lo[2] + extent[2] * 0.5},
@@ -73,8 +70,6 @@ mat4_transform_point :: proc(m: Mat4, p: Vec3) -> Vec3 {
 	}
 }
 
-// mat4_compose_chain multiplies a root-to-leaf list of local matrices into a
-// world matrix.
 mat4_compose_chain :: proc(chain: []Mat4) -> Mat4 {
 	out := MAT4_IDENTITY
 	for i := len(chain) - 1; i >= 0; i -= 1 {
@@ -83,7 +78,6 @@ mat4_compose_chain :: proc(chain: []Mat4) -> Mat4 {
 	return out
 }
 
-// mat4_column_scale returns the length of each basis column.
 mat4_column_scale :: proc(m: Mat4) -> Vec3 {
 	return {
 		math.sqrt(m[0] * m[0] + m[1] * m[1] + m[2] * m[2]),
@@ -92,8 +86,6 @@ mat4_column_scale :: proc(m: Mat4) -> Vec3 {
 	}
 }
 
-// quat_from_basis extracts a rotation from an orthonormal 3x3 basis given in
-// row-major order (r00 r01 r02 / r10 r11 r12 / r20 r21 r22).
 quat_from_basis :: proc(
 	r00, r01, r02, r10, r11, r12, r20, r21, r22: f32,
 ) -> quaternion128 {
@@ -134,8 +126,6 @@ quat_from_basis :: proc(
 	)
 }
 
-// mat4_decompose_trs splits an affine matrix into position, rotation and
-// column scale. Collapsed columns yield scale 1 and identity rotation.
 mat4_decompose_trs :: proc(m: Mat4) -> (position: Vec3, rotation: quaternion128, scale: Vec3) {
 	position = {m[12], m[13], m[14]}
 	rotation = quaternion(w = 1, x = 0, y = 0, z = 0)
@@ -153,8 +143,6 @@ mat4_decompose_trs :: proc(m: Mat4) -> (position: Vec3, rotation: quaternion128,
 	return
 }
 
-// mat4_transform_vec4 applies a matrix to a homogeneous vector without
-// dividing by w.
 mat4_transform_vec4 :: proc(m: Mat4, v: Vec4) -> Vec4 {
 	return {
 		m[0] * v[0] + m[4] * v[1] + m[8] * v[2] + m[12] * v[3],
@@ -164,9 +152,6 @@ mat4_transform_vec4 :: proc(m: Mat4, v: Vec4) -> Vec4 {
 	}
 }
 
-// mat4_project_point projects a world point into normalized device coordinates.
-// `w` is the homogeneous depth before the divide; callers reject w <= 0 (behind
-// the camera) before using `ndc`.
 mat4_project_point :: proc(m: Mat4, p: Vec3) -> (ndc: Vec3, w: f32) {
 	clip := mat4_transform_vec4(m, {p[0], p[1], p[2], 1})
 	w = clip[3]
@@ -174,8 +159,6 @@ mat4_project_point :: proc(m: Mat4, p: Vec3) -> (ndc: Vec3, w: f32) {
 	return {clip[0] / w, clip[1] / w, clip[2] / w}, w
 }
 
-// mat4_unproject_point applies `inv` to a homogeneous point and divides by w.
-// Returns zero when w is ~0 (point at infinity).
 mat4_unproject_point :: proc(inv: Mat4, v: Vec4) -> Vec3 {
 	x := inv[0] * v[0] + inv[4] * v[1] + inv[8] * v[2] + inv[12] * v[3]
 	y := inv[1] * v[0] + inv[5] * v[1] + inv[9] * v[2] + inv[13] * v[3]
@@ -190,10 +173,6 @@ splat4 :: #force_inline proc(v: f32) -> #simd[4]f32 {
 	return simd.from_array([4]f32{v, v, v, v})
 }
 
-// mat4_mul is column-major: out column c = a * b column c, i.e.
-//   out[4c..4c+4] = sum_k a_column(k) * b[4c + k]
-// Vectorised over the four rows of a column with SIMD; core:simd lowers to
-// scalar arithmetic on targets without vector support.
 mat4_mul :: proc(a, b: Mat4) -> Mat4 {
 	a0 := simd.from_array([4]f32{a[0], a[1], a[2], a[3]})
 	a1 := simd.from_array([4]f32{a[4], a[5], a[6], a[7]})
@@ -239,8 +218,6 @@ mat4_from_trs :: proc(position: Vec3, rotation: quaternion128, scale: Vec3) -> M
 	return out
 }
 
-// mat4_inverse inverts a general 4x4 matrix. Column-major, matching the rest of
-// this package. `ok` is false when the matrix is singular.
 mat4_inverse :: proc(m: Mat4) -> (inv: Mat4, ok: bool) {
 	inv[0] =  m[5]*m[10]*m[15] - m[5]*m[11]*m[14] - m[9]*m[6]*m[15] + m[9]*m[7]*m[14] + m[13]*m[6]*m[11] - m[13]*m[7]*m[10]
 	inv[4] = -m[4]*m[10]*m[15] + m[4]*m[11]*m[14] + m[8]*m[6]*m[15] - m[8]*m[7]*m[14] - m[12]*m[6]*m[11] + m[12]*m[7]*m[10]

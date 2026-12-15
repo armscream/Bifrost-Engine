@@ -1,4 +1,3 @@
-// Engine/src/Core/resource_registry.odin
 package Core
 
 import "core:log"
@@ -6,18 +5,6 @@ import "core:mem"
 
 import hm "core:container/handle_map"
 
-// ============================================================================
-// RESOURCE REGISTRY
-// ============================================================================
-//
-// Resources are named runtime objects owned by a module/extension/plugin.
-// Mirrors Service_Registry — the same handle-map pattern, the same
-// `by_name` lookup, the same `destroy` callback ownership rules.
-//
-// Consumers reach resources through ResourceHandle and the SDK
-// (`service_find`-style lookup helpers), never through the owning module
-// directly.
-// ============================================================================
 
 @(private)
 Resource_Instance :: struct {
@@ -35,7 +22,6 @@ Resource_Registry :: struct {
 	initialized: bool,
 }
 
-@(private)
 resource_registry_init :: proc(registry: ^Resource_Registry, allocator: mem.Allocator) -> bool {
 	if registry == nil do return false
 	if registry.initialized {
@@ -50,11 +36,9 @@ resource_registry_init :: proc(registry: ^Resource_Registry, allocator: mem.Allo
 	return true
 }
 
-@(private)
 resource_registry_destroy :: proc(registry: ^Resource_Registry) {
 	if registry == nil || !registry.initialized do return
 
-	// Defensively destroy anything that remains.
 	it := hm.dynamic_iterator_make(&registry.slots)
 	for resource, _ in hm.iterate(&it) {
 		if resource.instance != nil && resource.destroy != nil {
@@ -84,7 +68,6 @@ resource_registry_get :: proc(
 	return resource, true
 }
 
-@(private)
 resource_register :: proc(
 	registry: ^Resource_Registry,
 	owner: ComponentHandle,
@@ -136,7 +119,6 @@ resource_register :: proc(
 	return handle, true
 }
 
-@(private)
 resource_unregister :: proc(registry: ^Resource_Registry, handle: ResourceHandle) -> bool {
 	if registry == nil || !registry.initialized do return false
 	resource, ok := resource_registry_get(registry, handle)
@@ -154,9 +136,6 @@ resource_unregister :: proc(registry: ^Resource_Registry, handle: ResourceHandle
 	return true
 }
 
-// resource_unregister_all_owned drops every resource owned by `owner`.
-// Called when a module is deactivated/unloaded so we don't leak.
-@(private)
 resource_unregister_all_owned :: proc(
 	registry: ^Resource_Registry,
 	owner: ComponentHandle,

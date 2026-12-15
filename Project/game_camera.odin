@@ -5,16 +5,16 @@
 // editor build has its own viewport camera, so this is compiled out there.
 package Project
 
-import Engine "../Engine/src/Core"
+import Core "../Engine/src/Core"
 
-CAMERA: Engine.Camera_Handle
+CAMERA: Core.Camera_Handle
 
 create_camera :: proc() {
-	config := Engine.engine_camera_default_config()
+	config := Core.engine_camera_default_config()
 	// Frame the scene once bounds are resident so a blank project still shows
 	// geometry without game-authored placement.
 	config.auto_frame = true
-	CAMERA = Engine.engine_camera_open(config)
-	if CAMERA == Engine.INVALID_CAMERA_HANDLE do return
-	_ = Engine.engine_camera_bind_input(CAMERA)
+	CAMERA = Core.engine_camera_open(config)
+	if CAMERA == Core.INVALID_CAMERA_HANDLE do return
+	_ = Core.engine_camera_bind_input(CAMERA)
 }

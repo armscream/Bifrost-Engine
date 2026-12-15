@@ -14,6 +14,9 @@ import "../../Engine/src/Tools/rbs"
 TEST_PACKAGES := []string {
 	"../../Engine/src/Modules/BF_DAG",
 	"../../Engine/src/Core",
+	"../../Engine/src/Core/Engine",
+	"../../Engine/src/Core/Schema",
+	"../../Engine/src/Core/Editor_Job",
 	"../../Engine/src/Shared/Asset_Formats",
 	"../../Engine/src/Extensions/BF_Editor_Level",
 	"../../Engine/src/Modules/BF_ENet",

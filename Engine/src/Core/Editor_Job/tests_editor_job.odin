@@ -2,14 +2,16 @@
 //
 // The editor job helper is tested against a fake Scheduler_Service so the
 // external-node handshake is observable without starting BF_DAG.
-package Core
+package Editor_Job
 
 import "core:sync"
 import "core:testing"
 import "core:time"
 
+import Core ".."
+
 Job_Test_State :: struct {
-	hook:      Scheduler_Pre_Frame_Hook,
+	hook:      Core.Scheduler_Pre_Frame_Hook,
 	hook_user: rawptr,
 	created:   int,
 	waits:     int,
@@ -19,19 +21,19 @@ Job_Test_State :: struct {
 	signaled:  bool,
 }
 
-job_test_create :: proc(service: ^Scheduler_Service) -> External_Node_Handle {
+job_test_create :: proc(service: ^Core.Scheduler_Service) -> Core.External_Node_Handle {
 	st := cast(^Job_Test_State)service.instance
 	st.created += 1
-	return External_Node_Handle{idx = 1, gen = 1}
+	return Core.External_Node_Handle{idx = 1, gen = 1}
 }
 
-job_test_destroy :: proc(service: ^Scheduler_Service, handle: External_Node_Handle) -> bool {
+job_test_destroy :: proc(service: ^Core.Scheduler_Service, handle: Core.External_Node_Handle) -> bool {
 	st := cast(^Job_Test_State)service.instance
 	st.destroyed += 1
 	return true
 }
 
-job_test_signal :: proc(service: ^Scheduler_Service, handle: External_Node_Handle) -> bool {
+job_test_signal :: proc(service: ^Core.Scheduler_Service, handle: Core.External_Node_Handle) -> bool {
 	st := cast(^Job_Test_State)service.instance
 	if !st.signaled {
 		st.signals += 1
@@ -40,7 +42,7 @@ job_test_signal :: proc(service: ^Scheduler_Service, handle: External_Node_Handl
 	return true
 }
 
-job_test_reset :: proc(service: ^Scheduler_Service, handle: External_Node_Handle) -> bool {
+job_test_reset :: proc(service: ^Core.Scheduler_Service, handle: Core.External_Node_Handle) -> bool {
 	st := cast(^Job_Test_State)service.instance
 	st.signaled = false
 	st.resets += 1
@@ -48,8 +50,8 @@ job_test_reset :: proc(service: ^Scheduler_Service, handle: External_Node_Handle
 }
 
 job_test_wait :: proc(
-	service: ^Scheduler_Service,
-	handle: External_Node_Handle,
+	service: ^Core.Scheduler_Service,
+	handle: Core.External_Node_Handle,
 	system_name: cstring,
 ) -> bool {
 	st := cast(^Job_Test_State)service.instance
@@ -58,8 +60,8 @@ job_test_wait :: proc(
 }
 
 job_test_register_hook :: proc(
-	service: ^Scheduler_Service,
-	hook: Scheduler_Pre_Frame_Hook,
+	service: ^Core.Scheduler_Service,
+	hook: Core.Scheduler_Pre_Frame_Hook,
 	user_data: rawptr,
 ) -> bool {
 	st := cast(^Job_Test_State)service.instance
@@ -69,8 +71,8 @@ job_test_register_hook :: proc(
 }
 
 @(private)
-job_test_service :: proc(state: ^Job_Test_State) -> Scheduler_Service {
-	return Scheduler_Service {
+job_test_service :: proc(state: ^Job_Test_State) -> Core.Scheduler_Service {
+	return Core.Scheduler_Service {
 		instance                      = rawptr(state),
 		external_create               = job_test_create,
 		external_destroy              = job_test_destroy,

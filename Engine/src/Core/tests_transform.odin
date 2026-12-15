@@ -6,6 +6,7 @@ package Core
 
 import "core:testing"
 import mth "BF_Math"
+import UI "./UI"
 
 @(test)
 test_mat4_project_point_preserves_homogeneous_depth :: proc(t: ^testing.T) {
@@ -46,7 +47,7 @@ test_mapdb_transform_of_identity_fallback :: proc(t: ^testing.T) {
 
 @(test)
 test_gizmo_snap_state_rounds_translate_and_clamps_scale :: proc(t: ^testing.T) {
-	state := UI_Gizmo3D_State {
+	state := UI.UI_Gizmo3D_State {
 		position       = {0.3, -0.4, 1.2},
 		rotation       = quaternion(w = 1, x = 0, y = 0, z = 0),
 		scale          = {0, 0.24, 1.06},
@@ -68,7 +69,7 @@ test_gizmo_snap_state_rounds_translate_and_clamps_scale :: proc(t: ^testing.T) {
 
 @(test)
 test_gizmo_local_without_parent_is_world :: proc(t: ^testing.T) {
-	state := UI_Gizmo3D_State {
+	state := UI.UI_Gizmo3D_State {
 		position = {1, 2, 3},
 		rotation = quaternion(w = 1, x = 0, y = 0, z = 0),
 		scale    = {2, 2, 2},
@@ -79,7 +80,7 @@ test_gizmo_local_without_parent_is_world :: proc(t: ^testing.T) {
 }
 
 @(private)
-test_state_as_transform :: proc(state: UI_Gizmo3D_State) -> Map_DB_Transform {
+test_state_as_transform :: proc(state: UI.UI_Gizmo3D_State) -> Map_DB_Transform {
 	return Map_DB_Transform {
 		position = state.position,
 		rotation = state.rotation,
@@ -89,7 +90,7 @@ test_state_as_transform :: proc(state: UI_Gizmo3D_State) -> Map_DB_Transform {
 
 @(test)
 test_gizmo_local_undoes_parent_translation :: proc(t: ^testing.T) {
-	state := UI_Gizmo3D_State {
+	state := UI.UI_Gizmo3D_State {
 		position = {12, 5, 1},
 		rotation = quaternion(w = 1, x = 0, y = 0, z = 0),
 		scale    = {1, 1, 1},
@@ -142,7 +143,7 @@ test_gizmo_local_round_trips_through_a_rotated_parent :: proc(t: ^testing.T) {
 		rotation = quaternion(w = half, x = 0, y = half, z = 0),
 		scale    = {1, 1, 1},
 	}
-	state := UI_Gizmo3D_State {
+	state := UI.UI_Gizmo3D_State {
 		position = {0, 3, -2},
 		rotation = quaternion(w = half, x = 0, y = -half, z = 0),
 		scale    = {1, 1, 1},

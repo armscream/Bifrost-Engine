@@ -1,8 +1,3 @@
-// Engine/src/Core/input.odin
-//
-// Core SDK input surface: typed actions, mapping contexts, bindings, modifiers
-// and triggers. Game code uses these types/procedures only; BF_Input owns the
-// runtime implementation behind Input_Service_ABI.
 
 package Core
 
@@ -39,9 +34,6 @@ Input_Raw_Source :: enum u8 {
 
 Input_Binding :: struct {
 	source: Input_Raw_Source,
-	// Keyboard_Key: SDL scancode. Mouse_Button: 0-based button (0 left,
-	// 1 middle, 2 right). Mouse_Axis: 0..1. Mouse_Wheel: 0 vertical,
-	// 1 horizontal.
 	id:     u32,
 	invert: bool,
 }
@@ -132,7 +124,6 @@ engine_input_binding_mouse_wheel :: proc(axis: u32 = 0, invert: bool = false) ->
 	return Input_Binding{source = .Mouse_Wheel, id = axis, invert = invert}
 }
 
-//* ACTION REGISTRATION / QUERIES
 
 engine_input_action_register :: proc(desc: Input_Action_Desc) -> bool {
 	svc := input_service()
@@ -181,7 +172,6 @@ engine_input_action_held_for :: proc(player_index: u32, action: string) -> f32 {
 	return svc.action_held_for(player_index, action)
 }
 
-//* CONTEXT LIFECYCLE
 
 engine_input_context_register :: proc(desc: Input_Context_Desc) -> Input_Context_Handle {
 	svc := input_service()
@@ -220,9 +210,6 @@ engine_input_context_active :: proc(player_index: u32, handle: Input_Context_Han
 	return svc.context_active(player_index, handle)
 }
 
-// engine_input_context_ensure registers a context by name if needed and makes
-// it active for the player. Used by engine-owned contexts (Engine.Camera,
-// Engine.DebugView) and convenient for code that just needs a named context.
 engine_input_context_ensure :: proc(
 	name: string,
 	priority: i32 = 0,
@@ -236,7 +223,6 @@ engine_input_context_ensure :: proc(
 	return handle
 }
 
-//* BINDING / REBINDING
 
 engine_input_context_bind :: proc(
 	ctx: Input_Context_Handle,
@@ -277,8 +263,6 @@ engine_input_context_rebind :: proc(
 	return svc.context_rebind(ctx, action, old_binding, new_binding)
 }
 
-// engine_input_action_rebind creates the action if needed and repoints its
-// single key binding (the common single-key rebinding case).
 engine_input_action_rebind :: proc(
 	ctx: Input_Context_Handle,
 	action: string,
@@ -363,7 +347,6 @@ engine_input_context_bind_mouse_wheel :: proc(
 	)
 }
 
-//* RAW MOUSE
 
 engine_input_mouse_wheel :: proc() -> (x, y: f32) {
 	svc := input_service()

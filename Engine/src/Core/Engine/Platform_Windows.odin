@@ -1,7 +1,6 @@
 #+build windows
-//Engine/src/Core/Platform_Windows.odin
 
-package Core
+package Engine
 
 import "core:fmt"
 import "core:log"
@@ -16,9 +15,6 @@ dynamic_library_open :: proc(path: string) -> (Dynamic_Library, bool) {
 	handle := windows.LoadLibraryW(cstring16(raw_data(buf[:])))
 
 	if handle == nil {
-		// Surface GetLastError so missing-dependency failures (e.g. a
-		// module built against vendor:sdl3 but SDL3.dll not deployed
-		// next to the engine binary) are obvious in logs.
 		err := windows.GetLastError()
 		log.errorf("Bifrost LIB: failed to load %s (Win32 error %d)", path, err)
 		fmt.eprintf("  hint: if Win32 error is 126 (ERROR_MOD_NOT_FOUND), a transitive DLL dependency is missing.\n")

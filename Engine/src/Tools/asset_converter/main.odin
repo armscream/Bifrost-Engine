@@ -26,6 +26,7 @@ import "core:strconv"
 import "core:strings"
 
 import Core "../../Core"
+import ProjectIO "../../Core/Project_IO"
 import cook "../asset_cook"
 
 // ============================================================================
@@ -157,13 +158,13 @@ run_cli :: proc(
 	lod_count: u32,
 ) {
 	if len(project_path) > 0 {
-		if !Core.load_project_settings(project_path) {
+		if !ProjectIO.load_project_settings(project_path) {
 			fmt.eprintfln("asset_converter: could not load %s; using the built-in defaults", project_path)
-			Core.inject_default_project_settings()
+			ProjectIO.inject_default_project_settings()
 		}
 	} else {
 		fmt.eprintln("asset_converter: no --project path given; using the built-in defaults")
-		Core.inject_default_project_settings()
+		ProjectIO.inject_default_project_settings()
 	}
 
 	ap := Core.asset_pipeline_settings_get()

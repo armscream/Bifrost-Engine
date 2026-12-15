@@ -26,6 +26,7 @@ import "core:os"
 import "core:path/filepath"
 
 import Core "../../Core"
+import ProjectIO "../../Core/Project_IO"
 import MapDB "../../Modules/BF_MapDB"
 
 // ---------------------------------------------------------------------------
@@ -152,12 +153,12 @@ parse_cli :: proc(args: []string) -> (Baker_CLI, bool) {
 load_project_settings :: proc(project_toml: string) -> bool {
 	if len(project_toml) == 0 {
 		fmt.eprintln("warn: no --project path given; using default spatial settings")
-		Core.inject_default_project_settings()
+		ProjectIO.inject_default_project_settings()
 		return false
 	}
-	if !Core.load_project_settings(project_toml) {
+	if !ProjectIO.load_project_settings(project_toml) {
 		fmt.eprintfln("warn: could not load %s; using default spatial settings", project_toml)
-		Core.inject_default_project_settings()
+		ProjectIO.inject_default_project_settings()
 		return false
 	}
 	return true

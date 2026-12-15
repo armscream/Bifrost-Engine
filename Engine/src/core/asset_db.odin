@@ -1,29 +1,9 @@
-// Engine/src/Core/asset_db.odin
-//
-// Core asset identity database.
-//
-// Core owns *identity*: an Asset_ID is a session-stable handle for a
-// normalized (type, source) pair. The source string is the persistent
-// identity; GPU ids are never persisted and never travel back into the
-// database. BF_MapDB interns document sources here, BF_GPU resolves the
-// GPU-side payloads and marks load state, and game code only ever sees
-// Asset_ID / Asset_Ref through the SDK.
-//
-// The database lives in engine memory and is handed to DLLs through
-// CORE_LIB_INTERFACE_ASSET_DB so every component observes the same
-// records (Core package globals are duplicated per DLL and are not a
-// valid place to keep the authoritative state).
-//
-// Concurrency: all entry points are expected to be called from the
-// engine main thread. The renderer's loader step is the only writer of
-// load state; readers only inspect source / type / refs.
 
 package Core
 
 import "base:runtime"
 import "core:strings"
 
-// Asset_Load_State is the lifecycle of a cooked asset's GPU payload.
 Asset_Load_State :: enum u8 {
 	Unloaded,
 	Queued,
@@ -57,9 +37,6 @@ Asset_DB :: struct {
 	initialized: bool,
 }
 
-// GLOBAL_ASSET_DB is the engine-owned database handed to components. It is
-// never read from a DLL's own copy; components resolve it through
-// lib_context_query(CORE_LIB_INTERFACE_ASSET_DB).
 GLOBAL_ASSET_DB: Asset_DB
 
 asset_db_init :: proc(db: ^Asset_DB, allocator := context.allocator) -> bool {
@@ -91,17 +68,11 @@ asset_db_is_valid :: #force_inline proc(db: ^Asset_DB) -> bool {
 	return db != nil && db.initialized
 }
 
-// asset_db_generation returns the monotonic database generation. Loaders
-// compare it against the value they saw when an asset failed so they only
-// retry after the database changed.
 asset_db_generation :: #force_inline proc(db: ^Asset_DB) -> u64 {
 	if !asset_db_is_valid(db) do return 0
 	return db.generation
 }
 
-// asset_source_is_safe reports whether `source` is a relative path that
-// stays inside the asset root. Absolute paths, drive letters, and `..`
-// segments are rejected. Empty sources are invalid.
 asset_source_is_safe :: proc(source: string) -> bool {
 	if len(source) == 0 do return false
 	if source[0] == '/' || source[0] == '\\' do return false
@@ -116,9 +87,6 @@ asset_source_is_safe :: proc(source: string) -> bool {
 	return true
 }
 
-// asset_source_normalize clones `source` with forward slashes, no leading
-// "./", and no duplicated separators. Returns "" (without allocating) when
-// the source is unsafe. The caller owns the returned string.
 asset_source_normalize :: proc(source: string, allocator := context.allocator) -> string {
 	if !asset_source_is_safe(source) do return ""
 
@@ -126,7 +94,6 @@ asset_source_normalize :: proc(source: string, allocator := context.allocator) -
 	defer delete(out)
 
 	i := 0
-	// Strip any sequence of leading separators and "./" prefixes.
 	for i < len(source) {
 		c := source[i]
 		if c == '/' || c == '\\' {
@@ -162,8 +129,6 @@ asset_source_normalize :: proc(source: string, allocator := context.allocator) -
 	return strings.clone(string(out[:]), allocator)
 }
 
-// asset_intern deduplicates (type, source) and returns a session-stable id.
-// The source is normalized and recloned once; a released id may be reused.
 asset_intern :: proc(db: ^Asset_DB, type: Asset_Type, source: string) -> Asset_ID {
 	if !asset_db_is_valid(db) do return ASSET_INVALID
 
@@ -205,7 +170,6 @@ asset_intern :: proc(db: ^Asset_DB, type: Asset_Type, source: string) -> Asset_I
 	return id
 }
 
-// asset_find returns the id for (type, source) without interning.
 asset_find :: proc(db: ^Asset_DB, type: Asset_Type, source: string) -> Asset_ID {
 	if !asset_db_is_valid(db) do return ASSET_INVALID
 	normalized := asset_source_normalize(source, db.allocator)
@@ -232,8 +196,6 @@ asset_bump :: proc(db: ^Asset_DB, record: ^Asset_Record) {
 	record.generation = u32(db.generation)
 }
 
-// asset_request marks an asset as queued for load. Already-ready assets
-// stay ready; failed assets are requeued (the caller decides when to retry).
 asset_request :: proc(db: ^Asset_DB, id: Asset_ID) -> bool {
 	record := asset_get(db, id)
 	if record == nil do return false
@@ -264,9 +226,6 @@ asset_mark_ready :: proc(db: ^Asset_DB, id: Asset_ID) -> bool {
 	return true
 }
 
-// asset_mark_unloaded returns a resident asset to the unloaded state after its
-// GPU resources were released. A later asset_request sees a non-ready state and
-// requeues it, so the loader reloads the payload from the cooked file.
 asset_mark_unloaded :: proc(db: ^Asset_DB, id: Asset_ID) -> bool {
 	record := asset_get(db, id)
 	if record == nil do return false
@@ -289,8 +248,6 @@ asset_mark_failed :: proc(db: ^Asset_DB, id: Asset_ID, message: string) -> bool 
 	return true
 }
 
-// asset_set_refs replaces the dependency list of an asset. Model records
-// point at their meshes/materials; material records point at textures.
 asset_set_refs :: proc(db: ^Asset_DB, id: Asset_ID, refs: []Asset_ID) -> bool {
 	record := asset_get(db, id)
 	if record == nil do return false
@@ -304,9 +261,6 @@ asset_set_refs :: proc(db: ^Asset_DB, id: Asset_ID, refs: []Asset_ID) -> bool {
 	return true
 }
 
-// asset_release drops the record and returns its slot to the free list. The
-// id becomes invalid; interning the same source again may or may not reuse
-// the same slot, but the returned id stays stable for the session.
 asset_release :: proc(db: ^Asset_DB, id: Asset_ID) -> bool {
 	record := asset_get(db, id)
 	if record == nil do return false

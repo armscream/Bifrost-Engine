@@ -2,9 +2,11 @@
 // Engine/src/Core/tests_schemas.odin
 //
 // Component/system schema registries and the built-in human-character archetype.
-package Core
+package Schema
 
 import "core:testing"
+
+import Core ".."
 
 @(private = "file")
 dummy_system_execute :: proc(ctx: ^System_Entity_Context) {
@@ -17,8 +19,14 @@ schema_registry_registers_builtins_and_archetype :: proc(t: ^testing.T) {
 	testing.expect(t, schema_registry_init(&registry, context.allocator))
 	defer schema_registry_destroy(&registry)
 
-	for key in ([]string{"transform", "render_model", "camera", "spring_arm", "character_mover", "character_move_intent"}) {
+	for key in ([]string{"transform", "replication", "render_model", "light", "camera", "spring_arm", "character_mover", "character_move_intent"}) {
 		testing.expectf(t, component_schema_find(&registry.components, key) != nil, "missing component schema %s", key)
+	}
+	light := component_schema_find(&registry.components, "light")
+	if light != nil {
+		for field in ([]string{"kind", "color", "intensity", "range", "inner_cone", "outer_cone", "casts_shadow"}) {
+			testing.expectf(t, component_schema_field_find(light, field) != nil, "missing light field %s", field)
+		}
 	}
 	camera := component_schema_find(&registry.components, "camera")
 	if camera != nil {
@@ -62,14 +70,14 @@ schema_registry_custom_entries_and_runtime_binding :: proc(t: ^testing.T) {
 	testing.expect(t, schema_registry_init(&registry, context.allocator))
 	defer schema_registry_destroy(&registry)
 
-	testing.expect(t, component_schema_register(&registry.components, Component_Schema{
+	testing.expect(t, component_schema_register(&registry.components, Core.Component_Schema{
 		key = "test_component",
 		display_name = "Test Component",
 		category = "Test",
 		ecs_name = "Test_Component",
-		fields = []Component_Field_Desc {
-			component_field_f32("amount", "Amount", 3.5, 0, 10, 0.5),
-			component_field_string("label", "Label", .String, "hello"),
+		fields = []Core.Component_Field_Desc {
+			Core.component_field_f32("amount", "Amount", 3.5, 0, 10, 0.5),
+			Core.component_field_string("label", "Label", .String, "hello"),
 		},
 	}))
 	comp := component_schema_find(&registry.components, "test_component")
@@ -78,7 +86,7 @@ schema_registry_custom_entries_and_runtime_binding :: proc(t: ^testing.T) {
 		field := component_schema_field_find(comp, "amount")
 		testing.expect(t, field != nil)
 		if field != nil {
-			testing.expect_value(t, field.default_value.type, Component_Field_Type.F32)
+			testing.expect_value(t, field.default_value.type, Core.Component_Field_Type.F32)
 			testing.expect_value(t, field.default_value.f32_value, f32(3.5))
 		}
 	}
@@ -89,8 +97,8 @@ schema_registry_custom_entries_and_runtime_binding :: proc(t: ^testing.T) {
 		category = "Test",
 		default_enabled = true,
 		required_components = []string{"test_component"},
-		fields = []Component_Field_Desc {
-			component_field_bool("active", "Active", true),
+		fields = []Core.Component_Field_Desc {
+			Core.component_field_bool("active", "Active", true),
 		},
 	}))
 	testing.expect(t, system_schema_bind_runtime(

@@ -77,6 +77,7 @@ import "core:strings"
 import stbi "vendor:stb/image"
 
 import Core       "../../Core"
+import ProjectIO "../../Core/Project_IO"
 import formats    "../../Shared/Asset_Formats"
 
 Texture_Slot :: enum {
@@ -313,12 +314,12 @@ cli_value :: proc(args: []string, i: ^int, flag: string) -> (string, bool) {
 load_asset_pipeline_settings :: proc(project_toml: string) -> ^Core.Asset_Pipeline_Settings {
 	if len(project_toml) == 0 {
 		fmt.eprintln("texture_baker: no --project path given; using the built-in defaults")
-		Core.inject_default_project_settings()
+		ProjectIO.inject_default_project_settings()
 		return Core.asset_pipeline_settings_get()
 	}
-	if !Core.load_project_settings(project_toml) {
+	if !ProjectIO.load_project_settings(project_toml) {
 		fmt.eprintfln("texture_baker: could not load %s; using the built-in defaults", project_toml)
-		Core.inject_default_project_settings()
+		ProjectIO.inject_default_project_settings()
 		return Core.asset_pipeline_settings_get()
 	}
 	return Core.asset_pipeline_settings_get()

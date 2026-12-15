@@ -6,11 +6,12 @@
 
 package Project
 
-import Engine "../Engine/src/Core"
+import Core "../Engine/src/Core"
+import Engine "../Engine/src/Core/Engine"
 
 RUN_EDITOR :: #config(RUN_EDITOR, false)
 
-APP: Engine.Engine_App_Interface = Engine.Engine_App_Interface {
+APP: Core.Engine_App_Interface = Core.Engine_App_Interface {
 	on_init     = on_init,
 	on_pre_tick = on_pre_tick,
 	on_present  = on_present,

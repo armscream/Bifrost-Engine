@@ -1,8 +1,3 @@
-// Engine/src/Core/ecs.odin
-//
-// Runtime ECS SDK surface. Game code talks to the ECS through these helpers and
-// never imports BF_ECS. The authoritative implementation lives in BF_ECS and is
-// published under ECS_SERVICE_NAME; Core only mirrors the vtable layout.
 package Core
 
 import "core:log"
@@ -97,6 +92,15 @@ ECS_Service_ABI :: struct {
 
 	set_physics_body: proc(entity: Entity_Handle, body: Physics_Body_Handle) -> bool,
 	get_physics_body: proc(entity: Entity_Handle) -> Physics_Body_Handle,
+
+	replication_entry_add: proc(entity: Entity_Handle, entry: Replication_Entry) -> bool,
+	replication_entry_get: proc(
+		entity: Entity_Handle,
+		component: Network_Component_ID,
+		out: ^Replication_Entry,
+	) -> bool,
+	replication_entry_remove: proc(entity: Entity_Handle, component: Network_Component_ID) -> bool,
+	replication_entry_clear: proc(entity: Entity_Handle) -> bool,
 }
 
 @(private)
@@ -305,7 +309,40 @@ engine_ecs_get_physics_body :: proc(entity: Entity_Handle) -> Physics_Body_Handl
 	return svc.get_physics_body(entity)
 }
 
-// Kept in the file so log remains available for future SDK diagnostics.
+engine_ecs_replication_add :: proc(entity: Entity_Handle, entry: Replication_Entry) -> bool {
+	svc := ecs_service()
+	if svc == nil || svc.replication_entry_add == nil do return false
+	return svc.replication_entry_add(entity, entry)
+}
+
+engine_ecs_replication_get :: proc(
+	entity: Entity_Handle,
+	component_key: string,
+	out: ^Replication_Entry,
+) -> bool {
+	if out == nil || len(component_key) == 0 do return false
+	svc := ecs_service()
+	if svc == nil || svc.replication_entry_get == nil do return false
+	return svc.replication_entry_get(
+		entity,
+		network_component_id_from_key(component_key),
+		out,
+	)
+}
+
+engine_ecs_replication_remove :: proc(entity: Entity_Handle, component_key: string) -> bool {
+	if len(component_key) == 0 do return false
+	svc := ecs_service()
+	if svc == nil || svc.replication_entry_remove == nil do return false
+	return svc.replication_entry_remove(entity, network_component_id_from_key(component_key))
+}
+
+engine_ecs_replication_clear :: proc(entity: Entity_Handle) -> bool {
+	svc := ecs_service()
+	if svc == nil || svc.replication_entry_clear == nil do return false
+	return svc.replication_entry_clear(entity)
+}
+
 @(private)
 ecs_sdk_warn_missing :: proc() {
 	log.warn("[SDK] BF_ECS.Service not registered")

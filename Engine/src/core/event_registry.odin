@@ -1,4 +1,3 @@
-// Engine/src/Core/event_registry.odin
 package Core
 
 import "core:log"
@@ -6,17 +5,6 @@ import "core:mem"
 
 import hm "core:container/handle_map"
 
-// ============================================================================
-// EVENT REGISTRY
-// ============================================================================
-//
-// Events are described by Event_Registration (name + payload size +
-// alignment). The event *bus* (dispatch) is owned by a future module;
-// this registry only tracks event-type metadata so consumers can look up
-// `EventHandle` by name and resolve payload layout.
-//
-// Same handle-map pattern as Service_Registry / Resource_Registry.
-// ============================================================================
 
 @(private)
 Event_Info :: struct {
@@ -34,7 +22,6 @@ Event_Registry :: struct {
 	initialized: bool,
 }
 
-@(private)
 event_registry_init :: proc(registry: ^Event_Registry, allocator: mem.Allocator) -> bool {
 	if registry == nil do return false
 	if registry.initialized {
@@ -49,7 +36,6 @@ event_registry_init :: proc(registry: ^Event_Registry, allocator: mem.Allocator)
 	return true
 }
 
-@(private)
 event_registry_destroy :: proc(registry: ^Event_Registry) {
 	if registry == nil || !registry.initialized do return
 
@@ -74,7 +60,6 @@ event_registry_get :: proc(
 	return info, true
 }
 
-@(private)
 event_register :: proc(
 	registry: ^Event_Registry,
 	owner: ComponentHandle,
@@ -126,8 +111,6 @@ event_register :: proc(
 	return handle, true
 }
 
-// event_unregister_all_owned drops every event owned by `owner`.
-@(private)
 event_unregister_all_owned :: proc(
 	registry: ^Event_Registry,
 	owner: ComponentHandle,

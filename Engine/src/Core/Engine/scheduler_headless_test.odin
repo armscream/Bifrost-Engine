@@ -3,14 +3,16 @@
 //
 // The headless filter is a pure predicate; exercise the editor/game/headless
 // combinations directly instead of building a headless executable.
-package Core
+package Engine
 
 import "core:testing"
 
+import Core ".."
+
 @(test)
 test_gpu_systems_are_skipped_only_in_headless :: proc(t: ^testing.T) {
-	gpu := System_Info{stage = .Update, flags = {.GPU}}
-	plain := System_Info{stage = .Update}
+	gpu := Core.System_Info{stage = .Update, flags = {.GPU}}
+	plain := Core.System_Info{stage = .Update}
 
 	// Headless drops GPU systems regardless of domain.
 	testing.expect(t, !system_runs_in_build_ex(gpu, false, true), "gpu skipped in headless game")
@@ -25,9 +27,9 @@ test_gpu_systems_are_skipped_only_in_headless :: proc(t: ^testing.T) {
 
 @(test)
 test_system_domain_filter_is_unchanged :: proc(t: ^testing.T) {
-	any_sys := System_Info{stage = .Update, domain = .Any}
-	editor_sys := System_Info{stage = .Update, domain = .Editor}
-	game_sys := System_Info{stage = .Update, domain = .Game}
+	any_sys := Core.System_Info{stage = .Update, domain = .Any}
+	editor_sys := Core.System_Info{stage = .Update, domain = .Editor}
+	game_sys := Core.System_Info{stage = .Update, domain = .Game}
 
 	testing.expect(t, system_runs_in_build_ex(any_sys, false, false), "any runs in game")
 	testing.expect(t, system_runs_in_build_ex(any_sys, true, false), "any runs in editor")

@@ -17,6 +17,7 @@ import toml_serializer "../../Engine/src/dependencies/toml_serializer"
 import "../../Engine/src/Core"
 
 
+import ProjectIO "../../Engine/src/Core/Project_IO"
 // ============================================================================
 // PROJECT CONFIGURATION
 // ============================================================================
@@ -169,7 +170,7 @@ load_project_config :: proc() -> Core.Project_Settings {
 		log.warn("Project configuration not found: %s", PROJECT_CONFIG_PATH)
 		log.warn("Seeding defaults via Core.inject_default_project_settings().")
 
-		Core.inject_default_project_settings()
+		ProjectIO.inject_default_project_settings()
 		CONFIG_STATE = .Loaded
 		return Core.project_settings_get()^
 	}
@@ -178,7 +179,7 @@ load_project_config :: proc() -> Core.Project_Settings {
 	// Load through Core so the build tool, the engine and the cook tools
 	// all see the same settings (including the legacy cook-key migration).
 	// ------------------------------------------------------------------------
-	if !Core.load_project_settings(PROJECT_CONFIG_PATH) {
+	if !ProjectIO.load_project_settings(PROJECT_CONFIG_PATH) {
 		log.error("Could not load project configuration:\n  %s", PROJECT_CONFIG_PATH)
 		CONFIG_STATE = .Failed
 		return Core.Project_Settings{}
@@ -1393,7 +1394,7 @@ write_headless_project_config :: proc(profile: rbs.Profile) {
 		filtered.extensions[i].required = false
 	}
 
-	text := Core.render_project_settings_toml(filtered)
+	text := ProjectIO.render_project_settings_toml(filtered)
 	defer delete(text)
 
 	config_dir := join_project_path(profile.output, "config")
@@ -1744,7 +1745,7 @@ seed_default_project_config :: proc() {
         return
     }
 
-    toml_text := Core.render_project_settings_toml(Core.project_settings_get()^)
+    toml_text := ProjectIO.render_project_settings_toml(Core.project_settings_get()^)
     defer delete(toml_text)
 
     if write_err := os.write_entire_file(PROJECT_CONFIG_PATH, transmute([]byte)toml_text); write_err != nil {
@@ -1769,7 +1770,7 @@ canonicalize_project_config :: proc() {
     if read_err != nil do return
     defer delete(existing)
 
-    canonical := Core.render_project_settings_toml(Core.project_settings_get()^)
+    canonical := ProjectIO.render_project_settings_toml(Core.project_settings_get()^)
     defer delete(canonical)
 
     if string(existing) == canonical do return
