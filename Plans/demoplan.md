@@ -1,6 +1,6 @@
 # Character Controller Demo (`CCdemo`) — Design and Implementation Plan
 
-**Status:** in progress — stages 1-5 landed
+**Status:** in progress — stages 1-6 landed
 **Level:** `Project/import/maps/CCdemo.bmap` (renamed from `Ch36.bmap`)
 **Related plans:** `Plans/box3d-physics-architecture-outline.md`,
 `Plans/box3d-physics-integration-plan.md`, `Plans/editorplan.md`,
@@ -871,8 +871,8 @@ sections + generated system sections:
    collider; `Character_Move_Intent` + `Character_Movement` system.
 5. [DONE] Camera socket attachment + camera boom; component-driven camera rig + view
    switching + possession.
-6. Async map travel + map-change events + map-scoped system/UI gating + HUD
-   SDK.
+6. [DONE] Async map travel + map-change events + map-scoped system/UI gating +
+   HUD SDK.
 7. `BF_Agent` module: `Nav_Service_ABI` navmesh (terrain grid build +
    queries) and `AI_Wander` system.
 8. `entity-spawn` node + `Entity_Spawner` system + player spawn selection.
@@ -968,5 +968,13 @@ sections + generated system sections:
   socket attachment, camera boom/spring arm with orbit/zoom/spring and
   `.PostUpdate` attachment stepping, controller possession/view APIs, and the
   component-driven `Camera_Rig` system landed with Core and BF_ECS tests.
-- **Next:** Stage 6 — async map travel + map-change events + map-scoped
-  system/UI gating + HUD SDK.
+- **Stage 6 — Async map travel, map-scoped gating and HUD: done.** Core map
+travel/status/cancel/list/identity APIs and main-thread change events landed
+  (`Map_Change_Event` phases start/ready/swapped/failed, subscribe/unsubscribe);
+  BF_MapDB stages `.bmap` parsing on a worker and swaps documents atomically
+  with failed travel/swap preserving the active map; BF_DAG and BF_ECS gate
+  systems/schemas by map scope (demo entity systems scoped to `CCdemo`); HUD
+  service ABI + BF_UI game-only CalcUI overlay host with map-scoped layers;
+  editor map-event handling (undo/selection/hierarchy refresh on swap, map-scoped
+tool visibility, travel-busy hide) and Core/BF_DAG/BF_MapDB tests landed.
+- **Next:** Stage 7 — `BF_Agent` module (navmesh + `AI_Wander`).

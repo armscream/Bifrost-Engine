@@ -187,6 +187,7 @@ system_schema_register_builtins :: proc(registry: ^System_Schema_Registry) {
 		required_components = []string{"transform", "character_mover", "character_move_intent"},
 		stage = .Update,
 		domain = .Any,
+		map_scope_include = []string{"CCdemo"},
 		runtime_system = "BF_ECS.CharacterMovement",
 		fields = []Core.Component_Field_Desc {
 			Core.component_field_f32("speed_scale", "Speed Scale", 1.0, 0, 10, 0.05),
@@ -201,6 +202,7 @@ system_schema_register_builtins :: proc(registry: ^System_Schema_Registry) {
 		required_components = []string{"transform"},
 		stage = .PostUpdate,
 		domain = .Any,
+		map_scope_include = []string{"CCdemo"},
 		runtime_system = "BF_ECS.CameraRig",
 		fields = []Core.Component_Field_Desc {},
 	})
@@ -213,6 +215,7 @@ system_schema_register_builtins :: proc(registry: ^System_Schema_Registry) {
 		required_components = []string{"transform", "character_mover", "character_move_intent"},
 		stage = .Update,
 		domain = .Any,
+		map_scope_include = []string{"CCdemo"},
 		runtime_system = "BF_Agent.AIWander",
 		fields = []Core.Component_Field_Desc {
 			Core.component_field_f32("radius", "Wander Radius", 10.0, 0.5, 500, 0.5),
@@ -232,6 +235,7 @@ system_schema_register_builtins :: proc(registry: ^System_Schema_Registry) {
 		required_components = []string{"transform"},
 		stage = .Update,
 		domain = .Any,
+		map_scope_include = []string{"CCdemo"},
 		runtime_system = "BF_ECS.EntitySpawner",
 		fields = []Core.Component_Field_Desc {
 			Core.component_field_string("target_archetype", "Target Archetype", .String, "human-character"),

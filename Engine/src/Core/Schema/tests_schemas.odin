@@ -43,6 +43,10 @@ schema_registry_registers_builtins_and_archetype :: proc(t: ^testing.T) {
 	if movement != nil {
 		testing.expect_value(t, len(movement.required_components), 3)
 		testing.expect_value(t, movement.default_enabled, true)
+		testing.expect_value(t, len(movement.map_scope_include), 1)
+		if len(movement.map_scope_include) == 1 {
+			testing.expect_value(t, movement.map_scope_include[0], "CCdemo")
+		}
 	}
 
 	archetype := archetype_find(&registry.archetypes, "human-character")

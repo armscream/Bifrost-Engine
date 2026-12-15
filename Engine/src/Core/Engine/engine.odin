@@ -112,6 +112,9 @@ init :: proc(app: ^Core.Engine_App_Interface, run_editor: bool) -> bool {
 	if !registry_init_with_rollback(&rollback, rawptr(&Core.GLOBAL_RESOURCE_REGISTRY), context.allocator, .RK_Resource) do return false
 	if !registry_init_with_rollback(&rollback, rawptr(&Core.GLOBAL_EVENT_REGISTRY), context.allocator, .RK_Event) do return false
 
+	if !Core.engine_map_state_register(&Core.GLOBAL_SERVICE_REGISTRY) {
+		log.warn("[Engine] map state service registration failed")
+	}
 	Core.engine_quit_providers_init()
 
 	if !component_manager_load_project(&GLOBAL_MODULE_MANAGER, Core.GLOBAL_PROJECT_SETTINGS.modules) do return false
@@ -373,6 +376,9 @@ run :: proc() {
 			GLOBAL_SCHEDULER_SERVICE.wait(GLOBAL_SCHEDULER_SERVICE)
 		}
 
+		// Safe main-thread point: all workers have quiesced for this frame.
+		Core.engine_map_travel_pump()
+
 		if GLOBAL_APP_INTERFACE != nil && GLOBAL_APP_INTERFACE.on_present != nil {
 			GLOBAL_APP_INTERFACE.on_present(dt, frame_index)
 		}
@@ -555,11 +561,13 @@ scheduler_collect_manager :: proc(
 	for component, _ in hm.iterate(&it) {
 		for reg_sys in component.registration.systems {
 			if !system_runs_in_build(reg_sys.info) do continue
+			info := reg_sys.info
+			Core.engine_system_scope_apply(reg_sys.name, &info)
 			slot := next_id^ - 1
 			combined[slot] = Core.System_Entry {
 				name     = reg_sys.name,
 				callback = reg_sys.execute,
-				info     = reg_sys.info,
+				info     = info,
 				id       = Core.System_ID(next_id^),
 			}
 			name_index^[reg_sys.name] = int(slot)
@@ -628,6 +636,7 @@ scheduler_build :: proc() -> bool {
 
 	for &sys, _ in game_systems {
 		if !system_runs_in_build(sys.info) do continue
+		Core.engine_system_scope_apply(sys.name, &sys.info)
 		sys.id = Core.System_ID(next_id)
 		combined[next_id - 1] = sys
 		name_index[sys.name] = int(next_id - 1)

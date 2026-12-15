@@ -56,6 +56,13 @@ Editor_Tool_Desc :: struct {
 	min_width:  f32,
 	build:      Editor_Tool_Build,
 	user:       rawptr,
+
+	// Optional map scope (appended). Empty include allows every map; a
+	// non-empty include list requires one of those maps; exclude always wins.
+	map_scope_include:       [^]Editor_String,
+	map_scope_include_count: u32,
+	map_scope_exclude:       [^]Editor_String,
+	map_scope_exclude_count: u32,
 }
 
 Editor_Dialog_Callback :: proc "c" (

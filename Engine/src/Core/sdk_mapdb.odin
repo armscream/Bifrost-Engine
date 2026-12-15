@@ -185,6 +185,35 @@ Map_DB_System_Info :: struct {
 	config_count:    u32,
 }
 
+Map_Travel_Status :: enum u32 {
+	Idle,
+	Loading,
+	Ready,
+	Swapping,
+	Failed,
+}
+
+Map_Travel_Load_Flag :: enum u8 {
+	Eager_Stream,
+}
+Map_Travel_Load_Flags :: bit_set[Map_Travel_Load_Flag; u8]
+
+Map_Travel_Options :: struct {
+	flags: Map_Travel_Load_Flags,
+}
+
+Map_Travel_Status_Info :: struct {
+	status:    Map_Travel_Status,
+	progress:  f32,
+	error:     Map_DB_Service_Error,
+	message:   string,
+	old_name:  string,
+	new_name:  string,
+	old_id:    u64,
+	new_id:    u64,
+	travel_id: u64,
+}
+
 // Map_DB_Terrain_Info is the read-back shape of the .bmap TERRAIN section (the
 // authored heightfield carried in the runtime document).
 Map_DB_Terrain_Info :: struct {
@@ -371,6 +400,14 @@ Map_DB_Service_ABI :: struct {
 	remove_system_attachment: proc(entity_index: u32, system_key: string) -> Map_DB_Service_Result,
 	system_count:             proc(entity_index: u32) -> u32,
 	system_at: proc(entity_index: u32, index: u32, out: ^Map_DB_System_Info) -> Map_DB_Service_Result,
+
+	// Async map travel + active map identity (appended to keep offsets valid).
+	active_map_name: proc() -> string,
+	active_map_id:   proc() -> u64,
+	travel_start:    proc(target: string, options: Map_Travel_Options) -> Map_DB_Service_Result,
+	travel_status:   proc(out: ^Map_Travel_Status_Info) -> bool,
+	travel_cancel:   proc() -> Map_DB_Service_Result,
+	travel_swap:     proc() -> Map_DB_Service_Result,
 }
 
 // map_db_service resolves the BF_MapDB.Service handle from the

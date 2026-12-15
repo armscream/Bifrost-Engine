@@ -71,6 +71,31 @@ engine_register_system :: proc(
 	return true
 }
 
+// engine_register_system_scoped registers a system that only runs while one of
+// `include` (or any map when empty) is active and none of `exclude` is active.
+engine_register_system_scoped :: proc(
+	name: string,
+	execute: proc(rawptr),
+	info: System_Info = {},
+	include: []string = nil,
+	exclude: []string = nil,
+) -> bool {
+	if !engine_register_system(name, execute, info) do return false
+	_ = engine_system_set_map_scope(name, include, exclude)
+	return true
+}
+
+// engine_system_scope_apply fills info's map scope from the shared table when
+// the system was configured through engine_system_set_map_scope. Called by the
+// engine scheduler collector.
+engine_system_scope_apply :: proc(name: string, info: ^System_Info) {
+	if info == nil do return
+	if inc, exc, found := engine_system_map_scope(name); found {
+		info.map_scope_include = inc
+		info.map_scope_exclude = exc
+	}
+}
+
 // engine_register_system_dependency adds an explicit before/after edge
 // between two game-registered systems. The IDs come back from
 // engine_register_system and are reassigned by the engine during the DAG

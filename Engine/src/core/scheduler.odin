@@ -33,11 +33,13 @@ System_Flag :: enum u8 {
 System_Flags :: bit_set[System_Flag; u8]
 
 System_Info :: struct {
-	read_mask:  Access_Mask,
-	write_mask: Access_Mask,
-	stage:      System_Stage,
-	domain:     System_Domain,
-	flags:      System_Flags,
+	read_mask:          Access_Mask,
+	write_mask:         Access_Mask,
+	stage:              System_Stage,
+	domain:             System_Domain,
+	flags:              System_Flags,
+	map_scope_include:  []string,
+	map_scope_exclude:  []string,
 }
 
 
