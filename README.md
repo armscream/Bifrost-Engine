@@ -24,6 +24,23 @@ this builds the rune.exe which you will need to build the engine and all modules
 - This will build all dependencies listed in project.toml for the configuration you are running, as well as the executable into the bin directory. It also copies the assets, config, and scripts folders into the bin directory. It is recommended to only have .odin files directly under /Project.
 - The HEADLESS profiles do not build `BF_GPU`, `BF_UI` or `BF_Editor` (nor editor-only extensions) and rewrite the copied `config/project.toml` to disable them, so the server never loads a GPU/UI DLL and Core's scheduler additionally drops any system carrying the `.GPU` flag before the DAG is compiled.
 
+### Testing and CI
+
+`./rune test` runs every package with `@(test)` procedures through
+`odin test <pkg> -define:ODIN_TEST_THREADS=1` and fails on the first broken
+suite. The package list lives in `Project/rbs/test_runner.odin` (scheduler,
+Core, asset formats, editor level, BF_ENet, BF_ECS, BF_MapDB,
+BF_Box3D_Physics, BF_GPU and BF_REP). Individual suites can be run directly:
+
+```sh
+odin test Engine/src/Modules/BF_REP -define:ODIN_TEST_THREADS=1
+odin test Engine/src/Modules/BF_GPU -define:ODIN_TEST_THREADS=1
+odin check Engine/src/Modules/BF_REP -no-entry-point
+```
+
+GitHub Actions (`.github/workflows/ci.yml`) checks the modules and runs the
+same suites on Ubuntu and Windows, plus a headless project check.
+
 ## Asset conversion (offline tool)
 
 The asset converter (Engine/src/Tools/asset_converter/) is a separate headless command-line tool that runs at import time, NOT at runtime. It converts glTF / GLB source assets into the engine's binary `.bmesh` format, applying the quantization / mesh-optimization / LOD settings from `Project/config/project.toml -> [renderer_settings]`.

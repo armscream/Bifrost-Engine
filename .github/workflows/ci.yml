@@ -1,0 +1,77 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          submodules: recursive
+
+      - name: Setup Odin
+        uses: laytan/setup-odin@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Setup MSVC
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Check modules
+        shell: bash
+        run: |
+          set -euo pipefail
+          odin check Engine/src/Modules/BF_ENet -no-entry-point
+          odin check Engine/src/Modules/BF_ECS -no-entry-point
+          odin check Engine/src/Modules/BF_MapDB -no-entry-point
+          odin check Engine/src/Modules/BF_Box3D_Physics -no-entry-point
+          odin check Engine/src/Modules/BF_GPU -no-entry-point
+          odin check Engine/src/Modules/BF_REP -no-entry-point
+
+      - name: Run module tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          for pkg in \
+            Engine/src/Modules/BF_DAG \
+            Engine/src/Core \
+            Engine/src/Shared/Asset_Formats \
+            Engine/src/Extensions/BF_Editor_Level \
+            Engine/src/Modules/BF_ENet \
+            Engine/src/Modules/BF_ECS \
+            Engine/src/Modules/BF_MapDB \
+            Engine/src/Modules/BF_Box3D_Physics \
+            Engine/src/Modules/BF_GPU \
+            Engine/src/Modules/BF_REP; do
+            echo "::group::$pkg"
+            odin test "$pkg" -define:ODIN_TEST_THREADS=1
+            echo "::endgroup::"
+          done
+
+      - name: Check headless project
+        shell: bash
+        run: odin check Project -no-entry-point -define:BF_HEADLESS=true

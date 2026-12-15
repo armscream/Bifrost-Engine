@@ -16,12 +16,18 @@ TEST_PACKAGES := []string {
 	"../../Engine/src/Core",
 	"../../Engine/src/Shared/Asset_Formats",
 	"../../Engine/src/Extensions/BF_Editor_Level",
+	"../../Engine/src/Modules/BF_ENet",
+	"../../Engine/src/Modules/BF_ECS",
+	"../../Engine/src/Modules/BF_MapDB",
+	"../../Engine/src/Modules/BF_Box3D_Physics",
+	"../../Engine/src/Modules/BF_GPU",
+	"../../Engine/src/Modules/BF_REP",
 }
 
 run_tests :: proc() -> bool {
 	all_ok := true
 	for pkg in TEST_PACKAGES {
-		cmd := fmt.aprintf("odin test %s", pkg)
+		cmd := fmt.aprintf("odin test %s -define:ODIN_TEST_THREADS=1", pkg)
 		fmt.printfln("\n[test] %s", cmd)
 
 		if err := rbs.run_script(cmd); err != nil {
