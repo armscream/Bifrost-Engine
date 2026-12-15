@@ -53,6 +53,13 @@ Net_Error :: enum {
 	Backend_Unavailable,
 	Send_Failed,
 	Out_Of_Memory,
+	Resolve_Failed,
+	Invalid_Address,
+	Protocol_Mismatch,
+	Admission_Rejected,
+	Backpressure,
+	Queue_Full,
+	Not_Supported,
 }
 
 Net_Disconnect_Reason :: enum u8 {
@@ -66,12 +73,24 @@ Net_Disconnect_Reason :: enum u8 {
 	Encryption_Failed,
 	Timeout,
 	Connect_Failed,
+	Protocol_Mismatch,
+	Schema_Mismatch,
+	Password_Required,
+	Server_Full,
+	Admission_Timeout,
+	Malformed_Packet,
 }
 
 Net_Event_Kind :: enum u8 {
 	Connected,
 	Disconnected,
 	Message,
+}
+
+Net_Query_Response_Event :: struct {
+	connection: Net_Connection_ID,
+	// Owned by the caller; free with net_query_response_destroy.
+	payload:    []u8,
 }
 
 Net_Event :: struct {
@@ -82,6 +101,50 @@ Net_Event :: struct {
 	// Owned by the caller for .Message events; free with net_event_destroy or
 	// `delete(payload, transport_allocator)`.
 	payload:    []u8,
+}
+
+Net_Simulation_Settings :: struct {
+	// Application-visible fault rates in 0..1. Loopback applies these to its
+	// deterministic scheduler; GNS maps them to its fake-packet config when
+	// per-connection config bindings are available.
+	loss:        f32,
+	lag_ms:      u32,
+	jitter_ms:   u32,
+	reorder:     f32,
+	duplicate:   f32,
+}
+
+Net_Connection_State :: enum u8 {
+	Connecting,
+	Connected,
+	Closed,
+}
+
+Net_Connection_Info :: struct {
+	state:                        Net_Connection_State,
+	remote_address:               [64]u8,
+	remote_address_len:           u8,
+	ping_ms:                      i32,
+	send_rate_bytes_per_second:   i32,
+	pending_unreliable_bytes:     i32,
+	pending_reliable_bytes:       i32,
+	sent_unacked_reliable_bytes:  i32,
+	queued_bytes:                 i32,
+	rtt_us:                       i64,
+	user_data:                    i64,
+}
+
+Net_Transport_Stats :: struct {
+	messages_sent:         u64,
+	bytes_sent:            u64,
+	messages_received:     u64,
+	bytes_received:        u64,
+	messages_dropped:      u64,
+	connections_accepted:  u64,
+	connections_rejected:  u64,
+	admission_rejections:  u64,
+	queries_handled:       u64,
+	queries_rate_limited:  u64,
 }
 
 Net_Transport_Settings :: struct {
@@ -107,20 +170,34 @@ Net_Transport_Settings :: struct {
 	// Optional path/name of the GameNetworkingSockets shared library for the
 	// GNS backend. Empty tries the platform default names.
 	gns_library:             string,
+	// GNS owns encryption/authentication in the production backend. Set true
+	// only for explicit local/dev deployments that opt out of encryption.
+	gns_allow_unencrypted:   bool,
+	// Optional application-level admission handshake.
+	admission:               Net_Admission_Settings,
+	// Optional server metadata query responder/client framing.
+	query:                   Net_Query_Settings,
+	// Optional simulated-network faults for editor/dev testing.
+	simulation:              Net_Simulation_Settings,
+	// Native backend outbound queue caps (0 = backend/library default).
+	max_queued_messages:     u32,
+	max_queued_bytes:        u32,
 }
 
 NET_TRANSPORT_DEFAULT_SETTINGS :: Net_Transport_Settings {
-	backend               = .Loopback,
-	role                  = .Server,
-	max_connections       = 64,
-	mtu                   = 1200,
-	max_message_size      = 512 * 1024,
-	handshake_retry_ms    = 100,
-	handshake_timeout_ms  = 5000,
-	retransmit_ms         = 75,
-	connection_timeout_ms = 15000,
-	heartbeat_ms          = 1000,
-	reassembly_timeout_ms = 2000,
+	backend                 = .Loopback,
+	role                    = .Server,
+	max_connections         = 64,
+	mtu                     = 1200,
+	max_message_size        = 512 * 1024,
+	handshake_retry_ms      = 100,
+	handshake_timeout_ms    = 5000,
+	retransmit_ms           = 75,
+	connection_timeout_ms   = 15000,
+	heartbeat_ms            = 1000,
+	reassembly_timeout_ms   = 2000,
+	max_queued_messages     = 1024,
+	max_queued_bytes        = 4 * 1024 * 1024,
 }
 
 // ============================================================================
@@ -131,13 +208,16 @@ Raw_Event_Kind :: enum u8 {
 	Peer_Opened,
 	Peer_Closed,
 	Datagram,
+	Message,
 }
 
 Raw_Event :: struct {
-	kind: Raw_Event_Kind,
-	peer: Raw_Peer,
+	kind:     Raw_Event_Kind,
+	peer:     Raw_Peer,
+	channel:  Net_Channel,
+	reason:   Net_Disconnect_Reason,
 	// Borrowed, valid until the next poll_event call on the same backend.
-	data: []u8,
+	data:     []u8,
 }
 
 Net_Backend_Interface :: struct {
@@ -147,8 +227,12 @@ Net_Backend_Interface :: struct {
 	listen:     proc(impl: rawptr, host: string, port: u16) -> bool,
 	connect:    proc(impl: rawptr, host: string, port: u16) -> Raw_Peer,
 	poll_event: proc(impl: rawptr, out_event: ^Raw_Event) -> bool,
-	send:       proc(impl: rawptr, peer: Raw_Peer, data: []u8) -> bool,
+	send:       proc(impl: rawptr, peer: Raw_Peer, channel: Net_Channel, data: []u8) -> bool,
 	close_peer: proc(impl: rawptr, peer: Raw_Peer),
+	update:     proc(impl: rawptr, now_ms: u64),
+	last_error: proc(impl: rawptr) -> (Net_Error, string),
+	connection_info: proc(impl: rawptr, peer: Raw_Peer, out_info: ^Net_Connection_Info) -> bool,
+	set_user_data: proc(impl: rawptr, peer: Raw_Peer, value: i64) -> bool,
 }
 
 // ============================================================================

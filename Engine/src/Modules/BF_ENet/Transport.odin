@@ -1,12 +1,11 @@
 // BF_ENet/Transport.odin
 //
-// BF_ENet transport protocol over a raw datagram backend. Implements:
-//   - two-way X25519 handshake with a derived XChaCha20-Poly1305 session key,
-//     optional pre-shared key authentication and replay protection
-//   - Reliable_Ordered, Unreliable_Sequenced and Unreliable_Unsequenced channels
-//   - reliable retransmission + cumulative/bitmap acknowledgements
-//   - MTU-bounded fragmentation and reassembly for all channels
-//   - server connection limits and handshake/connection timeouts
+// BF_ENet transport facade. The Loopback backend runs the custom BF_ENet
+// wire protocol (X25519 handshake, XChaCha20-Poly1305, channels, reliable
+// retransmission, MTU fragmentation) for deterministic tests/dev. The GNS
+// backend is a native message facade: GNS owns connection lifecycle,
+// reliability/ordering, encryption and framing, while BF_ENet adds channel
+// mapping, admission and server-query control frames.
 //
 // Time is supplied explicitly to `net_transport_update` so tests and the game
 // loop control cadence deterministically.
@@ -56,6 +55,17 @@ Net_Connection :: struct {
 	is_server:         bool,
 	state:             Net_Conn_State,
 	was_connected:     bool,
+	connected_emitted: bool,
+	admitted:          bool,
+	admission_state:   Net_Admission_State,
+	admission_deadline_ms: u64,
+	admission_reject_reason: Net_Disconnect_Reason,
+	pending_disconnect: bool,
+	pending_disconnect_reason: Net_Disconnect_Reason,
+	pending_disconnect_emit: bool,
+	user_data:         i64,
+	query_window_start_ms: u64,
+	query_count:       u32,
 	created_ms:        u64,
 	handshake_start_ms: u64,
 	last_recv_ms:      u64,
@@ -90,17 +100,67 @@ Net_Transport :: struct {
 	settings:           Net_Transport_Settings,
 	psk:                []u8,
 	backend:            Net_Backend_Interface,
+	native:             bool,
 	listening:          bool,
 	next_id:            u32,
 	connections:        map[Net_Connection_ID]^Net_Connection,
 	by_peer:            map[Raw_Peer]^Net_Connection,
 	events:             [dynamic]Net_Event,
+	event_head:         int,
+	query_responses:    [dynamic]Net_Query_Response_Event,
+	query_response_head: int,
 	scratch_plaintext:  [dynamic]u8,
 	scratch_receive:    [dynamic]u8,
 	scratch_wire:       [dynamic]u8,
+	scratch_frame:      [dynamic]u8,
+	scratch_control:    [dynamic]u8,
 	scratch_connections: [dynamic]^Net_Connection,
 	scratch_reassembly: [dynamic]Reassembly_Key,
+	admission_game_version: string,
+	admission_password:     string,
+	query_metadata:     Net_Server_Metadata,
+	last_error:         Net_Error,
+	last_error_message: [GNS_ERROR_MESSAGE_CAP]u8,
+	stats:              Net_Transport_Stats,
 	now_ms:             u64,
+}
+
+net_transport_frames_enabled :: #force_inline proc(transport: ^Net_Transport) -> bool {
+	return transport != nil &&
+	       (transport.settings.admission.enabled || transport.settings.query.enabled)
+}
+
+net_transport_set_error :: proc(transport: ^Net_Transport, err: Net_Error, message: string) {
+	if transport == nil do return
+	transport.last_error = err
+	transport.last_error_message = {}
+	if len(message) > 0 {
+		length := min(len(message), len(transport.last_error_message) - 1)
+		copy(transport.last_error_message[:length], transmute([]u8)message[:length])
+	}
+}
+
+net_transport_last_error :: proc(transport: ^Net_Transport) -> (Net_Error, string) {
+	if transport == nil do return .Bad_Input, "invalid transport"
+	if transport.last_error == .None do return .None, ""
+	return transport.last_error, string(cstring(&transport.last_error_message[0]))
+}
+
+@(private = "file")
+net_transport_backend_error :: proc(transport: ^Net_Transport) -> (Net_Error, string) {
+	if transport != nil && transport.backend.last_error != nil {
+		return transport.backend.last_error(transport.backend.impl)
+	}
+	return .None, ""
+}
+
+@(private = "file")
+net_events_append :: proc(transport: ^Net_Transport, event: Net_Event) {
+	if transport.event_head >= len(transport.events) {
+		clear(&transport.events)
+		transport.event_head = 0
+	}
+	append(&transport.events, event)
 }
 
 // ============================================================================
@@ -111,6 +171,15 @@ net_transport_init :: proc(
 	transport: ^Net_Transport,
 	settings: Net_Transport_Settings = NET_TRANSPORT_DEFAULT_SETTINGS,
 	allocator := context.allocator,
+) -> bool {
+	return net_transport_init_ex(transport, settings, allocator, nil)
+}
+
+net_transport_init_ex :: proc(
+	transport: ^Net_Transport,
+	settings: Net_Transport_Settings,
+	allocator: runtime.Allocator,
+	error_out: ^GNS_Runtime_Error = nil,
 ) -> bool {
 	if transport == nil do return false
 	if transport.allocator.procedure != nil do return false
@@ -124,23 +193,51 @@ net_transport_init :: proc(
 	if resolved.connection_timeout_ms == 0 do resolved.connection_timeout_ms = NET_TRANSPORT_DEFAULT_SETTINGS.connection_timeout_ms
 	if resolved.heartbeat_ms == 0 do resolved.heartbeat_ms = NET_TRANSPORT_DEFAULT_SETTINGS.heartbeat_ms
 	if resolved.reassembly_timeout_ms == 0 do resolved.reassembly_timeout_ms = NET_TRANSPORT_DEFAULT_SETTINGS.reassembly_timeout_ms
+	if resolved.max_queued_messages == 0 do resolved.max_queued_messages = NET_TRANSPORT_DEFAULT_SETTINGS.max_queued_messages
+	if resolved.max_queued_bytes == 0 do resolved.max_queued_bytes = NET_TRANSPORT_DEFAULT_SETTINGS.max_queued_bytes
 
 	transport^ = {}
 	transport.allocator = allocator
 	transport.settings = resolved
+	transport.native = resolved.backend == .GNS
 	if len(resolved.pre_shared_key) > 0 {
 		psk := make([]u8, len(resolved.pre_shared_key), allocator)
 		copy(psk, resolved.pre_shared_key)
 		transport.psk = psk
 		transport.settings.pre_shared_key = psk
 	}
+	if len(resolved.admission.game_version) > 0 {
+		text := make([]u8, len(resolved.admission.game_version), allocator)
+		copy(text, transmute([]u8)resolved.admission.game_version)
+		transport.admission_game_version = string(text)
+		transport.settings.admission.game_version = transport.admission_game_version
+	}
+	if len(resolved.admission.password) > 0 {
+		text := make([]u8, len(resolved.admission.password), allocator)
+		copy(text, transmute([]u8)resolved.admission.password)
+		transport.admission_password = string(text)
+		transport.settings.admission.password = transport.admission_password
+	}
+	if resolved.query.enabled {
+		cloned, cloned_ok := net_server_metadata_clone(resolved.query.metadata, allocator)
+		if !cloned_ok {
+			net_transport_cleanup_partial(transport)
+			return false
+		}
+		transport.query_metadata = cloned
+		transport.settings.query.metadata = cloned
+	}
 
 	backend_ok := false
-	switch settings.backend {
+	switch resolved.backend {
 	case .Loopback:
-		backend_ok = loopback_backend_create(settings.loopback_network, &transport.backend)
+		backend_ok = loopback_backend_create(resolved.loopback_network, &transport.settings, &transport.backend)
 	case .GNS:
-		backend_ok = gns_backend_create(settings.gns_library, allocator, &transport.backend)
+		backend_ok = gns_backend_create(&transport.settings, allocator, &transport.backend, error_out)
+		if !backend_ok {
+			net_transport_cleanup_partial(transport)
+			return false
+		}
 	}
 	if !backend_ok {
 		net_transport_cleanup_partial(transport)
@@ -151,9 +248,12 @@ net_transport_init :: proc(
 	transport.connections = make(map[Net_Connection_ID]^Net_Connection, allocator)
 	transport.by_peer = make(map[Raw_Peer]^Net_Connection, allocator)
 	transport.events = make([dynamic]Net_Event, 0, 32, allocator)
+	transport.query_responses = make([dynamic]Net_Query_Response_Event, 0, 4, allocator)
 	transport.scratch_plaintext = make([dynamic]u8, 0, 256, allocator)
 	transport.scratch_receive = make([dynamic]u8, 0, 256, allocator)
 	transport.scratch_wire = make([dynamic]u8, 0, 256, allocator)
+	transport.scratch_frame = make([dynamic]u8, 0, 256, allocator)
+	transport.scratch_control = make([dynamic]u8, 0, 256, allocator)
 	transport.scratch_connections = make([dynamic]^Net_Connection, 0, 16, allocator)
 	transport.scratch_reassembly = make([dynamic]Reassembly_Key, 0, 16, allocator)
 	return true
@@ -164,8 +264,19 @@ net_transport_cleanup_partial :: proc(transport: ^Net_Transport) {
 	if transport == nil do return
 	if transport.backend.destroy != nil {
 		transport.backend.destroy(transport.backend.impl)
+		transport.backend = {}
 	}
 	if transport.psk != nil do delete(transport.psk, transport.allocator)
+	if len(transport.admission_game_version) > 0 {
+		delete(transmute([]u8)transport.admission_game_version, transport.allocator)
+	}
+	if len(transport.admission_password) > 0 {
+		delete(transmute([]u8)transport.admission_password, transport.allocator)
+	}
+	if len(transport.query_metadata.server_name) > 0 || len(transport.query_metadata.map_key) > 0 ||
+	   len(transport.query_metadata.game_version) > 0 || len(transport.query_metadata.rules) > 0 {
+		net_server_metadata_destroy(&transport.query_metadata, transport.allocator)
+	}
 	transport^ = {}
 }
 
@@ -183,13 +294,33 @@ net_transport_destroy :: proc(transport: ^Net_Transport) {
 	delete(transport.scratch_plaintext)
 	delete(transport.scratch_receive)
 	delete(transport.scratch_wire)
-	for event in transport.events {
+	delete(transport.scratch_frame)
+	delete(transport.scratch_control)
+	for i in transport.event_head ..< len(transport.events) {
+		event := transport.events[i]
 		if event.payload != nil do delete(event.payload, transport.allocator)
 	}
 	delete(transport.events)
+	for i in transport.query_response_head ..< len(transport.query_responses) {
+		response := transport.query_responses[i]
+		if response.payload != nil do delete(response.payload, transport.allocator)
+	}
+	delete(transport.query_responses)
 	delete(transport.connections)
 	delete(transport.by_peer)
 	if transport.psk != nil do delete(transport.psk, transport.allocator)
+	if len(transport.admission_game_version) > 0 {
+		delete(transmute([]u8)transport.admission_game_version, transport.allocator)
+	}
+	if len(transport.admission_password) > 0 {
+		delete(transmute([]u8)transport.admission_password, transport.allocator)
+	}
+	transport.admission_game_version = ""
+	transport.admission_password = ""
+	if len(transport.query_metadata.server_name) > 0 || len(transport.query_metadata.map_key) > 0 ||
+	   len(transport.query_metadata.game_version) > 0 || len(transport.query_metadata.rules) > 0 {
+		net_server_metadata_destroy(&transport.query_metadata, transport.allocator)
+	}
 	if transport.backend.destroy != nil {
 		transport.backend.destroy(transport.backend.impl)
 	}
@@ -204,8 +335,17 @@ net_transport_listen :: proc(transport: ^Net_Transport, host: string, port: u16)
 	if transport == nil || transport.allocator.procedure == nil do return .Bad_Input
 	if transport.listening do return .Already_Started
 	if transport.backend.listen == nil do return .Backend_Unavailable
-	if !transport.backend.listen(transport.backend.impl, host, port) do return .Connect_Failed
+	if !transport.backend.listen(transport.backend.impl, host, port) {
+		err, message := net_transport_backend_error(transport)
+		if err == .None {
+			err = .Connect_Failed
+			message = "failed to listen"
+		}
+		net_transport_set_error(transport, err, message)
+		return err
+	}
 	transport.listening = true
+	transport.last_error = .None
 	return .None
 }
 
@@ -214,13 +354,22 @@ net_transport_connect :: proc(transport: ^Net_Transport, host: string, port: u16
 	if transport.backend.connect == nil do return .Backend_Unavailable
 	if len(transport.by_peer) > 0 do return .Already_Started
 	raw_peer := transport.backend.connect(transport.backend.impl, host, port)
-	if raw_peer == RAW_PEER_INVALID do return .Connect_Failed
+	if raw_peer == RAW_PEER_INVALID {
+		err, message := net_transport_backend_error(transport)
+		if err == .None {
+			err = .Connect_Failed
+			message = "failed to connect"
+		}
+		net_transport_set_error(transport, err, message)
+		return err
+	}
 	conn := net_connection_create(transport, raw_peer, false, .Await_Open)
 	if conn == nil do return .Out_Of_Memory
 	conn.id = net_allocate_connection_id(transport)
 	transport.connections[conn.id] = conn
 	conn.created_ms = transport.now_ms
 	conn.handshake_start_ms = transport.now_ms
+	transport.last_error = .None
 	return .None
 }
 
@@ -228,17 +377,27 @@ net_transport_connect :: proc(transport: ^Net_Transport, host: string, port: u16
 // Send
 // ============================================================================
 
-net_transport_send :: proc(
+@(private = "file")
+net_transport_send_prepared :: proc(
 	transport: ^Net_Transport,
-	connection: Net_Connection_ID,
+	conn: ^Net_Connection,
 	channel: Net_Channel,
 	payload: []u8,
 ) -> Net_Error {
-	if transport == nil || transport.allocator.procedure == nil do return .Bad_Input
-	if connection == NET_CONNECTION_INVALID do return .Not_Connected
 	if len(payload) > int(transport.settings.max_message_size) do return .Too_Large
-	conn, exists := transport.connections[connection]
-	if !exists || conn == nil || conn.state != .Connected || !conn.key_ready do return .Not_Connected
+	if transport.native {
+		if !transport.backend.send(transport.backend.impl, conn.raw_peer, channel, payload) {
+			err, message := net_transport_backend_error(transport)
+			if err == .None {
+				err = .Send_Failed
+				message = "backend send failed"
+			}
+			net_transport_set_error(transport, err, message)
+			return err
+		}
+		conn.last_send_ms = transport.now_ms
+		return .None
+	}
 
 	now := transport.now_ms
 	switch channel {
@@ -263,6 +422,73 @@ net_transport_send :: proc(
 	return .None
 }
 
+@(private = "file")
+net_transport_send_control :: proc(
+	transport: ^Net_Transport,
+	conn: ^Net_Connection,
+	kind: Net_Frame_Kind,
+	control_payload: []u8,
+) -> Net_Error {
+	if !net_frame_encode(&transport.scratch_frame, kind, control_payload) do return .Out_Of_Memory
+	return net_transport_send_prepared(transport, conn, .Reliable_Ordered, transport.scratch_frame[:])
+}
+
+net_transport_send :: proc(
+	transport: ^Net_Transport,
+	connection: Net_Connection_ID,
+	channel: Net_Channel,
+	payload: []u8,
+) -> Net_Error {
+	if transport == nil || transport.allocator.procedure == nil do return .Bad_Input
+	if connection == NET_CONNECTION_INVALID do return .Not_Connected
+	if len(payload) > int(transport.settings.max_message_size) do return .Too_Large
+	conn, exists := transport.connections[connection]
+	if !exists || conn == nil || conn.state != .Connected || !conn.admitted {
+		return .Not_Connected
+	}
+	if !transport.native && !conn.key_ready do return .Not_Connected
+
+	out_payload := payload
+	if net_transport_frames_enabled(transport) {
+		if len(payload) + NET_FRAME_HEADER_SIZE > int(transport.settings.max_message_size) do return .Too_Large
+		if !net_frame_encode(&transport.scratch_frame, .Data, payload) do return .Out_Of_Memory
+		out_payload = transport.scratch_frame[:]
+	}
+	err := net_transport_send_prepared(transport, conn, channel, out_payload)
+	if err == .None {
+		transport.stats.messages_sent += 1
+		transport.stats.bytes_sent += u64(len(payload))
+	}
+	return err
+}
+
+net_transport_send_server_query :: proc(
+	transport: ^Net_Transport,
+	connection: Net_Connection_ID,
+) -> Net_Error {
+	if transport == nil || connection == NET_CONNECTION_INVALID do return .Bad_Input
+	conn, exists := transport.connections[connection]
+	if !exists || conn == nil || conn.state != .Connected do return .Not_Connected
+	if !server_query_encode_request(&transport.scratch_control) do return .Out_Of_Memory
+	return net_transport_send_control(transport, conn, .Query_Request, transport.scratch_control[:])
+}
+
+net_transport_set_server_metadata :: proc(
+	transport: ^Net_Transport,
+	metadata: Net_Server_Metadata,
+) -> bool {
+	if transport == nil || transport.allocator.procedure == nil do return false
+	cloned, ok := net_server_metadata_clone(metadata, transport.allocator)
+	if !ok do return false
+	if len(transport.query_metadata.server_name) > 0 || len(transport.query_metadata.map_key) > 0 ||
+	   len(transport.query_metadata.game_version) > 0 || len(transport.query_metadata.rules) > 0 {
+		net_server_metadata_destroy(&transport.query_metadata, transport.allocator)
+	}
+	transport.query_metadata = cloned
+	transport.settings.query.metadata = cloned
+	return true
+}
+
 net_transport_close :: proc(
 	transport: ^Net_Transport,
 	connection: Net_Connection_ID,
@@ -276,18 +502,54 @@ net_transport_close :: proc(
 }
 
 // ============================================================================
-// Events / queries
+// Events / queries / info
 // ============================================================================
 
 net_transport_poll_event :: proc(transport: ^Net_Transport, out_event: ^Net_Event) -> bool {
 	if transport == nil || out_event == nil do return false
-	if len(transport.events) == 0 do return false
-	out_event^ = transport.events[0]
-	ordered_remove(&transport.events, 0)
+	if transport.event_head >= len(transport.events) {
+		if len(transport.events) > 0 {
+			clear(&transport.events)
+			transport.event_head = 0
+		}
+		return false
+	}
+	out_event^ = transport.events[transport.event_head]
+	transport.events[transport.event_head] = {}
+	transport.event_head += 1
 	return true
 }
 
 net_event_destroy :: proc(transport: ^Net_Transport, event: ^Net_Event) {
+	if transport == nil || event == nil do return
+	if event.payload != nil {
+		delete(event.payload, transport.allocator)
+		event.payload = nil
+	}
+}
+
+net_transport_poll_query_response :: proc(
+	transport: ^Net_Transport,
+	out_event: ^Net_Query_Response_Event,
+) -> bool {
+	if transport == nil || out_event == nil do return false
+	if transport.query_response_head >= len(transport.query_responses) {
+		if len(transport.query_responses) > 0 {
+			clear(&transport.query_responses)
+			transport.query_response_head = 0
+		}
+		return false
+	}
+	out_event^ = transport.query_responses[transport.query_response_head]
+	transport.query_responses[transport.query_response_head] = {}
+	transport.query_response_head += 1
+	return true
+}
+
+net_query_response_destroy :: proc(
+	transport: ^Net_Transport,
+	event: ^Net_Query_Response_Event,
+) {
 	if transport == nil || event == nil do return
 	if event.payload != nil {
 		delete(event.payload, transport.allocator)
@@ -304,7 +566,7 @@ net_transport_connected_count :: proc(transport: ^Net_Transport) -> int {
 	if transport == nil do return 0
 	count := 0
 	for _, conn in transport.by_peer {
-		if conn.state == .Connected do count += 1
+		if conn.state == .Connected && conn.admitted do count += 1
 	}
 	return count
 }
@@ -312,7 +574,47 @@ net_transport_connected_count :: proc(transport: ^Net_Transport) -> int {
 net_transport_is_connected :: proc(transport: ^Net_Transport, connection: Net_Connection_ID) -> bool {
 	if transport == nil do return false
 	conn, exists := transport.connections[connection]
-	return exists && conn != nil && conn.state == .Connected
+	return exists && conn != nil && conn.state == .Connected && conn.admitted
+}
+
+net_transport_connection_info :: proc(
+	transport: ^Net_Transport,
+	connection: Net_Connection_ID,
+) -> (info: Net_Connection_Info, ok: bool) {
+	if transport == nil || connection == NET_CONNECTION_INVALID do return {}, false
+	conn, exists := transport.connections[connection]
+	if !exists || conn == nil do return {}, false
+	if transport.backend.connection_info != nil {
+		if transport.backend.connection_info(transport.backend.impl, conn.raw_peer, &info) {
+			info.user_data = conn.user_data
+			return info, true
+		}
+	}
+	info.state = .Closed
+	if conn.state == .Connected do info.state = .Connected
+	else if conn.state != .Dead do info.state = .Connecting
+	info.user_data = conn.user_data
+	return info, true
+}
+
+net_transport_set_connection_user_data :: proc(
+	transport: ^Net_Transport,
+	connection: Net_Connection_ID,
+	value: i64,
+) -> bool {
+	if transport == nil || connection == NET_CONNECTION_INVALID do return false
+	conn, exists := transport.connections[connection]
+	if !exists || conn == nil do return false
+	conn.user_data = value
+	if transport.backend.set_user_data != nil {
+		return transport.backend.set_user_data(transport.backend.impl, conn.raw_peer, value)
+	}
+	return true
+}
+
+net_transport_stats :: proc(transport: ^Net_Transport) -> Net_Transport_Stats {
+	if transport == nil do return {}
+	return transport.stats
 }
 
 // ============================================================================
@@ -322,6 +624,9 @@ net_transport_is_connected :: proc(transport: ^Net_Transport, connection: Net_Co
 net_transport_update :: proc(transport: ^Net_Transport, now_ms: u64) -> bool {
 	if transport == nil || transport.allocator.procedure == nil do return false
 	transport.now_ms = now_ms
+	if transport.backend.update != nil {
+		transport.backend.update(transport.backend.impl, now_ms)
+	}
 
 	raw_event: Raw_Event
 	for guard in 0 ..< 8192 {
@@ -332,17 +637,44 @@ net_transport_update :: proc(transport: ^Net_Transport, now_ms: u64) -> bool {
 	clear(&transport.scratch_connections)
 	for _, conn in transport.by_peer do append(&transport.scratch_connections, conn)
 	for conn in transport.scratch_connections {
+		if conn.state == .Dead || !conn.pending_disconnect do continue
+		net_disconnect_connection(transport, conn, conn.pending_disconnect_reason, conn.pending_disconnect_emit)
+	}
+	clear(&transport.scratch_connections)
+	for _, conn in transport.by_peer do append(&transport.scratch_connections, conn)
+	for conn in transport.scratch_connections {
 		if conn.state == .Dead do continue
-		net_transport_tick_connection(transport, conn, now_ms)
+		if transport.native {
+			net_transport_tick_native_connection(transport, conn, now_ms)
+		} else {
+			net_transport_tick_connection(transport, conn, now_ms)
+		}
 	}
 	clear(&transport.scratch_connections)
 	return true
 }
 
 @(private = "file")
+net_transport_tick_native_connection :: proc(transport: ^Net_Transport, conn: ^Net_Connection, now_ms: u64) {
+	if transport == nil || conn == nil do return
+	if transport.settings.admission.enabled && conn.was_connected && !conn.admitted && conn.state == .Connected {
+		if now_ms >= conn.admission_deadline_ms {
+			net_disconnect_connection(transport, conn, .Admission_Timeout, conn.connected_emitted || !conn.is_server)
+		}
+	}
+}
+
+@(private = "file")
 net_transport_tick_connection :: proc(transport: ^Net_Transport, conn: ^Net_Connection, now_ms: u64) {
 	if transport == nil || conn == nil do return
 	settings := &transport.settings
+
+	if settings.admission.enabled && conn.was_connected && !conn.admitted && conn.state == .Connected {
+		if now_ms >= conn.admission_deadline_ms {
+			net_disconnect_connection(transport, conn, .Admission_Timeout, conn.connected_emitted || !conn.is_server)
+			return
+		}
+	}
 
 	// Reassembly timeout cleanup.
 	clear(&transport.scratch_reassembly)
@@ -485,6 +817,21 @@ net_reassembly_destroy :: proc(transport: ^Net_Transport, state: ^Reassembly_Sta
 }
 
 @(private = "file")
+net_connection_request_disconnect :: proc(
+	transport: ^Net_Transport,
+	conn: ^Net_Connection,
+	reason: Net_Disconnect_Reason,
+	emit_event: bool,
+) {
+	_ = transport
+	if conn == nil || conn.state == .Dead do return
+	if conn.pending_disconnect do return
+	conn.pending_disconnect = true
+	conn.pending_disconnect_reason = reason
+	conn.pending_disconnect_emit = emit_event
+}
+
+@(private = "file")
 net_disconnect_connection :: proc(
 	transport: ^Net_Transport,
 	conn: ^Net_Connection,
@@ -493,9 +840,9 @@ net_disconnect_connection :: proc(
 ) {
 	if transport == nil || conn == nil || conn.state == .Dead do return
 	conn.state = .Dead
-	emit := emit_event && (conn.was_connected || (!conn.is_server && conn.id != NET_CONNECTION_INVALID))
+	emit := emit_event && (conn.connected_emitted || (!conn.is_server && conn.id != NET_CONNECTION_INVALID))
 	if emit {
-		append(&transport.events, Net_Event{
+		net_events_append(transport, Net_Event{
 			kind       = .Disconnected,
 			connection = conn.id,
 			reason     = reason,
@@ -508,16 +855,71 @@ net_disconnect_connection :: proc(
 }
 
 @(private = "file")
+net_emit_connected :: proc(transport: ^Net_Transport, conn: ^Net_Connection) {
+	if transport == nil || conn == nil || conn.connected_emitted do return
+	conn.connected_emitted = true
+	transport.stats.connections_accepted += 1
+	net_events_append(transport, Net_Event{
+		kind       = .Connected,
+		connection = conn.id,
+	})
+}
+
+@(private = "file")
+net_connection_send_admission_hello :: proc(transport: ^Net_Transport, conn: ^Net_Connection) -> bool {
+	hello := Net_Admission_Hello{
+		protocol_version = transport.settings.admission.protocol_version,
+		schema_hash      = transport.settings.admission.schema_hash,
+		game_version     = transport.settings.admission.game_version,
+		password         = transport.settings.admission.password,
+	}
+	if !net_admission_hello_encode(&transport.scratch_control, hello) do return false
+	return net_transport_send_control(transport, conn, .Admission_Hello, transport.scratch_control[:]) == .None
+}
+
+@(private = "file")
+net_connection_send_admission_accept :: proc(transport: ^Net_Transport, conn: ^Net_Connection) -> bool {
+	accept := Net_Admission_Accept{
+		protocol_version = transport.settings.admission.protocol_version,
+		schema_hash      = transport.settings.admission.schema_hash,
+	}
+	if !net_admission_accept_encode(&transport.scratch_control, accept) do return false
+	return net_transport_send_control(transport, conn, .Admission_Accept, transport.scratch_control[:]) == .None
+}
+
+@(private = "file")
+net_connection_send_admission_reject :: proc(
+	transport: ^Net_Transport,
+	conn: ^Net_Connection,
+	reason: Net_Disconnect_Reason,
+	message: string,
+) -> bool {
+	reject := Net_Admission_Reject{reason = reason, message = message}
+	if !net_admission_reject_encode(&transport.scratch_control, reject) do return false
+	return net_transport_send_control(transport, conn, .Admission_Reject, transport.scratch_control[:]) == .None
+}
+
+@(private = "file")
 net_connection_mark_connected :: proc(transport: ^Net_Transport, conn: ^Net_Connection, now_ms: u64) {
 	if transport == nil || conn == nil do return
 	if conn.was_connected do return
 	conn.state = .Connected
 	conn.was_connected = true
 	conn.last_recv_ms = now_ms
-	append(&transport.events, Net_Event{
-		kind       = .Connected,
-		connection = conn.id,
-	})
+	if transport.settings.admission.enabled {
+		conn.admitted = false
+		conn.admission_deadline_ms = now_ms + u64(transport.settings.handshake_timeout_ms)
+		if conn.is_server {
+			conn.admission_state = .Await_Hello
+		} else {
+			conn.admission_state = .Await_Accept
+			_ = net_connection_send_admission_hello(transport, conn)
+		}
+		return
+	}
+	conn.admitted = true
+	conn.admission_state = .Accepted
+	net_emit_connected(transport, conn)
 }
 
 @(private = "file")
@@ -527,8 +929,10 @@ net_emit_message :: proc(
 	channel: Net_Channel,
 	payload: []u8,
 ) {
+	transport.stats.messages_received += 1
+	transport.stats.bytes_received += u64(len(payload))
 	if payload == nil {
-		append(&transport.events, Net_Event{
+		net_events_append(transport, Net_Event{
 			kind       = .Message,
 			connection = conn.id,
 			channel    = channel,
@@ -536,12 +940,194 @@ net_emit_message :: proc(
 		})
 		return
 	}
-	append(&transport.events, Net_Event{
+	net_events_append(transport, Net_Event{
 		kind       = .Message,
 		connection = conn.id,
 		channel    = channel,
 		payload    = payload,
 	})
+}
+
+@(private = "file")
+net_emit_query_response :: proc(transport: ^Net_Transport, conn: ^Net_Connection, payload: []u8) {
+	owned := make([]u8, len(payload), transport.allocator)
+	if len(payload) > 0 do copy(owned, payload)
+	if transport.query_response_head >= len(transport.query_responses) {
+		clear(&transport.query_responses)
+		transport.query_response_head = 0
+	}
+	append(&transport.query_responses, Net_Query_Response_Event{
+		connection = conn.id,
+		payload    = owned,
+	})
+}
+
+@(private = "file")
+net_transport_server_admitted_count :: proc(transport: ^Net_Transport) -> int {
+	count := 0
+	for _, conn in transport.by_peer {
+		if conn != nil && conn.is_server && conn.state == .Connected && conn.admitted do count += 1
+	}
+	return count
+}
+
+@(private = "file")
+net_connection_handle_admission_hello :: proc(
+	transport: ^Net_Transport,
+	conn: ^Net_Connection,
+	control: []u8,
+) {
+	if transport == nil || conn == nil || !conn.is_server || conn.admission_state != .Await_Hello do return
+	hello, decoded := net_admission_hello_decode(control)
+	if !decoded {
+		transport.stats.admission_rejections += 1
+	                                    transport.stats.connections_rejected += 1
+		_ = net_connection_send_admission_reject(transport, conn, .Malformed_Packet, "malformed admission request")
+		net_connection_request_disconnect(transport, conn, .Malformed_Packet, false)
+		return
+	}
+	valid, reason, message := net_admission_validate(&transport.settings.admission, &hello)
+	if valid && transport.settings.max_connections > 0 {
+		if net_transport_server_admitted_count(transport) >= int(transport.settings.max_connections) {
+			valid = false
+			reason = .Server_Full
+			message = "server full"
+		}
+	}
+	if !valid {
+		transport.stats.admission_rejections += 1
+		transport.stats.connections_rejected += 1
+		_ = net_connection_send_admission_reject(transport, conn, reason, message)
+		net_connection_request_disconnect(transport, conn, reason, false)
+		return
+	}
+	conn.admission_state = .Accepted
+	conn.admitted = true
+	_ = net_connection_send_admission_accept(transport, conn)
+	net_emit_connected(transport, conn)
+}
+
+@(private = "file")
+net_connection_handle_admission_accept :: proc(
+	transport: ^Net_Transport,
+	conn: ^Net_Connection,
+	control: []u8,
+) {
+	if transport == nil || conn == nil || conn.is_server || conn.admission_state != .Await_Accept do return
+	accept, decoded := net_admission_accept_decode(control)
+	if !decoded || accept.protocol_version != transport.settings.admission.protocol_version ||
+	   accept.schema_hash != transport.settings.admission.schema_hash {
+		conn.admission_reject_reason = .Handshake_Rejected
+		net_connection_request_disconnect(transport, conn, .Handshake_Rejected, true)
+		return
+	}
+	conn.admission_state = .Accepted
+	conn.admitted = true
+	net_emit_connected(transport, conn)
+}
+
+@(private = "file")
+net_connection_handle_admission_reject :: proc(
+	transport: ^Net_Transport,
+	conn: ^Net_Connection,
+	control: []u8,
+) {
+	if transport == nil || conn == nil || conn.is_server || conn.admission_state != .Await_Accept do return
+	reject, decoded := net_admission_reject_decode(control)
+	reason := Net_Disconnect_Reason.Handshake_Rejected
+	if decoded do reason = reject.reason
+	conn.admission_reject_reason = reason
+	conn.admission_state = .Rejected
+	transport.stats.admission_rejections += 1
+	transport.stats.connections_rejected += 1
+	net_connection_request_disconnect(transport, conn, reason, true)
+}
+
+@(private = "file")
+net_connection_handle_query_request :: proc(
+	transport: ^Net_Transport,
+	conn: ^Net_Connection,
+	control: []u8,
+	now_ms: u64,
+) {
+	if transport == nil || conn == nil || !transport.settings.query.enabled do return
+	protocol_version, decoded := server_query_decode_request(control)
+	if !decoded || protocol_version != NET_QUERY_PROTOCOL_VERSION {
+		transport.stats.messages_dropped += 1
+		return
+	}
+	limit := transport.settings.query.rate_limit_per_second
+	if limit == 0 do limit = 8
+	if conn.query_window_start_ms == 0 || now_ms >= conn.query_window_start_ms + 1000 {
+		conn.query_window_start_ms = now_ms
+		conn.query_count = 0
+	}
+	if conn.query_count >= limit {
+		transport.stats.queries_rate_limited += 1
+		return
+	}
+	conn.query_count += 1
+	if !server_query_encode_response(&transport.scratch_control, transport.query_metadata) {
+		transport.stats.messages_dropped += 1
+		return
+	}
+	if net_transport_send_control(transport, conn, .Query_Response, transport.scratch_control[:]) == .None {
+		transport.stats.queries_handled += 1
+	}
+}
+
+@(private = "file")
+net_deliver_complete_message :: proc(
+	transport: ^Net_Transport,
+	conn: ^Net_Connection,
+	channel: Net_Channel,
+	payload: []u8,
+	owned: bool,
+	now_ms: u64,
+) {
+	if transport == nil || conn == nil do return
+
+	if !net_transport_frames_enabled(transport) {
+		if owned {
+			net_emit_message(transport, conn, channel, payload)
+		} else {
+			owned_copy := make([]u8, len(payload), transport.allocator)
+			if len(payload) > 0 do copy(owned_copy, payload)
+			net_emit_message(transport, conn, channel, owned_copy)
+		}
+		return
+	}
+
+	kind, control, decoded := net_frame_decode(payload)
+	if !decoded {
+		conn.packets_dropped += 1
+		transport.stats.messages_dropped += 1
+		if owned && payload != nil do delete(payload, transport.allocator)
+		return
+	}
+	switch kind {
+	case .Data:
+		if !conn.admitted || conn.admission_state != .Accepted {
+			transport.stats.messages_dropped += 1
+		} else {
+			copy_payload := make([]u8, len(control), transport.allocator)
+			if len(control) > 0 do copy(copy_payload, control)
+			net_emit_message(transport, conn, channel, copy_payload)
+		}
+	case .Admission_Hello:
+		net_connection_handle_admission_hello(transport, conn, control)
+	case .Admission_Accept:
+		net_connection_handle_admission_accept(transport, conn, control)
+	case .Admission_Reject:
+		net_connection_handle_admission_reject(transport, conn, control)
+	case .Query_Request:
+		net_connection_handle_query_request(transport, conn, control, now_ms)
+	case .Query_Response:
+		if transport.settings.query.enabled {
+			net_emit_query_response(transport, conn, control)
+		}
+	}
+	if owned && payload != nil do delete(payload, transport.allocator)
 }
 
 // ============================================================================
@@ -557,6 +1143,22 @@ net_transport_process_raw_event :: proc(
 	if transport == nil || event == nil do return
 	switch event.kind {
 	case .Peer_Opened:
+		if transport.native {
+			conn, exists := transport.by_peer[event.peer]
+			if !exists || conn == nil {
+				if transport.settings.role != .Server do return
+				conn = net_connection_create(transport, event.peer, true, .Await_Open)
+				if conn == nil do return
+				conn.created_ms = now_ms
+				conn.handshake_start_ms = now_ms
+				conn.last_recv_ms = now_ms
+				conn.last_send_ms = now_ms
+				conn.id = net_allocate_connection_id(transport)
+				transport.connections[conn.id] = conn
+			}
+			net_connection_mark_connected(transport, conn, now_ms)
+			return
+		}
 		if transport.settings.role == .Server {
 			if _, exists := transport.by_peer[event.peer]; exists do return
 			conn := net_connection_create(transport, event.peer, true, .Await_Hello)
@@ -576,16 +1178,25 @@ net_transport_process_raw_event :: proc(
 		conn, exists := transport.by_peer[event.peer]
 		if !exists || conn == nil do return
 		reason := Net_Disconnect_Reason.Remote_Close
-		emit := conn.was_connected
+		if event.reason != .None do reason = event.reason
+		if conn.admission_reject_reason != .None do reason = conn.admission_reject_reason
+		emit := conn.connected_emitted
 		if !conn.was_connected && !conn.is_server {
 			reason = .Connect_Failed
 			emit = true
 		}
+		if !conn.is_server do emit = true
 		net_disconnect_connection(transport, conn, reason, emit)
 	case .Datagram:
 		conn, exists := transport.by_peer[event.peer]
 		if !exists || conn == nil do return
 		net_transport_process_datagram(transport, conn, event.data, now_ms)
+	case .Message:
+		conn, exists := transport.by_peer[event.peer]
+		if !exists || conn == nil do return
+		conn.last_recv_ms = now_ms
+		conn.packets_received += 1
+		net_deliver_complete_message(transport, conn, event.channel, event.data, false, now_ms)
 	}
 }
 
@@ -618,7 +1229,7 @@ net_send_hello :: proc(transport: ^Net_Transport, conn: ^Net_Connection) -> bool
 	copy(wire[offset:offset + NET_HANDSHAKE_NONCE_SIZE], conn.client_nonce[:])
 	offset += NET_HANDSHAKE_NONCE_SIZE
 	copy(wire[offset:offset + NET_PUBLIC_KEY_SIZE], conn.local_pub[:])
-	if !transport.backend.send(transport.backend.impl, conn.raw_peer, wire) {
+	if !transport.backend.send(transport.backend.impl, conn.raw_peer, .Reliable_Ordered, wire) {
 		return false
 	}
 	conn.packets_sent += 1
@@ -641,7 +1252,7 @@ net_send_accept :: proc(transport: ^Net_Transport, conn: ^Net_Connection) -> boo
 	copy(wire[offset:offset + NET_PUBLIC_KEY_SIZE], conn.local_pub[:])
 	offset += NET_PUBLIC_KEY_SIZE
 	copy(wire[offset:offset + NET_ACCEPT_TAG_SIZE], conn.accept_tag[:])
-	if !transport.backend.send(transport.backend.impl, conn.raw_peer, wire) {
+	if !transport.backend.send(transport.backend.impl, conn.raw_peer, .Reliable_Ordered, wire) {
 		return false
 	}
 	conn.packets_sent += 1
@@ -659,7 +1270,7 @@ net_send_reject :: proc(
 	wire := transport.scratch_wire[:]
 	net_write_header(wire, .Reject)
 	wire[NET_PACKET_HEADER_SIZE] = u8(reason)
-	_ = transport.backend.send(transport.backend.impl, conn.raw_peer, wire)
+	_ = transport.backend.send(transport.backend.impl, conn.raw_peer, .Reliable_Ordered, wire)
 	conn.packets_sent += 1
 }
 
@@ -815,7 +1426,7 @@ net_send_inner :: proc(
 	if !net_seal_packet(&conn.aead, &transport.scratch_wire, seq, plaintext, transport.allocator) {
 		return false
 	}
-	if !transport.backend.send(transport.backend.impl, conn.raw_peer, transport.scratch_wire[:]) {
+	if !transport.backend.send(transport.backend.impl, conn.raw_peer, .Reliable_Ordered, transport.scratch_wire[:]) {
 		return false
 	}
 	conn.packets_sent += 1
@@ -1097,7 +1708,7 @@ net_process_data_fragment :: proc(
 			ready_payload, has_next := conn.reliable_ready[conn.reliable_next_recv]
 			if !has_next do break
 			delete_key(&conn.reliable_ready, conn.reliable_next_recv)
-			net_emit_message(transport, conn, .Reliable_Ordered, ready_payload)
+			net_deliver_complete_message(transport, conn, .Reliable_Ordered, ready_payload, true, now_ms)
 			conn.reliable_next_recv += 1
 		}
 		_ = net_send_ack(transport, conn, now_ms)
@@ -1107,9 +1718,9 @@ net_process_data_fragment :: proc(
 			return true
 		}
 		conn.channel_last_seq[int(channel)] = seq
-		net_emit_message(transport, conn, channel, complete)
+		net_deliver_complete_message(transport, conn, channel, complete, true, now_ms)
 	case .Unreliable_Unsequenced:
-		net_emit_message(transport, conn, channel, complete)
+		net_deliver_complete_message(transport, conn, channel, complete, true, now_ms)
 	}
 	return true
 }

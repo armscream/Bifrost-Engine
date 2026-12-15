@@ -1,6 +1,6 @@
 # BF_REP / BF_ENet Fix Plan
 
-Status: Phase 0, Phase 1 and Phase 2 complete; Phase 3 is next.  
+Status: Phase 0, Phase 1, Phase 2 and Phase 3 complete; Phase 4 is next.
 Scope: turn BF_REP into the replication **service** behind a first-class SDK `Replication` component, make BF_ENet/GNS a production-capable transport, and make editor `HEADLESS` / `LOCAL` multiplayer work with multiple windows talking over a simulated network.
 
 ---
@@ -501,9 +501,43 @@ Likely areas: `Engine/src/Modules/BF_Editor/`, `Project/rbs/`.
     ids across differing local registration order, lifecycle/ownership/despawn,
     snapshot failure/resync, handshake rejection and the existing transport,
     prediction, terrain and hardening suites (BF_REP 55 tests, BF_ECS 17 tests).
+- Phase 3 - BF_ENet/GNS transport
+  - GNS bindings now match the C ABI (callback pointer, Init error buffer,
+    Kill, struct layouts/enums) and dynamically load the optional production
+    symbols for connection info/user-data, realtime ping/status, poll group
+    cleanup, P2P/IP listen/connect and global/connection config. A single
+    process-owned `GNS_Runtime` loads/initializes GNS once, routes status
+    callbacks by connection/listen handle, supports multiple transports/listen
+    sockets, and cleanly kills/unloads on last release; module availability
+    probes the real library and exposes global config helpers.
+  - `.GNS` is now a native message backend instead of the hybrid BF_ENet
+    datagram protocol: GNS owns lifecycle, reliability/ordering and encryption,
+    BF_ENet maps channels to GNS send flags with a sequenced envelope, adds
+    queue caps/backpressure, batched message polling with owned receive arenas,
+    connection info/ping/user-data queries and simulated loss/lag/reorder/dup
+    mapping. A missing library fails with a clear error instead of silently
+    breaking module load.
+  - Added application admission (protocol/game/schema/password/validator/cap
+    checks with explicit reject reasons) and a server metadata query/control
+    path separate from replication state, including metadata codec, validation
+    and per-connection rate limiting. Query responses use a dedicated queue so
+    existing BF_REP event switches are untouched.
+  - Added direct endpoint parsing and IPv4/IPv6 DNS resolution, UDP LAN
+    discovery with deduplicated/expiring entries, and a direct/LAN/relay server
+    browser data provider. Loopback keeps the deterministic custom protocol and
+    gains persistent simulated-network scheduling plus head-indexed event
+    queues (no `ordered_remove(0)` hot paths).
+  - Build packaging copies the platform GNS library from `BF_GNS_LIBRARY`, the
+    BF_ENet `native/` directory or module directory next to the engine binary;
+    README documents production vs loopback backends and packaging.
+  - BF_ENet now has 19 tests covering endpoints/DNS, simulation, admission
+    accept/reject reasons, query metadata/rate limits, connection info/user
+    data, LAN discovery UDP roundtrip, server browser dedupe/expiry, missing-GNS
+    errors and a real-GNS integration test gated on library availability;
+    BF_REP 55 tests, Core 23 tests and the headless project check pass.
 
 ### Next
 
-- Phase 3 - BF_ENet/GNS transport: choose the production GNS-native transport
-  model, fix GNS runtime/bindings, harden connection admission/protocol and
-  transport behavior, then add transport integration coverage.
+- Phase 4 - Editor play modes / multi-window: wire `Play_Mode`, menu enablement,
+  build profiles and child-process orchestration; add headless/listen/connect
+  args and server/client window launches with terminal output and shutdown.

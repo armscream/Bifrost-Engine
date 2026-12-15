@@ -1696,6 +1696,66 @@ copy_sdl3_runtime :: proc(profile: rbs.Profile) {
 	fmt.printfln("  %s -> %s", src_path, dst_path)
 }
 
+// gns_native_library_name returns the platform GameNetworkingSockets shared
+// library filename deployed next to the engine binary.
+@(private)
+gns_native_library_name :: proc() -> string {
+	when ODIN_OS == .Windows do return "GameNetworkingSockets.dll"
+	else when ODIN_OS == .Darwin do return "libGameNetworkingSockets.dylib"
+	else do return "libGameNetworkingSockets.so"
+}
+
+// copy_gns_runtime deploys GameNetworkingSockets from BF_GNS_LIBRARY, the
+// BF_ENet native/ directory or the module directory into profile.output. A
+// missing library is reported clearly; the runtime also fails with an explicit
+// message when GNS is requested and the library is absent.
+copy_gns_runtime :: proc(profile: rbs.Profile) {
+	lib_name := gns_native_library_name()
+	candidates: [dynamic]string
+	defer {
+		for candidate in candidates do delete(candidate, context.allocator)
+		delete(candidates)
+	}
+
+	if env_path, has_env := os.lookup_env_alloc("BF_GNS_LIBRARY", context.allocator); has_env && len(env_path) > 0 {
+		if os.exists(env_path) {
+			append(&candidates, strings.clone(env_path, context.allocator))
+		}
+		delete(env_path, context.allocator)
+	}
+
+	path_a, _ := filepath.join({ENGINE_MODULES_PATH, "BF_ENet", "native", lib_name}, context.allocator)
+	defer delete(path_a, context.allocator)
+	path_b, _ := filepath.join({ENGINE_MODULES_PATH, "BF_ENet", lib_name}, context.allocator)
+	defer delete(path_b, context.allocator)
+	path_c, _ := filepath.join({PROJECT_MODULES_PATH, "BF_ENet", "native", lib_name}, context.allocator)
+	defer delete(path_c, context.allocator)
+	paths := [?]string{path_a, path_b, path_c}
+	for path in paths {
+		if len(path) > 0 && os.exists(path) do append(&candidates, strings.clone(path, context.allocator))
+	}
+
+	src := ""
+	for candidate in candidates {
+		if os.exists(candidate) {
+			src = candidate
+			break
+		}
+	}
+	if len(src) == 0 {
+		fmt.printfln("  [skip] %s not found (place it in BF_ENet/native/ or set BF_GNS_LIBRARY)", lib_name)
+		return
+	}
+	dst, dst_err := filepath.join({profile.output, lib_name}, context.allocator)
+	if dst_err != nil do return
+	defer delete(dst, context.allocator)
+	if copy_err := os.copy_file(dst, src); copy_err != nil {
+		fmt.eprintf("  [warn] failed to copy %s (%s -> %s): %s\n", lib_name, src, dst, copy_err)
+		return
+	}
+	fmt.printfln("  %s -> %s", src, dst)
+}
+
 
 // ============================================================================
 // VERIFY MANIFESTS
@@ -1929,6 +1989,8 @@ pre_build_debug :: proc(ctx: rbs.Context, profile: rbs.Profile) {
 	copy_project_scripts(profile)
 
 	copy_sdl3_runtime(profile)
+
+	copy_gns_runtime(profile)
 }
 
 
@@ -1958,6 +2020,8 @@ pre_build_editor :: proc(ctx: rbs.Context, profile: rbs.Profile) {
 	copy_project_scripts(profile)
 
 	copy_sdl3_runtime(profile)
+
+	copy_gns_runtime(profile)
 }
 
 
@@ -1989,6 +2053,8 @@ pre_build_release :: proc(ctx: rbs.Context, profile: rbs.Profile) {
 	copy_project_scripts(profile)
 
 	copy_sdl3_runtime(profile)
+
+	copy_gns_runtime(profile)
 }
 
 

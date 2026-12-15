@@ -37,9 +37,7 @@ enet_backend_available :: proc(backend: Net_Backend_Kind) -> bool {
 	case .Loopback:
 		return true
 	case .GNS:
-		// GNS is loaded dynamically at transport init; availability depends on
-		// the shared library being present for the process.
-		return false
+		return gns_library_available()
 	}
 	return false
 }

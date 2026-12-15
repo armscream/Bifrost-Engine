@@ -7,9 +7,9 @@ import "../../Core"
 IDENTITY :: Core.Lib_Descriptor {
 	api_version      = Core.LIB_API_VERSION,
 	name             = "BF_ENet",
-	version          = Core.Version{0, 0, 1},
+	version          = Core.Version{0, 0, 2},
 	author           = "armscream",
-	description      = "Transport-agnostic networking: channels, secure handshake, MTU fragmentation, connection limits and GNS backend.",
+	description      = "Networking facade with GNS-native production backend, admission/query control, LAN discovery and loopback test transport.",
 	component_kind   = .Module,
 	type             = .Other,
 	flags            = {.Runtime, .Provides_Service},

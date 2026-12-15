@@ -2,9 +2,9 @@ api_version = 1
 name = "BF_ENet"
 component_kind = "Module"
 type = "Other"
-version = { major = 0, minor = 0, patch = 1 }
+version = { major = 0, minor = 0, patch = 2 }
 author = "armscream"
-description = "Transport-agnostic networking: channels, secure handshake, MTU fragmentation, connection limits and GNS backend."
+description = "Networking facade with GNS-native production backend, admission/query control, LAN discovery and loopback test transport."
 flags = ["Runtime", "Provides_Service"]
 capabilities = ["Networking"]
 dependency_count = 0
