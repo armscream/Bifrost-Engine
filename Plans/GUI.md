@@ -858,8 +858,8 @@ the frame-buffer flushes now cover only the written range.
   `scene_report`, with `scene_report_has_errors` for the error flag. A read
   failure in `scene_load_file` is stored in the same report slot.
 - Scene parse/instantiate reuse and built-in constructor override
-  registration remain CalcUI-only; custom widget class scene constructors are
-  already exposed from Wave 14.
+  registration were CalcUI-only until Wave 18; custom widget class scene
+  constructors are exposed from Wave 14.
 
 ### 55. Form helper
 
@@ -870,6 +870,64 @@ the frame-buffer flushes now cover only the written range.
   that row with zero offsets.
 - The helper is layout-only: it does not auto-create fields or choose control
   styles, so existing make_* entries stay the single path for widget creation.
+
+## Wave 18 — scene documents, constructor overrides and diagnostics
+
+### 56. Reusable scene documents and constructor overrides
+
+- CalcUI's per-GUI scene constructor table stores a `Scene_Constructor_Entry`
+  (plain, data-carrying or nil). `Scene_Register_Constructor_Data` registers a
+  `Scene_Constructor_Data` plus user pointer and replaces any existing
+  constructor; `Scene_Constructor_Data_Of` queries it. `Scene_Register_Constructor`,
+  `Scene_Constructor_Of`, built-in defaults and `scene_save_can_be_made` use the
+  same table, so data-carrying overrides of built-in widget types round-trip
+  through scene save and load.
+- `UI_Widget_Service` (v34) exposes `scene_parse` / `scene_doc_destroy` /
+  `scene_instantiate` for parsing a scene once and instantiating it repeatedly,
+  `scene_register_constructor` with a C `UI_Scene_Constructor` callback and user
+  pointer, and read-only document queries (`scene_doc_node_count`,
+  `scene_doc_node_info`, `scene_doc_node_property`, `scene_doc_dock`).
+  Documents live on the context allocator under opaque handles and are released
+  by `scene_doc_destroy` or context destroy; node strings are borrowed from the
+  document until it is destroyed.
+- `UI_Scene_Node_Info`, `UI_Scene_Property`, `UI_Scene_Dock`,
+  `UI_Scene_Diagnostic` and `UI_Scene_Severity` mirror the CalcUI scene shapes
+  without leaking its core package. Constructor bindings are owned per context
+  and replaced/freed on re-registration or context destroy.
+
+### 57. Structured scene diagnostics
+
+- The last scene operation's report is stored twice: as text through
+  `scene_report` / `scene_report_has_errors`, and as cloned diagnostic entries
+  readable through `scene_report_count` / `scene_report_entry`. Strings in
+  `UI_Scene_Diagnostic` are borrowed from the context until the next scene
+  operation or context destroy.
+- CalcUI's `Scene_Parse` / `Scene_Instantiate` reports are cloned into the
+  facade before being destroyed, so parse and instantiate diagnostics use the
+  same report surface as `scene_load` and `scene_load_file`.
+- Tests: CalcUI's `scene_reuse_test.odin` covers document reuse and a
+  data-carrying constructor override; BF_UI's `tests_widgets` covers facade
+  parsing, node/property/dock queries, constructor override, re-instantiation
+  and structured diagnostics.
+
+## Files touched (Wave 18)
+
+| File | Change |
+| --- | --- |
+| `Engine/src/Core/UI/ui_widgets.odin` | v34 facade ABI: scene documents, constructor override and structured diagnostics entries |
+| `Engine/src/Modules/BF_UI/CalcUI/src/GUI/Core/class.odin` | `Scene_Constructor_Entry` |
+| `Engine/src/Modules/BF_UI/CalcUI/src/GUI/Core/types.odin` | `scene_constructors` stores entries |
+| `Engine/src/Modules/BF_UI/CalcUI/src/GUI/Widgets/scene.odin` | data-carrying constructor registration/query and entry-based instantiation |
+| `Engine/src/Modules/BF_UI/CalcUI/src/GUI/Widgets/scene_save.odin` | constructor presence check includes data constructors |
+| `Engine/src/Modules/BF_UI/CalcUI/src/GUI/Widgets/deps.odin` | `Scene_Constructor_Entry` alias |
+| `Engine/src/Modules/BF_UI/CalcUI/src/GUI/api.odin` | re-export data constructor registration/query |
+| `Engine/src/Modules/BF_UI/CalcUI/src/Tests/scene_reuse_test.odin` (new) | document reuse and data constructor coverage |
+| `Engine/src/Modules/BF_UI/CalcUI/docs/scene-format.md` | document data-carrying constructors |
+| `Engine/src/Modules/BF_UI/CalcUI/docs/architecture.md` | constructor registry note |
+| `Engine/src/Modules/BF_UI/Context.odin` | scene document/constructor/diagnostic ownership and cleanup |
+| `Engine/src/Modules/BF_UI/Widgets.odin` | Wave 18 facade implementation and constructor trampoline |
+| `Engine/src/Modules/BF_UI/tests_widgets.odin` | Wave 18 scene document and diagnostics tests |
+| `Engine/src/Modules/BF_UI/README.md` | Wave 18 facade coverage status |
 
 ## Files touched (Wave 17)
 
@@ -1120,6 +1178,15 @@ the frame-buffer flushes now cover only the written range.
 
 ## Validation
 
+- Wave 18: `odin check src/GUI -no-entry-point` and `odin check src/Tests
+  -no-entry-point` pass in CalcUI; `odin test src/Tests
+  -define:ODIN_TEST_THREADS=1` passes all 40 tests including the new
+  scene-reuse/data-constructor case. `odin check Engine/src/Core -no-entry-point`
+  and `odin check Engine/src/Modules/BF_UI -no-entry-point` pass;
+  `odin test Engine/src/Modules/BF_UI -define:ODIN_TEST_THREADS=1` passes all
+  26 tests including the new scene-document, constructor-override and
+  diagnostic cases, with no leak or bad-free reports. No interactive editor run
+  or GPU draw was performed.
 - Wave 17: `odin check src/GUI -no-entry-point` passes in CalcUI;
   `odin check Engine/src/Core -no-entry-point` and
   `odin check Engine/src/Modules/BF_UI -no-entry-point` pass;
@@ -1247,6 +1314,18 @@ the frame-buffer flushes now cover only the written range.
 
 ## Caveats from this wave
 
+- Wave 18 parsed scene documents live on the context allocator under opaque
+  handles; `scene_doc_node_info`, `scene_doc_node_property` and
+  `scene_report_entry` borrow string pointers from the document or context until
+  the document is destroyed, the next scene operation replaces the report, or
+  the context is destroyed. `scene_register_constructor` rejects a nil callback
+  and out-of-range widget types, replaces any previous registration and frees
+  its binding. CalcUI has no call to restore a built-in constructor except
+  registering one directly; a direct `Scene_Register_Constructor` call after a
+  facade override leaves the facade binding allocated until context destroy.
+  `scene_parse` and `scene_instantiate` use the same last-report slot as
+  `scene_load`. `UI_Widget_Service` v34 is an ABI bump, so consumers must be
+  rebuilt.
 - Wave 17 theme authoring mutates the context's current theme; `theme_make`
   installs a fresh empty `Theme_Make()` theme. Class, variation, color,
   constant, font-size and stylebox names are cloned onto the context's
@@ -1262,7 +1341,7 @@ the frame-buffer flushes now cover only the written range.
   `scene_report` returns the last load's diagnostics text and
   `scene_report_has_errors` its error flag; a failed `scene_load_file` stores a
   read-error message in the same slot. Scene parse/instantiate reuse and
-  built-in constructor override registration remain CalcUI-only.
+  built-in constructor override registration were CalcUI-only until Wave 18.
 - Wave 17 `make_form` / `form_row` are layout helpers only: the form is a VBox,
   each row is an HBox containing a generated label named `<row>Label`, and the
   caller creates the control under the returned row with zero offsets. They do
@@ -1456,8 +1535,9 @@ the frame-buffer flushes now cover only the written range.
   accessibility widget setters and the animation facade. Wave 17 closes the
   last open facade items: theme authoring (`theme_make` / `theme_set_*`,
   variations and queries), scene-file load/save/find/report access, and the
-  `make_form` / `form_row` form helper. `data_table_clear_rows` still clears
-  only the table's own rows; a table fed by a custom `Table_Source` keeps its
-  source data until `data_table_clear_source` or `data_table_set_source`.
-  CalcUI's scene parse/instantiate reuse and built-in constructor override
-  registration remain direct API only.
+  `make_form` / `form_row` form helper. Wave 18 closes the remaining direct-API
+  scene items: parsed-document reuse, node/property/dock queries, built-in
+  constructor override registration and structured diagnostics.
+  `data_table_clear_rows` still clears only the table's own rows; a table fed
+  by a custom `Table_Source` keeps its source data until
+  `data_table_clear_source` or `data_table_set_source`.

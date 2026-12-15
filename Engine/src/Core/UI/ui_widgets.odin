@@ -1,7 +1,7 @@
 package UI
 
 UI_WIDGET_SERVICE_NAME    :: "BF_UI.Widgets"
-UI_WIDGET_SERVICE_VERSION :: u32(33)
+UI_WIDGET_SERVICE_VERSION :: u32(34)
 
 UI_ICON_NONE :: u32(0)
 
@@ -1056,6 +1056,57 @@ UI_Animation_Info :: struct {
 	repeat:     i32,
 	ping_pong:  bool,
 }
+
+UI_Scene_Severity :: enum u32 {
+	Note,
+	Warning,
+	Error,
+}
+
+UI_Scene_Diagnostic :: struct {
+	severity: UI_Scene_Severity,
+	line:     i32,
+	node:     UI_Widget_String,
+	property: UI_Widget_String,
+	message:  UI_Widget_String,
+}
+
+UI_Scene_Property :: struct {
+	key:   UI_Widget_String,
+	value: UI_Widget_String,
+	line:  i32,
+}
+
+UI_Scene_Node_Info :: struct {
+	name:           UI_Widget_String,
+	type:           UI_Widget_String,
+	parent:         UI_Widget_String,
+	path:           UI_Widget_String,
+	text:           UI_Widget_String,
+	line:           i32,
+	skipped:        bool,
+	owns_name:      bool,
+	property_count: u32,
+}
+
+UI_Scene_Dock :: struct {
+	version:         i32,
+	has_version:     bool,
+	viewport:        [4]f32,
+	has_viewport:    bool,
+	window_rect:     [4]f32,
+	has_window_rect: bool,
+	line:            i32,
+}
+
+UI_Scene_Constructor :: proc "c" (
+	user: rawptr,
+	parent: u64,
+	name: [^]u8,
+	name_len: u32,
+	text: [^]u8,
+	text_len: u32,
+) -> u64
 
 UI_MOD_SHIFT :: u32(1 << 0)
 UI_MOD_CTRL  :: u32(1 << 1)
@@ -3678,6 +3729,65 @@ UI_Widget_Service :: struct {
 		capacity: u32,
 	) -> u32,
 	scene_report_has_errors: proc(instance: rawptr, ctx_raw: rawptr) -> bool,
+
+	// Wave 18: reusable scene documents, constructor overrides and diagnostics.
+	scene_parse: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		text: [^]u8,
+		text_len: u32,
+		out_doc: ^u64,
+	) -> bool,
+	scene_doc_destroy: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		doc: u64,
+	) -> bool,
+	scene_instantiate: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		doc: u64,
+	) -> u64,
+	scene_doc_node_count: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		doc: u64,
+	) -> u32,
+	scene_doc_node_info: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		doc: u64,
+		index: u32,
+		out: ^UI_Scene_Node_Info,
+	) -> bool,
+	scene_doc_node_property: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		doc: u64,
+		index: u32,
+		property_index: u32,
+		out: ^UI_Scene_Property,
+	) -> bool,
+	scene_doc_dock: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		doc: u64,
+		out: ^UI_Scene_Dock,
+	) -> bool,
+	scene_register_constructor: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget_type: UI_Widget_Type,
+		constructor: UI_Scene_Constructor,
+		user: rawptr,
+	) -> bool,
+	scene_report_count: proc(instance: rawptr, ctx_raw: rawptr) -> u32,
+	scene_report_entry: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		index: u32,
+		out: ^UI_Scene_Diagnostic,
+	) -> bool,
 
 	make_form: proc(
 		instance: rawptr,
