@@ -136,6 +136,8 @@ init :: proc(app: ^Core.Engine_App_Interface, run_editor: bool) -> bool {
 		app.on_init()
 	}
 
+	engine_bootstrap_replication_session()
+
 	if world_raw := engine_get_ecs_world(); world_raw != nil {
 		engine_world_handle = Core.World_Handle{ptr = world_raw}
 	}
@@ -207,6 +209,28 @@ ENGINE_STATE_ALLOCATOR: mem.Allocator
 
 engine_state_get :: proc() -> ^Core.Engine_State {
 	return GLOBAL_ENGINE_STATE
+}
+
+@(private)
+engine_bootstrap_replication_session :: proc() {
+	if GLOBAL_ENGINE_STATE == nil do return
+	config := GLOBAL_ENGINE_STATE.session_config
+	switch config.mode {
+	case .Offline:
+		return
+	case .Dedicated_Server:
+		if !Core.engine_replication_start_dedicated_server(config) {
+			log.warn("[Engine] dedicated replication session failed to start")
+		}
+	case .Listen_Server:
+		if !Core.engine_replication_start_listen_server(config) {
+			log.warn("[Engine] listen replication session failed to start")
+		}
+	case .Client:
+		if !Core.engine_replication_connect_client(config) {
+			log.warn("[Engine] client replication session failed to start")
+		}
+	}
 }
 
 @(private)
