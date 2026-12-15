@@ -11,7 +11,7 @@
 package Core
 
 UI_WIDGET_SERVICE_NAME    :: "BF_UI.Widgets"
-UI_WIDGET_SERVICE_VERSION :: u32(23)
+UI_WIDGET_SERVICE_VERSION :: u32(24)
 
 // UI_Asset_Kind selects the icon an asset-grid tile draws. It mirrors
 // CalcUI's Asset_Kind; the editor maps its browser kinds onto it.
@@ -830,4 +830,37 @@ UI_Widget_Service :: struct {
 	),
 	popup_menu_is_open: proc(instance: rawptr, ctx_raw: rawptr, widget: u64) -> bool,
 	popup_menu_selected: proc(instance: rawptr, ctx_raw: rawptr, widget: u64) -> i32,
+
+	make_menu_bar: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		parent: u64,
+		name: [^]u8,
+		name_len: u32,
+		style: ^UI_Widget_Style,
+	) -> u64,
+	make_menu_button: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		parent: u64,
+		name: [^]u8,
+		name_len: u32,
+		text: [^]u8,
+		text_len: u32,
+		style: ^UI_Widget_Style,
+		on_selected: UI_Widget_Selected,
+		user: rawptr,
+	) -> u64,
+	menu_button_set_items: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		items: [^]UI_Menu_Item,
+		item_count: u32,
+	),
+	menu_button_open: proc(instance: rawptr, ctx_raw: rawptr, widget: u64),
+	menu_button_close: proc(instance: rawptr, ctx_raw: rawptr, widget: u64),
+	menu_button_select: proc(instance: rawptr, ctx_raw: rawptr, widget: u64, index: i32),
+	menu_button_is_open: proc(instance: rawptr, ctx_raw: rawptr, widget: u64) -> bool,
+	menu_button_selected: proc(instance: rawptr, ctx_raw: rawptr, widget: u64) -> i32,
 }
