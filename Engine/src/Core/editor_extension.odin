@@ -12,7 +12,7 @@
 package Core
 
 EDITOR_EXTENSION_POINT_SERVICE_NAME :: "BF_Editor.ExtensionPoint"
-EDITOR_EXTENSION_POINT_VERSION      :: u32(16)
+EDITOR_EXTENSION_POINT_VERSION      :: u32(17)
 
 // Editor_Dock mirrors BF_Editor's DOCK enum. `Default` asks the editor to use
 // the tool's natural cell (Top for extension tools). `Center` docks the panel
@@ -313,4 +313,21 @@ Editor_Extension_Point :: struct {
 	// generated field would otherwise fling the camera kilometres away). Used to
 	// anchor the view at the authoritative world origin after generation.
 	set_camera_pose: proc "c" (instance: rawptr, position, target: [3]f32) -> bool,
+
+	// focus_inspector_component opens and focuses the named component section in
+	// the Inspector. `instance_name` may be empty for single-instance components.
+	focus_inspector_component: proc "c" (
+		instance: rawptr,
+		entity_index: u32,
+		type_key: Editor_String,
+		instance_name: Editor_String,
+	) -> bool,
+
+	// focus_inspector_system opens and focuses the attached system's section in
+	// the Inspector.
+	focus_inspector_system: proc "c" (
+		instance: rawptr,
+		entity_index: u32,
+		system_key: Editor_String,
+	) -> bool,
 }

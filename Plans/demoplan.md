@@ -1,0 +1,927 @@
+# Character Controller Demo (`CCdemo`) — Design and Implementation Plan
+
+**Status:** in progress — stages 1 (Input SDK) and 2 (schemas, ECS SDK, MapDB components) landed
+**Level:** `Project/import/maps/CCdemo.bmap` (renamed from `Ch36.bmap`)
+**Related plans:** `Plans/box3d-physics-architecture-outline.md`,
+`Plans/box3d-physics-integration-plan.md`, `Plans/editorplan.md`,
+`Plans/nodegraphplan.md`
+
+---
+
+## 1. Goals
+
+Build the start of a reusable character-controller demo:
+
+- A `human-character` entity archetype (an instance definition containing
+  components and systems):
+  - components:
+    - skeletal `Render_Model` (Ch36 asset)
+    - `Character_Mover` (capsule + movement config)
+    - first-person `Camera` component attached to the head socket
+    - third-person `Camera` component driven by a `Spring_Arm` component
+    - `Character_Move_Intent` (per-frame movement / look intent)
+  - systems:
+    - `Character_Movement` (enabled)
+    - `Camera_Rig` (enabled)
+    - `AI_Wander` (enabled, supplied by the `BF_Agent` module)
+- Components AND entity systems are first-class:
+  - component schema and system schema registries
+  - entities can have attachable, enabled, configured systems with archetype
+    defaults plus per-instance overrides
+- Characters are ECS entities instantiated at runtime from the same
+  `human-character` definition used by the level/editor.
+- Multiple characters exist in the scene. The local client takes control
+  ("possesses") one at a time and cycles characters with `Y`.
+- `TAB` cycles the possessed character's camera views (first-person ↔
+  third-person spring-arm).
+- Camera boom/spring arm is a generic engine object:
+  - attaches a camera to a socket
+  - orbit rotation around the socket with MMB + mouse movement
+  - mouse-wheel zoom with exposed min/max arm lengths
+  - optional spring/damping (off = rigid follow)
+  - projection-independent (orthographic remains an editor camera mode /
+    optional camera setting, not a property of the boom)
+- First-person camera is a normal camera attached directly to the head socket
+  and uses regular captured mouse look.
+- All control functionality is gated by client possession of a character.
+- `CCdemo` shows bottom-of-screen control hint labels only while the local
+  client is controlling a character; nothing is shown in the editor viewport
+  or when no character is possessed.
+- `BF_Box3D_Physics` stays generic: bodies/shapes with entity handles,
+  entity descriptions, and `move_and_slide`; no character concepts inside the
+  physics module.
+- Editor entity hierarchy and inspector expose components and systems,
+  configure them, and can add components/systems from available types via a
+  fuzzy-search picker.
+- Map-scoped UI and map-change events: async map travel emits events so UI
+  (and editor panels) can update/remove/hide/restore; UI/HUD can be gated by
+  active map.
+- Navigation/navmesh service plus AI wander for non-possessed
+  `human-character` entities (pick random reachable waypoints, move to them,
+  pick new ones).
+- NPC AI and navigation/navmesh live in a new `BF_Agent` engine module (e.g.
+  navmesh generation/queries, `AI_Wander`, and future perception/steering/
+  behavior trees).
+- Core SDK `entity-spawn` node: configures what entities to spawn, how many,
+  spawn frequency, whether the player character can spawn there, random XZ
+  radius, and places spawned entities ON terrain.
+- SDK additions:
+  - first-class input mapping contexts, action binding and rebinding
+  - component + system schema registries and runtime system attachments
+  - asynchronous map travel, map-change events, and map-scoped system/UI
+    gating
+  - navigation/navmesh query service
+  - `entity-spawn` node/archetype and spawner system
+  - minimal HUD/control-tips drawing with optional map scope
+
+---
+
+## 2. Non-goals / deferred
+
+- Editor viewport HUD or play-in-editor HUD embedding. Control tips are a
+  game-build HUD only.
+- Full Box3D Stage 2–4 work (asset collision cooking, full ECS physics
+  streaming sync, editor physics tools).
+- Nodegraph/script/animation graph work; direct animation clip playback is
+  sufficient for this milestone.
+- Networking/possession replication (the possession API should be shaped so
+  networking can drive it later).
+- Networked or loading-screen map travel UI (event hooks exist so a project
+  can build one later).
+- Recast/Detour voxel navmesh backend and multi-level/indoor navmesh support;
+  the nav service ABI is backend-agnostic so it can be added later.
+- Full chunked/streamed navigation tiles; only single-tile nav for `CCdemo`
+  with tile metadata designed in.
+- Sophisticated AI (behavior trees, perception, squad coordination); this
+  milestone only needs `AI_Wander` inside `BF_Agent`.
+
+---
+
+## 3. Engine / SDK additions
+
+### 3.1 Input SDK: mapping contexts, actions, bind/rebind
+
+Goal: `Project` never imports `BF_Input`; all input is defined through Core
+SDK types and procedures.
+
+Add `Engine/src/Core/input.odin` (or extend `Core/SDK.odin` input section):
+
+- SDK mirrors of the generic runtime types:
+  - `Input_Value_Type` (`Bool`, `Float`, `Vec2`, `Vec3`)
+  - `Input_Action_Value`
+  - `Input_Raw_Source` (`Keyboard_Key`, `Mouse_Button`, `Mouse_Axis`,
+    `Mouse_Delta`, `Mouse_Wheel`, `Gamepad_*`, ...)
+  - `Input_Binding` (`source`, `id`, `invert`)
+  - `Input_Modifier` / `Input_Trigger`
+  - `Input_Action_Desc`, `Input_Mapping_Desc`, `Input_Context_Desc`
+  - `Input_Context_Handle`
+
+Extend `Input_Service_ABI` append-only (nil-check all new entries):
+
+- Action registration:
+  - `engine_input_action_register(desc) -> bool`
+  - `engine_input_action_exists(name) -> bool`
+- Context lifecycle:
+  - `engine_input_context_register(desc) -> Input_Context_Handle`
+  - `engine_input_context_destroy(handle)`
+  - `engine_input_context_set_priority(handle, priority)`
+  - `engine_input_context_push(player_index, handle) -> bool`
+  - `engine_input_context_pop(player_index, handle) -> bool`
+  - `engine_input_context_active(player_index, handle) -> bool`
+- Binding / rebinding:
+  - `engine_input_context_bind(ctx, action, binding, modifiers?, triggers?)`
+  - `engine_input_context_rebind(ctx, action, old_binding, new_binding)`
+  - convenience wrappers for key/mouse-button/mouse-axis/wheel bindings
+  - `engine_input_action_rebind(ctx, action, scancode)` for the common
+    single-key case, or equivalent explicit old/new binding call
+- Reads:
+  - `engine_input_action_value(player, action) -> Input_Action_Value`
+  - `engine_input_action_bool/float/vec2/vec3`
+  - `engine_input_action_triggered`, `engine_input_action_held_for`
+  - raw mouse helpers retained (`mouse_button_down`, `mouse_delta`,
+    `mouse_wheel`, `set_mouse_capture`, `mouse_captured`)
+
+`BF_Input` changes:
+
+- Implement the new vtable entries in `Service.odin` / a new SDK facade file.
+- Add `Mouse_Wheel` as a bindable raw source and expose wheel delta to
+  actions.
+- Fix `input_runtime_resolve`:
+  - honour active-context `priority` (higher priority wins when two contexts
+    map the same action)
+  - reset actions to defaults when no mapping drives them
+  - support multiple bindings / composite axis contributions cleanly
+- Migrate engine-owned camera/debug bindings to explicit contexts
+  (`Engine.Camera`, `Engine.DebugView`).
+- Keep legacy `bind_key`/`rebind_key` working over an internal default context.
+- Tests: context stack, priority override, push/pop, edge triggers, rebinding,
+  player isolation, wheel binding, missing context/action defaults.
+
+**Landed (stage 1):**
+- `Engine/src/Core/input.odin`: typed action/context/binding/modifier/trigger
+  SDK types and procedures; `Input_Service_ABI` extended append-only in
+  `Core/SDK.odin`.
+- `BF_Input/Sdk.odin`: action/context registration, handles, bind/unbind/
+  rebind, typed reads, trigger/held-time reads.
+- `BF_Input/Runtime.odin`: context priority override, default resets when
+  unmapped, equal-priority composite contributions, per-player event fanout,
+  volatile mouse wheel/delta reset, corrected trigger edge behavior.
+- Mouse wheel is a bindable source (vertical/horizontal ids 0/1); raw wheel
+  and mouse delta events emitted by `BF_GPU`; mouse wheel helper added.
+- `Engine.Camera` and `Engine.DebugView` explicit contexts replace legacy
+  bindings for engine camera/debug controls; editor camera hotkeys rebind
+  through `Engine.Camera`; legacy `bind_key`/`rebind_key` kept working.
+- Tests in `BF_Input/tests_sdk.odin`; `odin test
+  Engine/src/Modules/BF_Input` (9 tests) and `odin test Engine/src/Core`
+  (14 tests) pass; Core/BF_Editor/BF_GPU/Project check cleanly.
+
+### 3.2 Camera: projection-independent camera, socket attachment, spring arm
+
+Keep camera = transform + projection. Add missing projection fields to
+`Camera_Config` (`orthographic`, `ortho_height`, `aspect`, `fov_y`) and expose
+`engine_camera_set_projection`/`set_fov`. Perspective is the demo default;
+orthographic remains available for editor camera modes and optional cameras.
+
+Add **camera socket attachment** (`Core/camera.odin` or `Core/socket.odin`)
+for the first-person camera:
+
+- `Camera_Socket_Handle` / `Camera_Socket_Config`:
+  - `camera: Camera_Handle`
+  - `target: Entity_Handle`, `socket: string`, `local_offset: [3]f32`
+  - optional `local_rotation`, `inherit_socket_rotation`
+  - optional `use_view_angles` so first-person look can use view yaw/pitch
+    instead of animated head bone rotation
+- `engine_camera_attach_socket(camera, config) -> Camera_Socket_Handle`
+- update each frame from the resolved socket world transform.
+
+Add **camera boom / spring arm** (`Engine/src/Core/camera_boom.odin`):
+
+- `Camera_Boom_Handle`
+- `Camera_Boom_Config`:
+  - `camera: Camera_Handle` (boom drives this camera's pose; projection stays
+    on the camera)
+  - `target: Entity_Handle`, `socket: string`, `socket_offset: [3]f32`
+  - `yaw`, `pitch` (orbit around the socket; pitch clamped)
+  - `arm_length`, `min_arm_length`, `max_arm_length`
+  - `zoom_step` / zoom sensitivity
+  - `spring_enabled`, `spring_stiffness`, `spring_damping` (or lag speed)
+  - `follow_socket_rotation` (false by default; orbit uses boom yaw/pitch)
+  - `orbit_sensitivity`
+- API:
+  - `engine_camera_boom_create(camera, config) -> Camera_Boom_Handle`
+  - `destroy`, `is_valid`, `attach`, `detach`
+  - `set_yaw_pitch`, `orbit(dx, dy)`
+  - `set_arm_length`, `get_arm_length`, `zoom(delta)` (clamped to min/max),
+    `set_zoom_limits`
+  - `set_spring`, `snap`, `step`
+- Behaviour:
+  - anchor = socket world transform × socket offset
+  - camera position = anchor − forward(yaw, pitch) × current arm length
+  - camera target = anchor
+  - spring optionally smooths anchor/arm length; with spring disabled the
+    camera follows rigidly
+  - boom input is bindable through the input SDK context/action API
+- Engine update system order:
+  - gameplay/ECS movement updates entity transforms before CPU socket queries
+  - camera boom/socket cameras update at `.PostUpdate` before
+    `Render_Extract`
+  - renderer extraction and editor orthographic modes unchanged
+
+### 3.3 Component and system schemas + `human-character` archetype
+
+To make characters and cameras component/system-based and editor-visible:
+
+- Core component schema registry (`Core/component_schema.odin`):
+  - stable component type key (e.g. `"render_model"`, `"character_mover"`,
+    `"camera"`, `"spring_arm"`)
+  - display name, default values, ECS component binding
+  - field descriptors for inspector generation:
+    `name`, type (`bool`, `f32`, `i32`, `vec3`, `quat`, `colour`, `string`,
+    `asset`, `socket`, `enum`), range/step, read/write offsets or
+    serialize/deserialize hooks
+- Core system schema registry (`Core/system_schema.odin`):
+  - stable system type key (e.g. `"character_movement"`, `"ai_wander"`,
+    `"entity_spawner"`, `"camera_rig"`)
+  - display name/category, default enabled
+  - config field descriptors using the same field descriptor types as the
+    component schema
+  - required/queried components (e.g. `AI_Wander` requires
+    `Character_Mover` + `Transform`; `Character_Movement` consumes
+    `Character_Move_Intent` + `Character_Mover`)
+  - execution stage (`.Update` / `.FixedUpdate` / `.PostUpdate`)
+  - map-scope defaults
+  - runtime binding to a scheduler system registered for that key; modules
+    register their schema entries and systems at load time
+- Entity system attachments:
+  - components hold data; systems are entity-level behaviors that can be
+    attached, enabled/disabled and configured per entity
+  - defaults come from the archetype; instances can override enable state and
+    config fields
+  - a global scheduler system iterates entities carrying the attachment whose
+    components satisfy its requirements, using each entity's config
+  - attaching a system without required components is flagged in the editor
+    and skipped at runtime (warning once, no crash)
+- Built-in authored component types for this milestone:
+  - `Transform` (existing base fields)
+  - `Render_Model` (asset source, animation defaults)
+  - `Character_Mover` (capsule radius/half-height, move speed, turn speed,
+    gravity scale, jump speed, step height, slope limit, ground snap)
+  - `Character_Move_Intent`: world-space move direction, jump flag, look
+    yaw/pitch target; cleared each frame; written by the player input system
+    only when possessed, or by `AI_Wander` for unpossessed entities
+  - `Camera`:
+    - name/id, enabled, view order
+    - projection (perspective default; orthographic optional)
+    - `fov_y`, near/far, aspect
+    - attach mode: socket (`first_person`) or spring arm (`third_person`)
+    - socket name, socket offset, optional inherit socket rotation/use view
+      angles
+    - referenced `Spring_Arm` component name/id for spring-arm mode
+  - `Spring_Arm`:
+    - name/id, socket, socket offset
+    - yaw/pitch, arm length, min/max arm length
+    - spring enabled/stiffness/damping
+    - orbit/zoom sensitivity and zoom step
+- Built-in systems for this milestone:
+  - `Character_Movement` (core runtime): consumes `Character_Move_Intent` +
+    `Character_Mover`; calls generic physics `move_and_slide`; rotates entity
+    to movement direction; updates grounded/velocity state. Shared by player
+    and AI characters.
+  - `Camera_Rig` (core/engine camera update): updates socket cameras and camera
+    booms per possessed entity / camera components.
+  - `AI_Wander` (provided by the new `BF_Agent` module): for entities not
+    possessed by any controller; uses `Nav_Service_ABI` to pick random
+    reachable waypoints within radius, path there, and write
+    `Character_Move_Intent`. Config: radius, speed, idle min/max, arrival
+    radius, seed. Skips possessed entities and resumes on release.
+  - `Entity_Spawner` (core runtime): implements the `entity-spawn` node
+    runtime (section 3.10).
+- `human-character` archetype:
+  - components:
+    - `Transform`
+    - `Render_Model` (Ch36 skeletal model)
+    - `Character_Mover`
+    - `Spring_Arm` ("ThirdPersonArm")
+    - `Camera` ("ThirdPerson", spring-arm mode referencing ThirdPersonArm)
+    - `Camera` ("FirstPerson", socket mode on `mixamorig1_Head` with eye
+      offset)
+    - `Character_Move_Intent`
+  - systems:
+    - `Character_Movement` (enabled)
+    - `Camera_Rig` (enabled)
+    - `AI_Wander` (enabled, from `BF_Agent`)
+  - consequence: non-possessed `human-character` instances wander
+    automatically; possessed ones are driven by player input.
+  - level entities can be instances of `human-character` with per-instance
+    overrides; runtime spawns additional instances from the same archetype.
+
+### 3.4 Persistence and runtime ECS realization
+
+- MapDB document storage:
+  - add per-entity component records (offset/count side arrays matching the
+    Box3D plan's flat document data layout)
+  - add a versioned `COMPONENTS` section to `.bmap`
+  - add a versioned `SYSTEMS` section to `.bmap` storing per-entity system
+    attachments (system type key, enabled flag, config field values)
+  - editor-only authoring extras in `.blevel`
+  - mutation API: add/remove/get/set component; add/remove/get/set/enable
+    system attachment and its config; archetype assignment; per-instance
+    overrides
+  - undo support through existing editor external-command/undo hooks
+- MapDB streamer:
+  - when streaming a MapDB entity, create the runtime ECS entity and add all
+    authored components and system attachments
+  - existing chunk streaming/transform sync behavior preserved
+- Runtime ECS SDK (`ECS_Service_ABI` in Core, implemented by `BF_ECS`):
+  - spawn/destroy entity from archetype or descriptor
+  - get/set transform (write local + world in one call so sockets and
+    cameras see the change the same frame)
+  - add/get/set/query components without importing `BF_ECS`
+  - get/add/remove/set/query system attachments and their config/enable state
+  - query entities by component/archetype/system attachment
+  - associate physics body handles with entities
+- Runtime entity rendering:
+  - ensure runtime-spawned ECS entities (including those without MapDB chunk
+    membership) are included in renderer extraction, or register them into
+    the visible chunk path in a way streaming cannot evict them
+  	- verify per-entity animation playback, socket resolution and shadows for
+  	  multiple Ch36 instances
+
+  **Landed (stage 2):**
+  - `Core/component_schema.odin`, `Core/system_schema.odin`: component/system
+    schema registries, generic field values/descriptors, built-in authored
+    component and system schemas, `human-character` archetype and the
+    host-shared `schema_registry` interface.
+  - `Core/ecs.odin` + `BF_ECS/Sdk.odin`, `Authored.odin`, `EntitySystems.odin`:
+    `ECS_Service_ABI` entity/transform/named-component/system-attachment/archetype
+    /physics-body operations plus global `ECS.EntitySystems*` stage runners with
+    required-component validation and warn-once skipping.
+  - `BF_MapDB`: versioned `COMPONENTS` / `SYSTEMS` `.bmap` sections, generic
+    component/system/archetype mutation API, and streaming/dirty-sync of authored
+    components, systems and archetype tags into runtime ECS entities.
+  - Tests: Core schema registry tests, BF_ECS SDK/entity-system runner tests and
+    BF_MapDB component/system round-trip + streaming tests pass.
+
+### 3.5 Generic physics (`BF_Box3D_Physics` stays character-agnostic)
+
+Core SDK physics additions (append-only to `Physics_Service_ABI`):
+
+- Generic body/shape descriptions with entity association:
+  - `Physics_Body_Desc`:
+    - `entity: Entity_Handle` (optional association)
+    - body type (`Static`, `Kinematic`, `Dynamic`)
+    - transform, shapes, filters, mass/damping/motion locks, user data
+  - `Physics_Shape_Desc`:
+    - sphere, capsule, box (convex/mesh later) with local transform,
+      surface material, collision filter
+  - `Physics_Move_Result`:
+    - resolved position, velocity, `grounded`, ground/wall normals, hit count
+- API:
+  - `engine_physics_body_create(desc) -> Physics_Body_Handle`
+  - `engine_physics_body_destroy(handle)`
+  - body transform/velocity/entity lookup getters/setters
+  - `engine_physics_move_and_slide(handle, motion, dt, filter?) -> Physics_Move_Result`
+    - generic swept move + slide against static world geometry (terrain
+      heightfield, static bodies)
+    - no character/controller terminology inside the physics module
+  - generic raycast/shape-cast queries as needed by camera/spawn/nav logic
+- Fixed-step runtime system:
+  - `BF_Box3D_Physics` registers a module step system with fixed accumulator
+    and substep cap
+- Runtime terrain collision:
+  - engine bootstrap mounts the active map's terrain as a static Box3D
+    heightfield after map load; stores/destroys it on map swap/release
+  - expose `engine_runtime_terrain_height_at(x, z)` for spawn/placement queries
+  - large tiled terrain: materialize up to a cap initially; per-tile physics
+    colliders deferred
+- ECS-side character movement (not physics module):
+  - `Character_Mover` stores capsule config, physics body handle,
+    grounded/velocity state
+  - `Character_Movement` system queries
+    `Transform + Character_Mover + Character_Move_Intent`, calls
+    `engine_physics_move_and_slide`, writes back entity transform, rotates the
+    character around +Y toward movement direction, updates grounded state
+  - physics body created/destroyed with the entity via SDK entity descriptors
+
+### 3.6 Client possession / control gating
+
+Add an SDK/ECS possession layer:
+
+- ECS runtime components:
+  - `Player_Controller` / `Controller`: local client index, possessed
+    `Entity_Handle`, input context handle
+  - `Possessed` tag or controller lookup to find the controlled entity
+- SDK:
+  - `engine_controller_possess(controller, entity) -> bool`
+  - `engine_controller_release(controller)`
+  - `engine_controller_possessed(controller) -> Entity_Handle`
+  - `engine_controller_is_possessing(controller, entity) -> bool`
+  - `engine_controller_next(controller)` to cycle possessable characters
+- All gameplay control systems must early-out unless the entity is possessed
+  by this client:
+  - input → `Character_Move_Intent`
+  - camera look / boom orbit / zoom
+  - mouse capture
+  - control-tips HUD
+- Unpossessed characters are AI-wandering; no camera binding or control hints
+  leak into non-possessed states. Possession suppresses `AI_Wander` writes for
+  that entity and resumes them on release.
+
+### 3.7 Async map travel, map-change events, map-scoped gating/UI
+
+SDK additions:
+
+- `Map_Travel_Options` (`map_name` or path, optional load flags)
+- `Map_Travel_Status` (`Idle`, `Loading`, `Ready`, `Swapping`, `Failed`)
+- `engine_map_travel(map_name_or_path, options?) -> bool`
+- `engine_map_travel_status() -> Map_Travel_Status` (with error/progress)
+- `engine_map_travel_cancel()`
+- `engine_active_map_name() -> string`
+- `engine_active_map_id() -> u64` (map generation/identity)
+- `engine_map_is_active(name: string) -> bool`
+- Map-change notification API:
+  - `Map_Change_Event { phase, old_name, new_name, old_id, new_id, error }`
+  - `Map_Change_Phase`: `Travel_Started`, `Travel_Ready`, `Map_Swapped`,
+    `Travel_Failed`
+  - `engine_map_subscribe(callback) -> subscription_handle`
+  - `engine_map_unsubscribe(subscription)`
+  - callbacks invoked on the main thread at safe points
+
+`BF_MapDB` travel implementation:
+
+1. Request on main thread: resolve `<asset_root>/maps/<name>.bmap` or explicit
+   path; reject if a travel is already in flight; keep current map active;
+   emit `Travel_Started`.
+2. Background worker: read + parse the `.bmap` into a staged document/arena;
+   validate chunk-size agreement; resolve/request required assets.
+3. Staged readiness: asset requests queued; terrain data materialized / staged;
+   renderer terrain descriptor and physics heightfield parameters prepared;
+   emit `Travel_Ready`.
+4. Swap on a safe main-thread point once staged data is ready:
+   - switch active map identity (name, handle/generation, revision)
+   - mount new terrain source / physics collider
+   - release old streamer/document/terrain/physics collider after the new map
+     is installed
+   - stale entity indices/handles from the old map become invalid
+   - emit `Map_Swapped`
+5. Failure keeps the current map intact, reports the error, and emits
+   `Travel_Failed`.
+6. Chunk-id collision note: staged map entities cannot share the global ECS
+   chunk index with the active map. Initial implementation stages document +
+   assets + terrain asynchronously, then performs a single main-thread unload/
+   install/stream swap. If that causes an unacceptable first-frame hitch, add a
+   map-scoped staging entity namespace so chunks can be spawned before swap.
+
+Map-scoped system gating:
+
+- Scheduler-level system filter so systems only execute while specific maps
+  are active:
+  - register/configure a system with include/exclude map names
+    (`engine_register_system_scoped` or
+    `engine_system_set_map_scope(system_name, include, exclude)`)
+  - scheduler checks active map identity before executing/costing the system
+  - no filter = runs on every map as today
+  - map scope strings are cloned at registration; gating evaluation is
+    allocation-free and updated on map changes
+- Demo systems (character controller, camera rigs, HUD, cycling) are gated to
+  `CCdemo`.
+
+Map-scoped UI:
+
+- Game HUD and editor extension panels/tools can declare include/exclude map
+  scope.
+- On travel events:
+  - `Travel_Started`/`Travel_Ready`: UI may show busy/loading state or
+    disable map-specific controls
+  - `Map_Swapped`: HUD service automatically clears/hides map-scoped HUD;
+    project HUD rebuilds/updates; editor map-scoped panels/tools hide/close;
+    hierarchy/inspector refresh; selection referencing old-map entities is
+    cleared; old-map undo entries are safely invalidated
+  - `Travel_Failed`: current map remains, UI restores
+
+### 3.8 HUD / control tips SDK
+
+Game code cannot import CalcUI/BF_UI directly. Add a minimal screen-space HUD
+overlay SDK in Core (e.g. `Core/hud_service.odin`, implemented by BF_GPU or
+BF_UI):
+
+- simple text lines / rectangles in normalized or pixel coordinates, anchored
+  bottom-left/bottom-center
+- per-frame set/clear API (`engine_hud_clear`, `engine_hud_text`, ...),
+  no-op/false in editor/headless or when no renderer/UI host exists
+- optional map scope on HUD registration; map-specific HUD is gated by active
+  map and automatically cleared/updated on map-change events
+- editor build does not draw game HUD in the editor viewport
+- Project-side HUD only set while `CCdemo` is active and the local client is
+  possessing a character; hidden otherwise
+
+### 3.9 Navigation / navmesh (in `BF_Agent`)
+
+Greenfield; no navmesh exists today (only a `Navigation` capability enum and
+ECS chunk `.Navigable` flag). Recommend a terrain-aware grid navmesh first,
+with a backend-agnostic ABI implemented inside `BF_Agent`:
+
+- `Engine/src/Modules/BF_Agent` implements Core SDK `Nav_Service_ABI`
+  alongside `Agent_Service_ABI` (no separate `BF_Nav` module).
+- Grid nav built from terrain heightfield + static colliders:
+  - configurable nav bounds and cell size (e.g. 0.5–1.0 m)
+  - sample terrain height per cell; walkable slope/step checks
+  - rasterize static collider footprints; erode by agent radius
+  - 8-connected cell graph, A* path, optional path smoothing
+- Alternatives: Recast/Detour voxel navmesh is more general for multi-level /
+  indoor arbitrary geometry but much larger scope; a waypoint graph is too
+  limited on open terrain. Keep `Nav_Service_ABI` backend-agnostic so a
+  Recast-style backend can be added/replaced later.
+- Streaming: single nav tile for `CCdemo`; tile/chunk metadata designed in for
+  future large/streamed worlds.
+- `Core/nav.odin` API:
+  - `Nav_World_Handle`, `Nav_Query_Filter` (agent radius/height, walkable
+    slope, step height, area mask)
+  - build/rebuild/release + readiness/status
+  - `engine_nav_find_path`
+  - `engine_nav_nearest_walkable`
+  - `engine_nav_random_reachable_point(origin, radius, seed, filter)`
+  - `engine_nav_is_walkable`
+  - optional raycast/wall check
+  - path result lifetime documented
+  - async build after terrain/physics mount; queries fail safely while
+    pending; rebuild on terrain edit
+- `BF_Agent` exposes this through Core SDK `Nav_Service_ABI`; its own
+  `AI_Wander` consumes it internally, while spawn placement and player queries
+  also use `nearest_walkable` / terrain height sampling via Core.
+
+### 3.10 `entity-spawn` node (Core SDK)
+
+- Core SDK entity kind/archetype `entity-spawn` with `Entity_Spawner`
+  component + `Entity_Spawner` core runtime system.
+- Config fields:
+  - target entity/archetype definition (e.g. `human-character`)
+  - `spawn_count` / initial count
+  - `max_active`
+  - `spawn_frequency` / interval
+  - `spawn_radius` (random XZ/disk around node)
+  - `place_on_terrain` (default true)
+  - `allow_player_spawn` (bool)
+  - `spawn_on_start`
+  - `seed`
+  - optional `min_spacing` / despawn on unload
+- Runtime behavior:
+  - active only while the node's map is active (map scope)
+  - timer spawns up to `max_active` at the configured interval
+  - choose random horizontal position within radius; sample terrain/nav
+    height, validate walkable, place entity resting ON terrain (capsule
+    half-height) so it does not fall through
+  - spawn through the same SDK archetype spawn path
+  - track spawned entity handles per node and clean up on node removal/map
+    unload
+  - defer/retry if terrain/nav not ready; stats/event for spawn failures
+  - `allow_player_spawn = true` makes the node eligible for player character
+    spawn/possession selection (SDK helper for controller to select a spawn
+    node / spawn the player there); `false` excludes it
+- Editor:
+  - hierarchy row for `entity-spawn` node
+  - generated inspector config fields
+  - optional radius/player-spawn marker visualization
+  - undo/persistence via entity+component records
+
+### 3.11 `BF_Agent` module (NPC AI + navigation)
+
+NPC AI and navigation are separated from generic engine/runtime behavior into
+one new module:
+
+- Location: `Engine/src/Modules/BF_Agent` (module metadata, service/vtable
+  registration, tests, build inclusion in project config).
+- Provides:
+  - navmesh build/query implementation (`Nav_Service_ABI`, section 3.9)
+  - `AI_Wander` component/system schema + runtime scheduler system
+  - future NPC AI (perception, steering, behavior trees)
+- Core SDK surface:
+  - append-only `Nav_Service_ABI` for navigation queries/rebuilds
+  - append-only `Agent_Service_ABI` (versioned, optional service discovery)
+    for agent queries/commands: e.g. is-wandering, set waypoint/radius,
+    enable/disable, force repath
+- Dependencies:
+  - consumes ECS SDK components/queries, physics queries/move results, and
+    `Character_Move_Intent`; no direct game imports
+  - nav builds from terrain heightfield + static collider/query data exposed
+    via Core SDK
+  - game/project code only imports Core `Engine` SDK and configures
+    `AI_Wander` via the `human-character` archetype / editor inspector
+- Runtime behavior:
+  - per-entity state: origin/spawn anchor, target, path, idle timer, seeded
+    RNG
+  - query random reachable point within radius, path, follow with
+    `Character_Move_Intent`, advance on arrival, idle min/max, rotate to
+    movement
+  - skip possessed characters; resume wandering when possession is released
+  - stagger/limit path queries per frame; no per-frame allocations
+  - collision via capsule `move_and_slide`; neighbor separation optional
+    later
+- Availability:
+  - if `BF_Agent` is not enabled/built, archetypes referencing `ai_wander`
+    show as unavailable/missing in the editor and the system is skipped at
+    runtime
+  - editor fuzzy search lists systems from loaded modules only
+- Tests: `odin test Engine/src/Modules/BF_Agent`
+
+---
+
+## 4. Editor additions (component and system authoring)
+
+**Landed (stage 3):**
+- `BF_Editor_Level/Hierarchy.odin`: authored component and system attachment
+  child rows (type + optional instance name, system enable indicator), row
+  expansion persistence across rebuilds, selection sync that keeps component/
+  system rows selected, and component/system selection forwarding to the
+  Inspector focus hook.
+- `BF_Editor/schema_inspector.odin`: schema-driven component and system sections
+  below the base Inspector rows (bool, numeric, vec3, quat, enum, string/asset/
+  socket fields), collapsible headers, remove controls, required-component and
+  runtime-availability warnings, fuzzy-search add pickers for components and
+  systems with defaults from schema, and MapDB writes through native undo.
+- `BF_Editor/undo.odin`: `Undo_Authored` component/system snapshots with
+  field-edit coalescing.
+- Core ABI: `Editor_Extension_Point` v17 (`focus_inspector_component` /
+  `focus_inspector_system`), `UI_Widget_Service` v22 (`tree_expanded`); BF_UI/
+  CalcUI expose tree item expansion.
+- Tests: `BF_Editor_Level/tests_hierarchy.odin` labels; Core and
+  BF_Editor_Level suites pass.
+
+### 4.1 Level hierarchy panel
+
+Extend `BF_Editor_Level/Hierarchy.odin` (CalcUI tree already supports parent
+indices, expansion and selection):
+
+- Entity rows remain as today (roots/children, brushes, terrain markers).
+- `entity-spawn` nodes are visible as entities in the hierarchy.
+- For entities that carry components/systems, show expandable child rows:
+  - one row per authored component, labelled by type + optional component
+    name (e.g. `Character_Mover`, `Spring_Arm: ThirdPersonArm`,
+    `Camera: ThirdPerson`, `Camera: FirstPerson`)
+  - one row per attached system, clearly distinguished (e.g. icons/labels
+    such as `System: AI_Wander`, enable indicator)
+  - camera and spring-arm components are visible as attached component rows
+    under their `human-character` entity
+  - expansion state persisted/restored across tree rebuilds
+  - selecting a component/system row selects the owning entity and tells the
+    Inspector which section to focus/open
+- Hierarchy rebuild signature must account for add/remove/rename/enable edits
+  of both components and systems.
+
+### 4.2 Inspector panel
+
+Turn the hardcoded Inspector into base sections + generated component
+sections + generated system sections:
+
+- Keep Name / Transform / Model / Culling Settings base rows.
+- Below them, build one collapsible section per component from the Core
+  `Component_Schema` field descriptors:
+  - numeric fields, vec3, bool checkboxes, enum combos, asset/socket pickers,
+    colour fields
+  - component header shows type + name; optional enable toggle
+- Build one collapsible section per attached system from `System_Schema`:
+  - enable toggle + generated config fields (e.g. `AI_Wander` radius/speed/
+    idle, `Character_Movement` config, `Entity_Spawner` config)
+  - warning badge if required components are missing (runtime skips it)
+- Add/Remove controls:
+  - Add/Remove component controls for components allowed on the entity/
+    archetype
+  - Add/Remove system controls for systems allowed on the entity, with
+    required-component validation
+  - both use a fuzzy-search picker built on existing CalcUI/BF_UI
+    `make_search_field`: filtered to allowed/available types, keyboard
+    selectable, default values populated from schema, undoable
+- Edits write through MapDB component/system mutation APIs and the existing
+  editor undo stack; changes update live editor preview/renderer state.
+- For `human-character`, inspector edits cover:
+  - components: `Render_Model` asset/animation defaults, `Character_Mover`
+    capsule + movement tuning, each `Camera` component (view name/order,
+    projection/fov/near/far, socket/boom mode, socket/offset), `Spring_Arm`
+    (socket/offset, yaw/pitch, arm length, min/max zoom, spring enable/
+    stiffness/damping, orbit/zoom sensitivity)
+  - systems: `Character_Movement`, `Camera_Rig`, `AI_Wander`
+- Archetype instances expose per-instance overrides; reset/revert to
+  archetype defaults where practical.
+
+### 4.3 Persistence
+
+- Save/load `.bmap` components and system attachments through the
+  `COMPONENTS` and `SYSTEMS` sections.
+- Sidecar `.blevel` keeps any editor-only component/system/authoring state.
+- Map streaming creates runtime ECS components and system attachments from
+  the same records, so editor configuration and runtime behavior cannot
+  diverge.
+- Undo/redo covers component add/remove/edit, system add/remove/config/enable
+  edits, and archetype instance changes.
+
+### 4.4 Map-scoped editor UI
+
+- Extension panels/tools can declare include/exclude map scope.
+- On map travel events:
+  - `Travel_Started`/`Travel_Ready`: map-scoped panels/tools hide or disable
+  - `Map_Swapped`: map-scoped panels refresh/hide/close; hierarchy/inspector
+    refresh for the new map; stale selection referencing an old-map entity is
+    cleared; old-map undo entries are safely invalidated
+  - `Travel_Failed`: editor UI restores with current map state intact
+
+---
+
+## 5. Project / game side
+
+### 5.1 Level and assets
+
+- Rename existing level files:
+  - `Project/import/maps/Ch36.bmap` → `Project/import/maps/CCdemo.bmap`
+  - `Project/import/maps/Ch36.blevel` → `Project/import/maps/CCdemo.blevel`
+- Update `Project/config/project.toml`: `startup_map = "CCdemo"`; enable
+  - enable required modules (`BF_Box3D_Physics`, `BF_Agent`) as appropriate;
+  update editor startup map if configured.
+- Keep `CCdemo` as terrain/environment map. Replace any baked static Ch36
+  character node with 2–3 placed `human-character` instances and/or an
+  `entity-spawn` node configured for `human-character` (e.g. count, interval,
+  radius, `place_on_terrain = true`, `allow_player_spawn = true`) so multiple
+  characters exist and `Y` cycling works.
+- Ensure nav builds from terrain + static colliders for `CCdemo`.
+- Cook Ch36 skeletal model/assets into `Project/import`; verify model,
+  skeleton, clip and sockets (`mixamorig1_Head`, `mixamorig1_HeadTop_End`)
+  resolve.
+
+### 5.2 Project code (uses only `Engine` SDK)
+
+- `Project/demo_input.odin`
+  - register `"Gameplay"` context/actions via SDK:
+    - movement (W/A/S/D)
+    - `Player.NextCharacter` (Y)
+    - `Camera.NextView` (TAB)
+    - third-person orbit (MMB + mouse movement)
+    - camera zoom (mouse wheel)
+    - first-person mouse look (captured mouse delta)
+  - bind/rebind through SDK context APIs only; no BF_Input import.
+- `Project/demo_characters.odin`
+  - local client controller takes possession of a `human-character` entity
+    when entering `CCdemo`, selecting an eligible spawn node/instance
+    (`allow_player_spawn` / default placement); later a select/possess action
+    or network can call the same SDK.
+  - `Y` cycles possession through human-character entities in the level.
+  - writes `Character_Move_Intent` (camera-relative WASD) only for the
+    possessed entity; does nothing when unpossessed.
+  - response and camera retarget only run while possessed.
+- `Project/game_camera.odin`
+  - for the possessed entity, instantiate runtime camera objects from its
+    `Camera` and `Spring_Arm` components:
+    - third-person: engine `Camera_Boom` attached to head/eye socket, with
+      MMB orbit yaw/pitch, arm length zoom clamped to `Spring_Arm` component
+      min/max, optional spring
+    - first-person: engine camera socket attachment at `mixamorig1_Head` with
+      eye offset, normal captured mouse look
+  - `TAB` cycles active `Camera` component/view on the possessed character.
+  - mouse capture is enabled only while possessed and in first-person mode,
+    released on view change, release, or UI focus.
+- `Project/demo_hud.odin`
+  - game-only HUD system gated by active map `CCdemo` and possession; HUD
+    registered with map scope and clears/updates on map change.
+  - draws bottom control labels:
+    `WASD Move  •  TAB Camera  •  Y Character  •  MMB Orbit / Wheel Zoom (Third Person)  •  Mouse Look (First Person)`
+  - clears/hides when no character is possessed or map changes; never shown
+    in editor viewport.
+- `Project/demo_map.odin` (new)
+  - map travel trigger/utility built on `engine_map_travel`.
+  - subscribes to map-change events; updates/removes map-scoped game UI and
+    restores controls on `Travel_Failed`.
+  - performs map-scoped setup when `CCdemo` becomes active (and optional QA
+    travel key).
+- `Project/main.odin`
+  - register input contexts, controller/possession, camera component system,
+    character input system, HUD system, and map-scoped systems, all scoped to
+    `CCdemo` and game domain.
+  - built-in systems (`Character_Movement`, `Camera_Rig`, `Entity_Spawner`)
+    come from core/engine runtime; `AI_Wander` comes from `BF_Agent`; project
+    needs no AI code and does not import `BF_Agent` directly.
+  - clean up on shutdown.
+
+---
+
+## 6. Relation to existing plans
+
+- **Box3D plans:** implement a generic subset only:
+  - Stage 0 foundations (module enabled, fixed-step module system, tests)
+  - Stage 1 bodies/shapes with entity association + `move_and_slide` +
+    heightfield terrain queries
+  - runtime terrain collider mount
+  - character behavior lives in ECS, not physics
+  - `BF_Agent` nav builds from terrain heightfield + static collider data.
+- **Editor plan:** extends DP5 (Inspector) with schema-driven component/system
+  sections and fuzzy-search add pickers; DP14 (Level Editor hierarchy) with
+  component/system rows; adds map-scoped panels/tools and authoring
+  persistence for components/systems/archetypes. No editor HUD changes.
+- **Nodegraph plan:** deferred; no animation/script graph required for this
+  milestone. Schema registries share the catalog style used by the nodegraph
+  plan; future AI behavior graphs can live in `BF_Agent` and use that
+  substrate.
+
+---
+
+## 7. Implementation order
+
+1. [DONE] Input SDK contexts/actions/bind/rebind/wheel + BF_Input fixes;
+   migrate engine contexts; tests.
+2. [DONE] Component + system schema registries + MapDB component/system
+   storage/streaming + ECS SDK entity/component/system operations +
+   `human-character` archetype.
+3. [DONE] Editor hierarchy component/system rows + schema-driven Inspector sections +
+   fuzzy-search add pickers + undo/persistence.
+4. Generic physics `move_and_slide`, fixed-step system, runtime terrain
+   collider; `Character_Move_Intent` + `Character_Movement` system.
+5. Camera socket attachment + camera boom; component-driven camera rig + view
+   switching + possession.
+6. Async map travel + map-change events + map-scoped system/UI gating + HUD
+   SDK.
+7. `BF_Agent` module: `Nav_Service_ABI` navmesh (terrain grid build +
+   queries) and `AI_Wander` system.
+8. `entity-spawn` node + `Entity_Spawner` system + player spawn selection.
+9. Assemble `CCdemo` (rename, level instances/entity-spawn/nav config, project
+   scripts/input/HUD/map, validation).
+
+---
+
+## 8. Validation / acceptance
+
+- SDK/input:
+  - game/project code has no direct `BF_Input`/`BF_ECS` imports.
+  - contexts push/pop and priority override behave correctly; actions can be
+    bound and rebound through SDK calls.
+- Editor:
+  - `CCdemo` hierarchy displays `human-character` entities and `entity-spawn`
+    nodes; expanding shows components (including cameras and spring arm) and
+    attached systems.
+  - Inspector lists/adds/configures components and systems via fuzzy search;
+    config persists to `.bmap`, reloads, and undoes; runtime honors enabled/
+    config (e.g. disabling `AI_Wander`, changing radius/speed).
+  - Inspector edits component config (camera fov/projection/socket, spring arm
+    min/max zoom/spring, character mover tuning); edits save to `.bmap` and
+    reload; undo/redo works.
+  - editor viewport shows no control-tips HUD.
+  - with `BF_Agent` unavailable, `ai_wander` is flagged unavailable instead
+    of crashing.
+- Map travel:
+  - map events fire for travel start/swap/fail; map-scoped systems stop on
+    map swap; map-scoped HUD/editor UI hide/update; failed travel preserves
+    current map and restores UI.
+- Navigation/AI:
+  - `BF_Agent` nav world becomes ready after terrain/physics mount; path,
+    random reachable point, and walkable queries return correct results on
+    terrain.
+  - every unpossessed `human-character` wanders to random reachable waypoints
+    and picks new ones on terrain; stops when possessed and resumes on
+    release; no character falls through terrain.
+- `entity-spawn`:
+  - spawns configured count at the configured interval within radius ON
+    terrain, respects `max_active`, cleans up on node removal/map unload;
+    `allow_player_spawn = false` excludes node from player spawn, `true`
+    allows it.
+- Runtime:
+  - `CCdemo` boots, terrain collides, multiple Ch36 characters stream/spawn
+    as ECS entities.
+  - client can take control of a character; controls do nothing when not
+    possessed.
+  - WASD moves the possessed character on terrain, character rotates to
+    movement direction.
+  - `Y` cycles active character and retargets camera views.
+  - `TAB` cycles first-person (head socket) and third-person (spring arm).
+  - first-person uses captured mouse look; third-person MMB+mouse orbits
+    around socket; mouse wheel zooms arm within exposed min/max limits;
+    optional spring smooths follow.
+  - control-tips HUD appears at bottom only while controlling in `CCdemo`;
+    hidden otherwise.
+  - async map travel loads a new map in background and unloads current after
+    swap; failure preserves current map; map-scoped systems only run on their
+    maps.
+- Tests:
+  - `odin test Engine/src/Core`
+  - `odin test Engine/src/Modules/BF_Input`
+  - `odin test Engine/src/Modules/BF_Box3D_Physics -define:ODIN_TEST_THREADS=1`
+  - `odin test Engine/src/Modules/BF_ECS`
+  - `odin test Engine/src/Modules/BF_MapDB`
+  - `odin test Engine/src/Modules/BF_Agent`
+  - `odin check Project -no-entry-point`
+  - build/run Debug and Editor profiles; manual control pass in `CCdemo`.
+
+---
+
+## 9. Status log
+
+- **Stage 1 — Input SDK: done.** Core input SDK surface, BF_Input facade and
+  resolver fixes, mouse wheel source/events, legacy compatibility, explicit
+  `Engine.Camera`/`Engine.DebugView` contexts, engine/editor binding migration,
+  and serialized input tests landed; all input and Core tests pass.
+- **Stage 2 — Schemas, MapDB and ECS SDK: done.** Component/system schema and
+  archetype registries, MapDB COMPONENTS/SYSTEMS persistence and streaming, ECS
+  SDK entity/component/system operations, and `human-character` archetype
+  landed with tests.
+- **Stage 3 — Editor authoring: done.** Scene Hierarchy component/system rows
+  with expansion persistence and Inspector focus routing; schema-driven
+  Inspector sections with add/remove pickers, warnings, and native undo; Core
+  extension point v17 and widget service v22 additions landed with tests.
+- **Next:** Stage 4 — generic physics `move_and_slide`, fixed-step physics
+  system, runtime terrain collider, and `Character_Move_Intent` +
+  `Character_Movement` system.

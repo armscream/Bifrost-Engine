@@ -11,7 +11,7 @@
 package Core
 
 UI_WIDGET_SERVICE_NAME    :: "BF_UI.Widgets"
-UI_WIDGET_SERVICE_VERSION :: u32(21)
+UI_WIDGET_SERVICE_VERSION :: u32(22)
 
 // UI_Asset_Kind selects the icon an asset-grid tile draws. It mirrors
 // CalcUI's Asset_Kind; the editor maps its browser kinds onto it.
@@ -666,4 +666,13 @@ UI_Widget_Service :: struct {
 		text: [^]u8,
 		text_len: u32,
 	),
+
+	// tree_expanded reports a tree item's fold state so a caller that rebuilds
+	// the tree can restore the user's expansion choices.
+	tree_expanded: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		index: i32,
+	) -> bool,
 }
