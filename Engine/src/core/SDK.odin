@@ -905,6 +905,11 @@ PHYSICS_HEIGHTFIELD_HANDLE_INVALID :: Physics_Heightfield_Handle(0)
 Physics_Body_Handle :: distinct u64
 PHYSICS_BODY_HANDLE_INVALID :: Physics_Body_Handle(0)
 
+// Physics_Snapshot_Handle identifies a module-owned rewind snapshot of the
+// physics world. Restore then destroy it; handles are invalid after destroy.
+Physics_Snapshot_Handle :: distinct u64
+PHYSICS_SNAPSHOT_HANDLE_INVALID :: Physics_Snapshot_Handle(0)
+
 // Physics_Service_ABI mirrors BF_Box3D_Physics's Physics_Service. Field order,
 // types and sizes must stay in lockstep (the module asserts the layout).
 Physics_Service_ABI :: struct {
@@ -964,6 +969,22 @@ Physics_Service_ABI :: struct {
 	) -> Physics_Body_Handle,
 	body_destroy: proc(handle: Physics_Body_Handle) -> Physics_Service_Result,
 	body_aabb: proc(handle: Physics_Body_Handle) -> (aabb: mth.AABB, ok: bool),
+
+	// Deterministic fixed tick and rewind entry points. Appended so older
+	// offsets stay valid.
+	world_step_fixed: proc(time_step: f32, sub_steps: i32) -> u64,
+	world_tick: proc() -> u64,
+	body_get_transform: proc(
+		handle: Physics_Body_Handle,
+	) -> (position: mth.Vec3, rotation: quaternion128, ok: bool),
+	body_set_transform: proc(
+		handle: Physics_Body_Handle,
+		position: mth.Vec3,
+		rotation: quaternion128,
+	) -> Physics_Service_Result,
+	world_snapshot_capture: proc() -> (Physics_Snapshot_Handle, Physics_Service_Result),
+	world_snapshot_restore: proc(handle: Physics_Snapshot_Handle) -> Physics_Service_Result,
+	world_snapshot_destroy: proc(handle: Physics_Snapshot_Handle) -> Physics_Service_Result,
 }
 
 @(private)
@@ -1077,6 +1098,66 @@ engine_physics_body_aabb :: proc(handle: Physics_Body_Handle) -> (aabb: mth.AABB
 	svc := physics_service()
 	if svc == nil || svc.body_aabb == nil do return {}, false
 	return svc.body_aabb(handle)
+}
+
+// engine_physics_world_step_fixed steps the deterministic fixed-tick physics
+// world and returns its tick counter.
+engine_physics_world_step_fixed :: proc(time_step: f32, sub_steps: i32 = 4) -> u64 {
+	svc := physics_service()
+	if svc == nil || svc.world_step_fixed == nil do return 0
+	return svc.world_step_fixed(time_step, sub_steps)
+}
+
+engine_physics_world_tick :: proc() -> u64 {
+	svc := physics_service()
+	if svc == nil || svc.world_tick == nil do return 0
+	return svc.world_tick()
+}
+
+engine_physics_body_get_transform :: proc(
+	handle: Physics_Body_Handle,
+) -> (position: mth.Vec3, rotation: quaternion128, ok: bool) {
+	svc := physics_service()
+	if svc == nil || svc.body_get_transform == nil do return {}, {}, false
+	return svc.body_get_transform(handle)
+}
+
+engine_physics_body_set_transform :: proc(
+	handle: Physics_Body_Handle,
+	position: mth.Vec3,
+	rotation: quaternion128,
+) -> Physics_Service_Result {
+	svc := physics_service()
+	if svc == nil || svc.body_set_transform == nil {
+		return Physics_Service_Result{error = .Service_Missing}
+	}
+	return svc.body_set_transform(handle, position, rotation)
+}
+
+engine_physics_world_snapshot_capture :: proc() -> (Physics_Snapshot_Handle, Physics_Service_Result) {
+	svc := physics_service()
+	if svc == nil || svc.world_snapshot_capture == nil {
+		return PHYSICS_SNAPSHOT_HANDLE_INVALID, Physics_Service_Result {
+			error = .Service_Missing,
+		}
+	}
+	return svc.world_snapshot_capture()
+}
+
+engine_physics_world_snapshot_restore :: proc(handle: Physics_Snapshot_Handle) -> Physics_Service_Result {
+	svc := physics_service()
+	if svc == nil || svc.world_snapshot_restore == nil {
+		return Physics_Service_Result{error = .Service_Missing}
+	}
+	return svc.world_snapshot_restore(handle)
+}
+
+engine_physics_world_snapshot_destroy :: proc(handle: Physics_Snapshot_Handle) -> Physics_Service_Result {
+	svc := physics_service()
+	if svc == nil || svc.world_snapshot_destroy == nil {
+		return Physics_Service_Result{error = .Service_Missing}
+	}
+	return svc.world_snapshot_destroy(handle)
 }
 
 // physics_raycast is the legacy shape-less stub; use
