@@ -11,7 +11,7 @@
 package Core
 
 UI_WIDGET_SERVICE_NAME    :: "BF_UI.Widgets"
-UI_WIDGET_SERVICE_VERSION :: u32(22)
+UI_WIDGET_SERVICE_VERSION :: u32(23)
 
 // UI_Asset_Kind selects the icon an asset-grid tile draws. It mirrors
 // CalcUI's Asset_Kind; the editor maps its browser kinds onto it.
@@ -185,6 +185,26 @@ UI_Widget_String :: struct {
 	ptr: [^]u8,
 	len: u32,
 }
+
+// UI_MENU_ITEM_* are flags for one row of a context or popup menu.
+UI_MENU_ITEM_SEPARATOR :: u32(1 << 0)
+UI_MENU_ITEM_DISABLED  :: u32(1 << 1)
+UI_MENU_ITEM_CHECKED   :: u32(1 << 2)
+
+// UI_Menu_Item is one row of a menu. `text` is ignored on a separator.
+UI_Menu_Item :: struct {
+	text:     [^]u8,
+	text_len: u32,
+	flags:    u32,
+}
+
+// UI_Widget_Selected fires when a table row or menu item is picked.
+UI_Widget_Selected :: proc "c" (user: rawptr, widget: u64, index: i32)
+
+// UI_TABLE_SORT_* mirror CalcUI's Data_Table_Sort enum order.
+UI_TABLE_SORT_NONE       :: u32(0)
+UI_TABLE_SORT_ASCENDING  :: u32(1)
+UI_TABLE_SORT_DESCENDING :: u32(2)
 
 // UI_Slider_Opts is the range of a horizontal slider.
 UI_Slider_Opts :: struct {
@@ -675,4 +695,139 @@ UI_Widget_Service :: struct {
 		widget: u64,
 		index: i32,
 	) -> bool,
+
+	// Data tables. Rows and columns stay in CalcUI; the facade owns column
+	// titles. `on_selected` fires with the displayed row index on a pick.
+	make_data_table: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		parent: u64,
+		name: [^]u8,
+		name_len: u32,
+		offsets: [4]f32,
+		style: ^UI_Widget_Style,
+		row_height: f32,
+		header_height: f32,
+		on_selected: UI_Widget_Selected,
+		user: rawptr,
+	) -> u64,
+	data_table_add_column: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		title: [^]u8,
+		title_len: u32,
+		width: f32,
+		stretch: bool,
+	) -> i32,
+	data_table_add_row: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		values: [^]UI_Widget_String,
+		value_count: u32,
+	) -> i32,
+	data_table_set_row: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		index: i32,
+		values: [^]UI_Widget_String,
+		value_count: u32,
+	) -> bool,
+	data_table_clear_rows: proc(instance: rawptr, ctx_raw: rawptr, widget: u64),
+	data_table_refresh: proc(instance: rawptr, ctx_raw: rawptr, widget: u64),
+	data_table_row_count: proc(instance: rawptr, ctx_raw: rawptr, widget: u64) -> i32,
+	data_table_cell: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		row: i32,
+		column: i32,
+		out: [^]u8,
+		capacity: u32,
+	) -> u32,
+	data_table_select_row: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		view: i32,
+	),
+	data_table_selected_row: proc(instance: rawptr, ctx_raw: rawptr, widget: u64) -> i32,
+	data_table_sort: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		column: i32,
+		direction: u32,
+	),
+	data_table_scroll: proc(instance: rawptr, ctx_raw: rawptr, widget: u64) -> f32,
+	data_table_set_scroll: proc(instance: rawptr, ctx_raw: rawptr, widget: u64, y: f32),
+
+	// Menus. A context menu opens at a logical position; a popup menu opens at
+	// the pointer. Both report the picked item through `on_selected`.
+	make_context_menu: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		parent: u64,
+		name: [^]u8,
+		name_len: u32,
+		style: ^UI_Widget_Style,
+		on_selected: UI_Widget_Selected,
+		user: rawptr,
+	) -> u64,
+	context_menu_set_items: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		items: [^]UI_Menu_Item,
+		item_count: u32,
+	),
+	context_menu_add_item: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		text: [^]u8,
+		text_len: u32,
+		flags: u32,
+	),
+	context_menu_clear: proc(instance: rawptr, ctx_raw: rawptr, widget: u64),
+	context_menu_open: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		x, y: f32,
+	),
+	context_menu_close: proc(instance: rawptr, ctx_raw: rawptr, widget: u64),
+	context_menu_is_open: proc(instance: rawptr, ctx_raw: rawptr, widget: u64) -> bool,
+	context_menu_selected: proc(instance: rawptr, ctx_raw: rawptr, widget: u64) -> i32,
+
+	make_popup_menu: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		parent: u64,
+		name: [^]u8,
+		name_len: u32,
+		style: ^UI_Widget_Style,
+		checkable: bool,
+		on_selected: UI_Widget_Selected,
+		user: rawptr,
+	) -> u64,
+	popup_menu_set_items: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		items: [^]UI_Menu_Item,
+		item_count: u32,
+	),
+	popup_menu_open: proc(instance: rawptr, ctx_raw: rawptr, widget: u64),
+	popup_menu_close: proc(instance: rawptr, ctx_raw: rawptr, widget: u64),
+	popup_menu_select: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		index: i32,
+	),
+	popup_menu_is_open: proc(instance: rawptr, ctx_raw: rawptr, widget: u64) -> bool,
+	popup_menu_selected: proc(instance: rawptr, ctx_raw: rawptr, widget: u64) -> i32,
 }
