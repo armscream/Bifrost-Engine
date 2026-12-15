@@ -535,9 +535,28 @@ Likely areas: `Engine/src/Modules/BF_Editor/`, `Project/rbs/`.
     data, LAN discovery UDP roundtrip, server browser dedupe/expiry, missing-GNS
     errors and a real-GNS integration test gated on library availability;
     BF_REP 55 tests, Core 23 tests and the headless project check pass.
+- Phase 4 - Editor play modes / multi-window
+  - `Play_Mode` now drives detached launches: Single External runs one
+    direct-connect client, Local Host builds/runs a listen server plus the
+    configured client windows, and Headless builds/runs the HEADLESS profile;
+    PIE stays disabled until in-editor session rendering exists, and the
+    toolbar enables the implemented modes.
+  - Editor Settings carries persisted `[play]` host, port, local client count
+    and sim loss/lag/reorder fields with validation. Spawns pass `--listen`,
+    `--headless`, `--connect`, `--port`, `--map`, simulation flags and
+    `BF_MAP_PATH`; a busy server port falls back to the next free port.
+  - The launcher tracks all child processes as one group, tags stdout/stderr
+    per child in the terminal, reports start failures and exit codes, and Stop
+    kills the build/server/client group so Play can restart without relaunching
+    the editor. BF_REP forwards session simulation settings into BF_ENet
+    transport settings.
+  - Added BF_Editor play launcher tests (server/client args, profile executable
+    names, simulation validation); BF_Editor now runs in `rune test`. A live
+    two-window LOCAL smoke run remains a manual check with GNS present.
 
 ### Next
 
-- Phase 4 - Editor play modes / multi-window: wire `Play_Mode`, menu enablement,
-  build profiles and child-process orchestration; add headless/listen/connect
-  args and server/client window launches with terminal output and shutdown.
+- Phase 5 - Gameplay networking features and performance: wire prediction,
+  input send, lag compensation, RPC and RepNotify APIs through explicit
+  services; add server browser UI, soak/benchmark tests, and optional
+  in-process multi-window PIE.
