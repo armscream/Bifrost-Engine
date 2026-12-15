@@ -5,7 +5,13 @@
 **Owner:** `Engine/src/Extensions/BF_Editor_Level` (extension)
 **Host:** `Engine/src/Modules/BF_Editor` (module)
 **UI:** `Engine/src/Modules/BF_UI` (module) + vendored CalcUI
-**Status:** current as of 2026-12-14.
+**Status:** current as of 2026-12-15.
+
+**Landed (2026-12-15):** Inspector light editing — builtin `light` component schema in
+`Core/Schema` plus a MapDB legacy-component bridge for `has_light`/`Map_Light`
+(add/set/get/remove/count/at, streaming skip), so the schema-driven Inspector edits
+kind, colour, intensity, range, inner/outer cone and cast shadow with undo. Tests cover
+MapDB component round-trip, update, remove and `.bmap` persistence.
 
 **Landed (2026-12-14, later):** Phase 2 brush multi-select and shared group gizmo: Shift
 add / Ctrl toggle selection in the Scene Hierarchy, a centroid pivot with
@@ -24,7 +30,7 @@ the first Phase 3 stage (convex brush plane sets and derived world-space topolog
 `BF_Editor_Level/Brush.odin`), layered line overlays (0–7), asset-browser drag/drop
 placement, orthographic top/front/side views, the shared `Core/editor_job.odin`
 external-node job helper, the plane clip/convex-subtract kernel, and the `.bprefab`
-prefab format with overrides, unpack and nesting. See `Plans/phase-0-1-checklist.md`.
+prefab format with overrides, unpack and nesting.
 
 **Landed (2026-12-13/14):** multi-region terrain, tiled/paged terrain with asynchronous
 generation, deterministic deformation deltas with a `.delta` sidecar, terrain material
@@ -75,7 +81,7 @@ greenfield "Level Editing Extension" or a new "Level Authoring SDK".
 | Terrain | Heightfield with multiple regions, tiled/paged generation and async build, sculpt via deterministic deltas, splat layers, heightmap/graph sources, material `.bmat` + material graph, physics heightfield collider, micro-decal API, auto-LOD. Methods in `Document.odin`: Default (grid), Voxel, Marching_Cubes, Dual_Contour; only Default is implemented. | There is no RTIN module. Remaining authoring UI gaps are catalogued in §21.3. |
 | Brushes | `LEVEL_BRUSH` stores primitives / convex planes plus a per-brush `texture` string; `Brush.odin` derives world-space vertices, edges and faces, and implements private plane clip/split, convex subtract and `level_brush_from_planes` with headless tests. Panel can add Box/Cylinder/Stairs. Scene Hierarchy supports Shift/Ctrl brush multi-select, the shared gizmo translates/rotates/scales the selection about its centroid, and multi-brush delete is undoable. There are no persisted face/vertex records yet; clip/subtract/Convex have no UI. | Face/vertex records, union/intersect, numeric transform fields, primitive viewport editing, mesh/collision output and the build pipeline are still pending. |
 | Hierarchy | `BF_Editor_Level/Hierarchy.odin` mirrors MapDB roots/children, merges an authored `Brushes` group, and shows component/system rows under entities with expansion persistence and Inspector focus routing. Terrain is a MapDB node with a `[T]` marker. | Still no layers, search/filter, spline/generator/prefab rows or entities mixed into the brush multi-selection; brush selection is extension-local. |
-| Inspector | `BF_Editor/selection.odin`: one MapDB entity, name, position, rotation, scale, model, chunk, render-model culling/LOD controls, plus schema-driven component/system sections with add pickers and authored undo. Host viewport selection supports Shift/Ctrl multi-select and grouped translation. | No light, material or render-model replacement editing and no parenting UI. `Map_DB_Service_ABI` only exposes name/transform/parent plus add/remove for entities (plus terrain/post/tile APIs); level tools still own their details panel. |
+| Inspector | `BF_Editor/selection.odin`: one MapDB entity, name, position, rotation, scale, model, chunk, render-model culling/LOD controls, plus schema-driven component/system sections with add pickers and authored undo. Host viewport selection supports Shift/Ctrl multi-select and grouped translation. Lights are exposed as a `light` legacy component with a builtin schema, so kind/colour/intensity/range/cone/cast-shadow edit through the generic Inspector sections with undo. | No material or render-model replacement editing and no parenting UI. `Map_DB_Service_ABI` exposes name/transform/parent, entity add/remove, and authored component/system records (add/set/get/remove component, archetype, system attachments); remaining gaps are tracked in §21.5. |
 | Tooltips | ABI v22: `UI_Widget_Service.set_tooltip` clones text into BF_UI and calls `GUI.Widget_Set_Tooltip`; `ui_tooltip` / `level_tip` wrappers cover Level panel sections, Mode combo, Scene Hierarchy, Inspector rows, environment/post/chunks/terrain/splat/sculpt/geometry controls, the viewport overlay (projection, active View button, transform, snap, Culling Bounds freeze), menus, Tools visibility rows and Asset Browser controls. | Per-debug-view popup row tooltips and inline transform/LOD labels remain nice-to-have gaps. |
 | Hotkeys | Configurable table in `BF_Editor/hotkeys.odin`; the Editor Settings dialog renders, validates and persists every row in `editor.toml` `[hotkeys]`. Extension point exposes `add_hotkey` / `remove_hotkey`. Blender-style `1..5` mode shortcuts register from `BF_Editor_Level`. Camera movement keys are configurable `.Camera` rows that rebind BF_Input actions. | Focus/view/gizmo/brush hotkeys, menu accelerator labels and a broader key parser are pending. |
 | Gizmo | `BF_Editor` owns one gizmo with World/Local space and translate/rotate/scale modes. An extension can publish exactly one external object through `set_gizmo_object`; the host mirrors mode, space and snap settings and calls begin/update/end. Host multi-selection translates all selected entities under one grouped undo command. | Brushes use the external gizmo; spline points and generators still need their own selection/gizmo support. Entity gizmo multi-selection rotate/scale still targets the primary. |
@@ -627,7 +633,7 @@ Do not describe collision/LOD/streaming generation as if it already exists.
   runtime.
 - [done] Stable authoring IDs (`Core.Level_Object_ID`).
 - [done] Extension-level undo transactions.
-- [done] Save/load terrain, splat, brushes and editor-only flags.
+- [done] Save/load terrain, splat and brushes.
 
 ### Phase 1.5 — Shared foundations [done]
 
@@ -660,7 +666,7 @@ Do not describe collision/LOD/streaming generation as if it already exists.
   Hierarchy, tool-local selection details, and a shared group gizmo (translate, rotate,
   scale about the selection centroid) with grouped undo by stable brush IDs and
   multi-brush delete undo.
-- Extension-local group selection/gizmo for spline points and generators (those authoring
+- [ ] Extension-local group selection/gizmo for spline points and generators (those authoring
   object types do not exist yet).
 
 ### Phase 3 — Brush/CSG geometry kernel
@@ -733,7 +739,7 @@ Do not describe collision/LOD/streaming generation as if it already exists.
 
 Tooltips [done]:
 
-- [done] Append `set_tooltip` to `UI_Widget_Service` (append-only; service is now v21);
+- [done] Append `set_tooltip` to `UI_Widget_Service` (append-only; service is now v22);
   BF_UI clones the text and calls `GUI.Widget_Set_Tooltip`.
 - [done] `ui_tooltip` / `level_tip` wrappers; coverage across the Level panel sections,
   Mode combo, Scene Hierarchy (including Add/context controls), Inspector rows and the
@@ -755,11 +761,13 @@ Configurable hotkeys [done]:
 
 Remaining (detailed in §21):
 
-- [ ] Viewport overlay, menu and Asset Browser tooltips; accelerator labels on menu items.
+- [ ] Menu accelerator labels and per-debug-view popup row tooltips.
 - [ ] Focus/frame, camera-view, gizmo-space/pivot/grid, terrain-brush and Escape-cancel
   hotkeys; broader key parser.
 - [ ] Remaining terrain, splat and geometry authoring controls.
-- [ ] Inspector light/component/material editing (needs a MapDB ABI extension).
+- [x] Inspector light editing (builtin `light` component schema plus MapDB legacy-component
+  bridge; add/set/get/remove and streaming covered by tests).
+- [ ] Inspector material/render-model replacement editing.
 - [x] GLTF-light and invisible-object viewport icons plus a terrain-centre icon.
 - [x] Split-viewport ABI and host reporting; renderer multi-view passes remain.
 
@@ -817,7 +825,7 @@ Remaining:
 ## 21. Editor UX remaining work
 
 Priority order: P0 tooltip coverage and misleading-label pass landed; P1 terrain
-authoring and Inspector light editing; P2 geometry/splat authoring; P3 hotkeys and viewport
+authoring (light editing landed); P2 geometry/splat authoring; P3 hotkeys and viewport
 controls.
 
 ### 21.1 Tooltips still to add [P0 landed]
@@ -885,13 +893,14 @@ controls.
 
 ### 21.5 Inspector
 
-- Light editing (colour, intensity, range, cone, cast shadow). It is read-only today and
-  needs a `Map_DB_Service_ABI` extension; the ABI only exposes name/transform/parent plus
-  add/remove.
-- Component list and add-component.
+- [done] Light editing (kind, colour, intensity, range, inner/outer cone, cast shadow)
+  through a builtin `light` component schema and MapDB legacy-component bridge
+  (`add/set/get/remove_component`, `component_count/at`, streaming skip). Schema-driven
+  Inspector sections provide the controls and undo; headless tests cover round-trip,
+  update, remove and `.bmap` persistence.
 - Material and render-model replacement.
-- Parenting field and hierarchy drag-reparent (`engine_mapdb_set_entity_parent` exists but is
-  unexposed).
+- Parenting field and hierarchy drag-reparent (`engine_mapdb_set_entity_parent` exists and
+  `editor_undo_parent` wraps it, but no UI exposes it).
 - Multi-selection: show "N selected" and edit shared values (it always reads the primary).
 - Euler-degree rotation display/toggle (rotation is quaternion XYZW only).
 - Transform conveniences: reset/zero, copy/paste and a local/world field indicator.
@@ -917,7 +926,7 @@ controls.
   are now configurable `.Camera` hotkey rows; wheel zoom is landed.
 - Selection: marquee/box select, select-all, overlap cycling, hierarchy multi-select and
   isolate/hide.
-- Viewport context menu (delete/duplicate/visibility) and tooltips on Place/Refresh/filter.
+- Viewport context menu (delete/duplicate/visibility).
 
 ### 21.7 Scene object icons (viewport and hierarchy) [foundation landed]
 
