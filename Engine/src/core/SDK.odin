@@ -419,6 +419,39 @@ Map_DB_Service_ABI :: struct {
 	// set_post_settings stores an override; nil clears it.
 	post_settings:     proc(out: ^Level_Post_Settings) -> bool,
 	set_post_settings: proc(settings: ^Level_Post_Settings) -> bool,
+
+	// build_terrain_tiles builds the document's tiled TERRAIN_TILES section (11)
+	// by sampling `sample` over the grid, without ever materializing a flat field.
+	// The mip layout comes from the project's tiled policy (base step, tile size,
+	// format) coarsened to fit the sample budget. When `stream_path` is non-empty
+	// the packed payload is written there and reads stream from it (bounded build
+	// RAM); otherwise it is kept in the document. Clears any flat field and
+	// replaces the previous tiled section. Returns false on a bad grid/callback.
+	build_terrain_tiles: proc(
+		cells: u32,
+		cell_size, height_scale: f32,
+		origin: [3]f32,
+		sample: Terrain_Tile_Sample,
+		user: rawptr,
+		stream_path: string,
+	) -> bool,
+
+	// Asynchronous tiled generation. `begin` starts a worker that samples into
+	// `stream_path` (built to a scratch file, bounded RAM) and reports progress;
+	// it does not touch the document. `finish` (main thread) installs the finished
+	// tiles into the document, or releases a failed/cancelled build. `cancel` asks
+	// the worker to stop. Only one build may be in flight at a time.
+	begin_terrain_tiles_build: proc(
+		cells: u32,
+		cell_size, height_scale: f32,
+		origin: [3]f32,
+		sample: Terrain_Tile_Sample,
+		user: rawptr,
+		stream_path: string,
+	) -> bool,
+	terrain_tiles_build_progress: proc(out: ^Terrain_Build_Progress) -> bool,
+	finish_terrain_tiles_build:   proc() -> bool,
+	cancel_terrain_tiles_build:   proc(),
 }
 
 // map_db_service resolves the BF_MapDB.Service handle from the
@@ -569,6 +602,72 @@ engine_mapdb_terrain_source :: proc(out: ^Terrain_Source_Desc) -> bool {
 	svc := map_db_service()
 	if svc == nil || svc.terrain_source == nil do return false
 	return svc.terrain_source(out)
+}
+
+// engine_mapdb_build_terrain_tiles builds the loaded document's tiled TERRAIN_TILES
+// section from a cell sampler (see Map_DB_Service_ABI.build_terrain_tiles). Use
+// it to generate worlds too large to hold as a flat field: the editor samples
+// the height source tile by tile and the packed result is paged by the renderer
+// and written straight into the .bmap on save. Pass an empty `stream_path` to
+// keep the payload in memory; a path streams it to/from that file instead.
+engine_mapdb_build_terrain_tiles :: proc(
+	cells: u32,
+	cell_size, height_scale: f32,
+	origin: [3]f32,
+	sample: Terrain_Tile_Sample,
+	user: rawptr,
+	stream_path := "",
+) -> bool {
+	svc := map_db_service()
+	if svc == nil || svc.build_terrain_tiles == nil {
+		log.warn("[SDK] engine_mapdb_build_terrain_tiles: BF_MapDB.Service not registered")
+		return false
+	}
+	return svc.build_terrain_tiles(cells, cell_size, height_scale, origin, sample, user, stream_path)
+}
+
+// engine_mapdb_begin_terrain_tiles_build starts a background tiled generation.
+// `sample` runs on the worker thread (it must be thread-safe and is sampled with
+// the caller's context re-established); keep `user` and any source it points at
+// alive until engine_mapdb_finish_terrain_tiles_build returns. Returns false when
+// another build is already in flight or the service is unavailable.
+engine_mapdb_begin_terrain_tiles_build :: proc(
+	cells: u32,
+	cell_size, height_scale: f32,
+	origin: [3]f32,
+	sample: Terrain_Tile_Sample,
+	user: rawptr,
+	stream_path: string,
+) -> bool {
+	svc := map_db_service()
+	if svc == nil || svc.begin_terrain_tiles_build == nil {
+		log.warn("[SDK] engine_mapdb_begin_terrain_tiles_build: BF_MapDB.Service not registered")
+		return false
+	}
+	return svc.begin_terrain_tiles_build(cells, cell_size, height_scale, origin, sample, user, stream_path)
+}
+
+// engine_mapdb_terrain_tiles_build_progress polls a running build.
+engine_mapdb_terrain_tiles_build_progress :: proc(out: ^Terrain_Build_Progress) -> bool {
+	svc := map_db_service()
+	if svc == nil || svc.terrain_tiles_build_progress == nil do return false
+	return svc.terrain_tiles_build_progress(out)
+}
+
+// engine_mapdb_finish_terrain_tiles_build joins a finished worker and installs its
+// tiles into the loaded document (or releases a failed/cancelled build). Call from
+// the main thread. Returns true when the terrain was installed.
+engine_mapdb_finish_terrain_tiles_build :: proc() -> bool {
+	svc := map_db_service()
+	if svc == nil || svc.finish_terrain_tiles_build == nil do return false
+	return svc.finish_terrain_tiles_build()
+}
+
+// engine_mapdb_cancel_terrain_tiles_build asks the running worker to stop.
+engine_mapdb_cancel_terrain_tiles_build :: proc() {
+	svc := map_db_service()
+	if svc == nil || svc.cancel_terrain_tiles_build == nil do return
+	svc.cancel_terrain_tiles_build()
 }
 
 // engine_mapdb_terrain_materialize copies the loaded terrain (flat or tiled)
@@ -2094,6 +2193,39 @@ Terrain_Source_Mip :: struct {
 // worker, so it must not allocate or touch renderer state.
 Terrain_Source_Read_Tile :: proc(user: rawptr, mip, tile: u32, out: [^]f32) -> bool
 
+// Terrain_Tile_Sample fills a `(axis)^2` row-major block of absolute world-Y
+// samples for a tiled terrain build (axis = tile_cells + 1). Sample (lx, lz) is
+// authored cell (min(x0 + lx*step, cells), min(z0 + lz*step, cells)); the far
+// edge clamps. It runs on the caller's thread inside
+// engine_mapdb_build_terrain_tiles, so it may use the caller's allocator and
+// context (unlike Terrain_Source_Read_Tile, it is not a build-worker callback).
+Terrain_Tile_Sample :: proc(
+	user: rawptr,
+	cells: u32,
+	x0, z0, step, axis: u32,
+	out: [^]f32,
+) -> bool
+
+// Terrain_Build_Status is the lifecycle of an asynchronous tiled-terrain build.
+// The worker samples every tile into a scratch file; the document is only mutated
+// by finish_terrain_tiles_build on the main thread, so generation never blocks the
+// UI and never races the renderer or a save.
+Terrain_Build_Status :: enum u32 {
+	Idle,
+	Running,
+	Done,
+	Failed,
+	Cancelled,
+}
+
+// Terrain_Build_Progress reports an asynchronous build: `tiles_done`/`tiles_total`
+// count sampled tiles across every mip.
+Terrain_Build_Progress :: struct {
+	status:      Terrain_Build_Status,
+	tiles_done:  u64,
+	tiles_total: u64,
+}
+
 // Terrain_Source_Desc is a random-access tiled height source. `read_tile`
 // resolves a tile on demand; the renderer keeps only a bounded cache of decoded
 // tiles in RAM.
@@ -2662,6 +2794,24 @@ Input_Service_ABI :: struct {
 	// lets an editor change a held-action binding (camera movement) at runtime,
 	// which bind_key cannot do once the action exists.
 	rebind_key: proc(name: cstring, scancode: u32) -> bool,
+
+	// Stage-1 typed action / mapping-context SDK (append-only).
+	action_register:       proc(desc: ^Input_Action_Desc) -> bool,
+	action_exists:         proc(name: string) -> bool,
+	context_register:      proc(desc: ^Input_Context_Desc) -> Input_Context_Handle,
+	context_destroy:       proc(handle: Input_Context_Handle),
+	context_set_priority:  proc(handle: Input_Context_Handle, priority: i32) -> bool,
+	context_push:          proc(player_index: u32, handle: Input_Context_Handle) -> bool,
+	context_pop:           proc(player_index: u32, handle: Input_Context_Handle) -> bool,
+	context_active:        proc(player_index: u32, handle: Input_Context_Handle) -> bool,
+	context_bind:          proc(ctx: Input_Context_Handle, mapping: ^Input_Mapping_Desc) -> bool,
+	context_unbind:        proc(ctx: Input_Context_Handle, action: string, binding: Input_Binding) -> bool,
+	context_rebind:        proc(ctx: Input_Context_Handle, action: string, old_binding: Input_Binding, new_binding: Input_Binding) -> bool,
+	action_rebind:         proc(ctx: Input_Context_Handle, action: string, scancode: u32) -> bool,
+	action_value:          proc(player_index: u32, action: string) -> Input_Action_Value,
+	action_triggered:      proc(player_index: u32, action: string) -> bool,
+	action_held_for:       proc(player_index: u32, action: string) -> f32,
+	mouse_wheel:           proc() -> (x, y: f32),
 }
 
 @(private)
