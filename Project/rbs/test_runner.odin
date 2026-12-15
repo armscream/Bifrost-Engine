@@ -19,6 +19,7 @@ TEST_PACKAGES := []string {
 	"../../Engine/src/Core/Editor_Job",
 	"../../Engine/src/Shared/Asset_Formats",
 	"../../Engine/src/Extensions/BF_Editor_Level",
+	"../../Engine/src/Extensions/BF_Foliage",
 	"../../Engine/src/Modules/BF_ENet",
 	"../../Engine/src/Modules/BF_ECS",
 	"../../Engine/src/Modules/BF_Agent",

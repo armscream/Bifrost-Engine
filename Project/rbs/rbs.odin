@@ -547,7 +547,7 @@ EDITOR_MODULE_NAME :: "BF_Editor"
 // opposed to a manifest flag) avoids churning every component's .toml while
 // the headless target is being brought up.
 HEADLESS_SKIP_MODULES      :: []string{"BF_GPU", "BF_UI", EDITOR_MODULE_NAME}
-HEADLESS_SKIP_EXTENSIONS   :: []string{"BF_Editor_Level"}
+HEADLESS_SKIP_EXTENSIONS   :: []string{"BF_Editor_Level", "BF_Foliage"}
 
 profile_is_headless :: proc(profile_output: string) -> bool {
 	return profile_output == HEADLESS_OUTPUT_PATH || profile_output == HEADLESS_LINUX_OUTPUT_PATH

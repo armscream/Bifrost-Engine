@@ -1,0 +1,613 @@
+// Tool-local foliage species presets. Species never enter the level document,
+// the asset database or PCG; only cooked models leave this extension.
+package BF_Foliage
+
+import "core:fmt"
+import "core:mem"
+import "core:strings"
+
+import CoreEditor "../../Core/Editor"
+
+FOLIAGE_SPECIES_SCHEMA_VERSION :: u32(1)
+FOLIAGE_GENERATOR_VERSION :: u32(1)
+
+FOLIAGE_MAX_STEMS :: 64
+FOLIAGE_MAX_TRUNK_SEGMENTS :: 64
+FOLIAGE_MAX_BRANCH_SEGMENTS :: 32
+FOLIAGE_MAX_LODS :: 4
+FOLIAGE_MAX_MATERIALS :: 64
+
+Foliage_Profile :: enum u8 {
+	Tree,
+	Shrub,
+	Grass,
+	Flower,
+	Fern,
+	Vine,
+	Reed,
+	Fallen_Log,
+	Generic,
+}
+
+FOLIAGE_PROFILE_COUNT :: 9
+FOLIAGE_PROFILE_NAMES := [FOLIAGE_PROFILE_COUNT]string {
+	"Tree",
+	"Shrub",
+	"Grass",
+	"Flower",
+	"Fern",
+	"Vine",
+	"Reed",
+	"Fallen Log",
+	"Generic",
+}
+
+FOLIAGE_PROFILE_STEMS := [FOLIAGE_PROFILE_COUNT]string {
+	"tree",
+	"shrub",
+	"grass",
+	"flower",
+	"fern",
+	"vine",
+	"reed",
+	"fallen_log",
+	"generic_plant",
+}
+
+Foliage_Seed_Policy :: enum u8 {
+	Fixed,
+	Vary,
+}
+
+Foliage_Leaf_Rep :: enum u8 {
+	Full,
+	Cards,
+	Hybrid,
+}
+
+FOLIAGE_LEAF_REP_NAMES := [3]string{"Full Geometry", "Cards", "Hybrid"}
+
+Foliage_Output_Kind :: enum u8 {
+	Static,
+	Skeletal,
+}
+
+FOLIAGE_OUTPUT_KIND_NAMES := [2]string{"Static", "Skeletal"}
+
+Foliage_Asset_Kind :: enum u8 {
+	Material,
+	Model,
+	Texture,
+}
+
+Foliage_Trunk :: struct {
+	height:     f32,
+	radius:     f32,
+	taper:      f32, // fraction of radius removed at the tip (0..1)
+	lean:       [2]f32,
+	curvature:  f32,
+	segments:   u32,
+	stem_count: u32,
+}
+
+Foliage_Roots :: struct {
+	enabled: bool,
+	count:   u32,
+	length:  f32,
+	radius:  f32,
+	flare:   f32,
+	spread:  f32,
+	segments: u32,
+}
+
+Foliage_Branches :: struct {
+	levels:             u32,
+	count:              u32,
+	whorl_spacing:      f32,
+	start_height:       f32, // fraction of the trunk
+	angle_deg:          f32,
+	length_ratio:       f32,
+	taper:              f32,
+	curl:               f32,
+	length_variation:   f32,
+	angle_variation:    f32,
+	segments:           u32,
+}
+
+Foliage_Leaves :: struct {
+	representation:   Foliage_Leaf_Rep,
+	density:          f32, // clusters per metre of branch
+	cluster_size:     u32, // full-geometry leaves per cluster
+	leaf_size:        f32,
+	card_size:        f32,
+	cards_per_cluster: u32,
+	start_depth:      u32,
+	droop:            f32,
+	color:            [3]f32,
+}
+
+Foliage_Asset_Ref :: struct {
+	kind:   Foliage_Asset_Kind,
+	source: string, // owned, relative to the asset root
+}
+
+Foliage_Output :: struct {
+	kind:            Foliage_Output_Kind,
+	name:            string, // owned model stem
+	material_source: string, // owned optional .bmat source
+	write_lods:      bool,
+	write_collision: bool,
+}
+
+Foliage_LOD :: struct {
+	count:     u32,
+	distances: [FOLIAGE_MAX_LODS]f32,
+}
+
+Foliage_Animation :: struct {
+	enabled:        bool,
+	sway_amplitude: f32,
+	sway_speed:     f32,
+	bone_limit:     u32,
+	clip_frames:    u32,
+}
+
+Foliage_Collision :: struct {
+	enabled:         bool,
+	capsule_radius:  f32,
+	capsule_height:  f32,
+}
+
+Foliage_Limits :: struct {
+	max_depth:    u32,
+	max_segments: u32,
+	max_branches: u32,
+	max_leaves:   u32,
+	max_vertices: u32,
+	max_triangles: u32,
+}
+
+Foliage_Species :: struct {
+	id:                CoreEditor.Level_Object_ID,
+	schema_version:    u32,
+	name:              string, // owned
+	generator:         Foliage_Profile,
+	generator_version: u32,
+	seed:              u64,
+	seed_policy:       Foliage_Seed_Policy,
+	trunk:             Foliage_Trunk,
+	roots:             Foliage_Roots,
+	branches:          Foliage_Branches,
+	foliage:           Foliage_Leaves,
+	materials:         []Foliage_Asset_Ref,
+	output:            Foliage_Output,
+	lod:               Foliage_LOD,
+	animation:         Foliage_Animation,
+	collision:         Foliage_Collision,
+	limits:            Foliage_Limits,
+}
+
+Foliage_Diagnostic_Severity :: enum u8 {
+	Info,
+	Warning,
+	Error,
+}
+
+Foliage_Diagnostic :: struct {
+	severity: Foliage_Diagnostic_Severity,
+	text:     string, // owned
+}
+
+Foliage_Validation :: struct {
+	ok:          bool,
+	diagnostics: [dynamic]Foliage_Diagnostic,
+}
+
+foliage_profile_name :: proc(profile: Foliage_Profile) -> string {
+	index := int(profile)
+	if index < 0 || index >= FOLIAGE_PROFILE_COUNT do return "Tree"
+	return FOLIAGE_PROFILE_NAMES[index]
+}
+
+foliage_profile_from_index :: proc(index: i32) -> Foliage_Profile {
+	if index < 0 || int(index) >= FOLIAGE_PROFILE_COUNT do return .Tree
+	return Foliage_Profile(index)
+}
+
+foliage_profile_stem_name :: proc(profile: Foliage_Profile) -> string {
+	index := int(profile)
+	if index < 0 || index >= FOLIAGE_PROFILE_COUNT do return "tree"
+	return FOLIAGE_PROFILE_STEMS[index]
+}
+
+foliage_default_output :: proc(profile: Foliage_Profile, allocator: mem.Allocator) -> Foliage_Output {
+	return Foliage_Output {
+		kind            = .Static,
+		name            = strings.clone(foliage_profile_stem_name(profile), allocator),
+		write_lods      = true,
+		write_collision = true,
+	}
+}
+
+foliage_species_default :: proc(
+	profile: Foliage_Profile = .Tree,
+	allocator: mem.Allocator = context.allocator,
+) -> Foliage_Species {
+	species := Foliage_Species {
+		id                = CoreEditor.LEVEL_OBJECT_ID_INVALID,
+		schema_version    = FOLIAGE_SPECIES_SCHEMA_VERSION,
+		name              = strings.clone(foliage_profile_name(profile), allocator),
+		generator         = profile,
+		generator_version = FOLIAGE_GENERATOR_VERSION,
+		seed              = 1337,
+		seed_policy       = .Fixed,
+		trunk = Foliage_Trunk {
+			height     = 6.0,
+			radius     = 0.22,
+			taper      = 0.78,
+			curvature  = 0.12,
+			segments   = 6,
+			stem_count = 1,
+		},
+		roots = Foliage_Roots {
+			enabled  = true,
+			count    = 5,
+			length   = 1.2,
+			radius   = 0.08,
+			flare    = 0.35,
+			spread   = 1.0,
+			segments = 3,
+		},
+		branches = Foliage_Branches {
+			levels           = 2,
+			count            = 7,
+			whorl_spacing    = 0.8,
+			start_height     = 0.35,
+			angle_deg        = 48,
+			length_ratio     = 0.55,
+			taper            = 0.6,
+			curl             = 0.35,
+			length_variation = 0.3,
+			angle_variation  = 0.25,
+			segments         = 3,
+		},
+		foliage = Foliage_Leaves {
+			representation    = .Cards,
+			density           = 2.5,
+			cluster_size      = 3,
+			leaf_size         = 0.22,
+			card_size         = 0.55,
+			cards_per_cluster = 2,
+			start_depth       = 1,
+			droop             = 0.25,
+			color             = {0.24, 0.42, 0.16},
+		},
+		output = foliage_default_output(profile, allocator),
+		lod = Foliage_LOD {
+			count     = 4,
+			distances = {0, 15, 40, 90},
+		},
+		animation = Foliage_Animation {
+			enabled        = true,
+			sway_amplitude = 0.08,
+			sway_speed     = 1.5,
+			bone_limit     = 64,
+			clip_frames    = 8,
+		},
+		collision = Foliage_Collision {
+			enabled        = true,
+			capsule_radius = 0.35,
+			capsule_height = 1.5,
+		},
+		limits = Foliage_Limits {
+			max_depth     = 4,
+			max_segments  = 512,
+			max_branches  = 128,
+			max_leaves    = 2048,
+			max_vertices  = 65536,
+			max_triangles = 131072,
+		},
+	}
+
+	switch profile {
+	case .Tree:
+		// defaults above
+	case .Shrub:
+		species.trunk.height = 1.4
+		species.trunk.radius = 0.06
+		species.trunk.taper = 0.85
+		species.trunk.curvature = 0.22
+		species.trunk.segments = 4
+		species.trunk.stem_count = 5
+		species.roots = {}
+		species.branches.levels = 1
+		species.branches.count = 4
+		species.branches.start_height = 0.2
+		species.branches.angle_deg = 55
+		species.branches.length_ratio = 0.45
+		species.branches.segments = 2
+		species.foliage.density = 4
+		species.foliage.cluster_size = 4
+		species.foliage.leaf_size = 0.12
+		species.foliage.card_size = 0.35
+		species.foliage.start_depth = 0
+		species.foliage.color = {0.28, 0.46, 0.18}
+	case .Grass:
+		species.trunk.height = 0.8
+		species.trunk.radius = 0.015
+		species.trunk.taper = 0.9
+		species.trunk.curvature = 0.3
+		species.trunk.segments = 3
+		species.trunk.stem_count = 10
+		species.roots = {}
+		species.branches.levels = 0
+		species.branches.count = 0
+		species.foliage.representation = .Full
+		species.foliage.density = 6
+		species.foliage.cluster_size = 2
+		species.foliage.leaf_size = 0.06
+		species.foliage.start_depth = 0
+		species.foliage.color = {0.3, 0.5, 0.18}
+	case .Flower:
+		species.trunk.height = 0.9
+		species.trunk.radius = 0.025
+		species.trunk.taper = 0.9
+		species.trunk.curvature = 0.15
+		species.trunk.segments = 4
+		species.roots = {}
+		species.branches.levels = 0
+		species.branches.count = 0
+		species.foliage.representation = .Full
+		species.foliage.density = 3
+		species.foliage.cluster_size = 2
+		species.foliage.leaf_size = 0.1
+		species.foliage.start_depth = 0
+		species.foliage.color = {0.32, 0.48, 0.2}
+	case .Fern:
+		species.trunk.height = 0.7
+		species.trunk.radius = 0.03
+		species.trunk.taper = 0.95
+		species.trunk.curvature = 0.5
+		species.trunk.segments = 4
+		species.trunk.stem_count = 6
+		species.roots = {}
+		species.branches.levels = 1
+		species.branches.count = 6
+		species.branches.start_height = 0.15
+		species.branches.angle_deg = 65
+		species.branches.length_ratio = 0.7
+		species.branches.segments = 2
+		species.foliage.density = 5
+		species.foliage.cluster_size = 2
+		species.foliage.leaf_size = 0.12
+		species.foliage.card_size = 0.3
+		species.foliage.start_depth = 0
+		species.foliage.color = {0.22, 0.48, 0.16}
+	case .Vine:
+		species.trunk.height = 5
+		species.trunk.radius = 0.05
+		species.trunk.taper = 0.85
+		species.trunk.curvature = 0.6
+		species.trunk.segments = 8
+		species.trunk.stem_count = 2
+		species.roots = {}
+		species.branches.levels = 1
+		species.branches.count = 5
+		species.branches.start_height = 0.2
+		species.branches.angle_deg = 60
+		species.branches.length_ratio = 0.35
+		species.branches.segments = 2
+		species.foliage.density = 3
+		species.foliage.cluster_size = 3
+		species.foliage.leaf_size = 0.16
+		species.foliage.card_size = 0.4
+		species.foliage.start_depth = 0
+		species.foliage.color = {0.2, 0.44, 0.17}
+	case .Reed:
+		species.trunk.height = 1.8
+		species.trunk.radius = 0.02
+		species.trunk.taper = 0.9
+		species.trunk.curvature = 0.15
+		species.trunk.segments = 4
+		species.trunk.stem_count = 12
+		species.roots = {}
+		species.branches.levels = 0
+		species.branches.count = 0
+		species.foliage.representation = .Full
+		species.foliage.density = 3
+		species.foliage.cluster_size = 1
+		species.foliage.leaf_size = 0.35
+		species.foliage.card_size = 0.45
+		species.foliage.start_depth = 0
+		species.foliage.color = {0.36, 0.5, 0.2}
+	case .Fallen_Log:
+		species.trunk.height = 4
+		species.trunk.radius = 0.3
+		species.trunk.taper = 0.55
+		species.trunk.curvature = 0.05
+		species.trunk.segments = 5
+		species.roots = {}
+		species.branches.levels = 1
+		species.branches.count = 4
+		species.branches.start_height = 0.25
+		species.branches.angle_deg = 80
+		species.branches.length_ratio = 0.35
+		species.foliage.start_depth = 0
+		species.foliage.color = {0.26, 0.42, 0.15}
+	case .Generic:
+		species.trunk.height = 2.5
+		species.trunk.radius = 0.08
+		species.trunk.stem_count = 3
+		species.branches.levels = 1
+		species.branches.count = 5
+		species.foliage.start_depth = 0
+	}
+	return species
+}
+
+foliage_species_free :: proc(species: ^Foliage_Species, allocator: mem.Allocator = context.allocator) {
+	if species == nil do return
+	if len(species.name) > 0 do delete(species.name, allocator)
+	if len(species.output.name) > 0 do delete(species.output.name, allocator)
+	if len(species.output.material_source) > 0 do delete(species.output.material_source, allocator)
+	for &ref in species.materials {
+		if len(ref.source) > 0 do delete(ref.source, allocator)
+	}
+	if species.materials != nil do delete(species.materials, allocator)
+	species^ = {}
+}
+
+foliage_species_clone :: proc(
+	src: ^Foliage_Species,
+	allocator: mem.Allocator = context.allocator,
+) -> Foliage_Species {
+	out: Foliage_Species
+	if src == nil do return out
+	out = src^
+	out.name = ""
+	out.output.name = ""
+	out.output.material_source = ""
+	out.materials = nil
+	if len(src.name) > 0 do out.name = strings.clone(src.name, allocator)
+	if len(src.output.name) > 0 do out.output.name = strings.clone(src.output.name, allocator)
+	if len(src.output.material_source) > 0 {
+		out.output.material_source = strings.clone(src.output.material_source, allocator)
+	}
+	if len(src.materials) > 0 {
+		refs := make([]Foliage_Asset_Ref, len(src.materials), allocator)
+		for ref, i in src.materials {
+			refs[i] = ref
+			if len(ref.source) > 0 do refs[i].source = strings.clone(ref.source, allocator)
+		}
+		out.materials = refs
+	}
+	return out
+}
+
+foliage_validation_add :: proc(
+	validation: ^Foliage_Validation,
+	severity: Foliage_Diagnostic_Severity,
+	text: string,
+	allocator: mem.Allocator = context.allocator,
+) {
+	append(&validation.diagnostics, Foliage_Diagnostic {
+		severity = severity,
+		text     = strings.clone(text, allocator),
+	})
+	if severity == .Error do validation.ok = false
+}
+
+foliage_validation_free :: proc(
+	validation: ^Foliage_Validation,
+	allocator: mem.Allocator = context.allocator,
+) {
+	if validation == nil do return
+	for &diag in validation.diagnostics {
+		if len(diag.text) > 0 do delete(diag.text, allocator)
+	}
+	delete(validation.diagnostics)
+	validation^ = {}
+}
+
+foliage_species_validate :: proc(
+	species: ^Foliage_Species,
+	allocator: mem.Allocator = context.allocator,
+) -> Foliage_Validation {
+	validation := Foliage_Validation{ok = true}
+	if species == nil {
+		foliage_validation_add(&validation, .Error, "species is null", allocator)
+		return validation
+	}
+	if species.schema_version > FOLIAGE_SPECIES_SCHEMA_VERSION {
+		foliage_validation_add(
+			&validation, .Error,
+			fmt.tprintf(
+				"species schema %d is newer than supported schema %d",
+				species.schema_version, FOLIAGE_SPECIES_SCHEMA_VERSION,
+			),
+			allocator,
+		)
+	}
+	if int(species.generator) >= FOLIAGE_PROFILE_COUNT {
+		foliage_validation_add(&validation, .Error, "unknown foliage profile", allocator)
+	}
+	if !(species.trunk.height > 0.01) {
+		foliage_validation_add(&validation, .Error, "trunk height must be positive", allocator)
+	}
+	if !(species.trunk.radius > 0.0005) {
+		foliage_validation_add(&validation, .Error, "trunk radius must be positive", allocator)
+	}
+	if species.trunk.segments == 0 {
+		foliage_validation_add(&validation, .Error, "trunk needs at least one segment", allocator)
+	}
+	if species.trunk.stem_count == 0 {
+		foliage_validation_add(&validation, .Error, "species needs at least one stem", allocator)
+	}
+	if species.trunk.taper < 0 || species.trunk.taper > 1 {
+		foliage_validation_add(&validation, .Error, "trunk taper must be between 0 and 1", allocator)
+	}
+	if species.branches.levels > species.limits.max_depth {
+		foliage_validation_add(
+			&validation, .Warning,
+			"branch levels exceed the depth limit and will be clamped", allocator,
+		)
+	}
+	if species.branches.start_height < 0 || species.branches.start_height > 1 {
+		foliage_validation_add(
+			&validation, .Error, "branch start height must be between 0 and 1", allocator,
+		)
+	}
+	if species.foliage.density < 0 {
+		foliage_validation_add(&validation, .Error, "foliage density cannot be negative", allocator)
+	}
+	if species.foliage.density > 0 {
+		switch species.foliage.representation {
+		case .Full:
+			if !(species.foliage.leaf_size > 0) {
+				foliage_validation_add(&validation, .Error, "leaf size must be positive", allocator)
+			}
+			if species.foliage.cluster_size == 0 {
+				foliage_validation_add(&validation, .Error, "full leaves need a cluster size above zero", allocator)
+			}
+		case .Cards, .Hybrid:
+			if !(species.foliage.card_size > 0) {
+				foliage_validation_add(&validation, .Error, "card size must be positive", allocator)
+			}
+			if species.foliage.cards_per_cluster == 0 {
+				foliage_validation_add(&validation, .Error, "cards need at least one card per cluster", allocator)
+			}
+		}
+	}
+	if species.lod.count == 0 || species.lod.count > FOLIAGE_MAX_LODS {
+		foliage_validation_add(
+			&validation, .Error,
+			fmt.tprintf("LOD count must be between 1 and %d", FOLIAGE_MAX_LODS), allocator,
+		)
+	}
+	if species.limits.max_depth == 0 ||
+	   species.limits.max_segments == 0 ||
+	   species.limits.max_branches == 0 ||
+	   species.limits.max_leaves == 0 ||
+	   species.limits.max_vertices == 0 ||
+	   species.limits.max_triangles == 0 {
+		foliage_validation_add(&validation, .Error, "generation limits must be non-zero", allocator)
+	}
+	if len(species.name) == 0 {
+		foliage_validation_add(&validation, .Warning, "species has no name; a default name is used", allocator)
+	}
+	if len(species.output.name) == 0 {
+		foliage_validation_add(&validation, .Warning, "output has no model name; a default name is used", allocator)
+	}
+	if len(species.materials) > FOLIAGE_MAX_MATERIALS {
+		foliage_validation_add(&validation, .Error, "too many material references", allocator)
+	}
+	for &ref, i in species.materials {
+		if len(ref.source) == 0 {
+			foliage_validation_add(
+				&validation, .Warning,
+				fmt.tprintf("material reference %d has an empty source", i), allocator,
+			)
+		}
+	}
+	return validation
+}

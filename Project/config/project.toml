@@ -123,6 +123,10 @@ version = { major = 0, minor = 0, patch = 1 }
 name = "BF_Editor_Level"
 enabled = true
 version = { major = 0, minor = 1, patch = 0 }
+[[extensions]]
+name = "BF_Foliage"
+enabled = true
+version = { major = 0, minor = 1, patch = 0 }
 
 [[plugins]]
 name = "Example Plugin"

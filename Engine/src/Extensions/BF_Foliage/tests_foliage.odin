@@ -1,0 +1,413 @@
+// Headless tests for the foliage generator kernel: species presets, .bspecies
+// persistence, determinism, limits, geometry/LOD shape and both static and
+// skeletal cook output.
+package BF_Foliage
+
+import "core:math"
+import "core:os"
+import "core:path/filepath"
+import "core:strings"
+import "core:testing"
+
+import CoreEditor "../../Core/Editor"
+import formats "../../Shared/Asset_Formats"
+
+@(private)
+foliage_test_temp_path :: proc(t: ^testing.T, name: string) -> string {
+	dir, dir_err := os.temp_directory(context.allocator)
+	if dir_err != nil do testing.fail_now(t, "no temp directory")
+	path, join_err := filepath.join({dir, name}, context.allocator)
+	if join_err != nil do testing.fail_now(t, "could not build temp path")
+	delete(dir, context.allocator)
+	_ = os.remove(path)
+	return path
+}
+
+@(private)
+foliage_test_bounds_ok :: proc(generation: ^Foliage_Generation) -> bool {
+	if generation == nil do return false
+	for axis in 0 ..< 3 {
+		if !(generation.bounds_max[axis] > generation.bounds_min[axis]) do return false
+	}
+	return true
+}
+
+@(test)
+test_foliage_species_profiles_validate :: proc(t: ^testing.T) {
+	for i in 0 ..< FOLIAGE_PROFILE_COUNT {
+		profile := Foliage_Profile(i)
+		species := foliage_species_default(profile, context.allocator)
+		defer foliage_species_free(&species, context.allocator)
+		species.id = CoreEditor.Level_Object_ID(17 + i)
+		validation := foliage_species_validate(&species, context.allocator)
+		defer foliage_validation_free(&validation, context.allocator)
+		testing.expectf(t, validation.ok, "%s default validates", foliage_profile_name(profile))
+		testing.expect(t, len(species.name) > 0)
+		testing.expect(t, len(species.output.name) > 0)
+	}
+}
+
+@(test)
+test_foliage_validation_reports_errors :: proc(t: ^testing.T) {
+	species := foliage_species_default(.Tree, context.allocator)
+	defer foliage_species_free(&species, context.allocator)
+	species.trunk.height = 0
+	species.lod.count = 0
+	validation := foliage_species_validate(&species, context.allocator)
+	defer foliage_validation_free(&validation, context.allocator)
+	testing.expect(t, !validation.ok)
+	count := 0
+	for diag in validation.diagnostics {
+		if diag.severity == .Error do count += 1
+	}
+	testing.expect(t, count >= 2, "height and LOD count errors are reported")
+}
+
+@(test)
+test_foliage_species_file_roundtrip :: proc(t: ^testing.T) {
+	species := foliage_species_default(.Vine, context.allocator)
+	species.id = CoreEditor.Level_Object_ID(0x0123_4567_89AB_CDEF_0011_2233_4455_6677)
+	species.seed = 0xDEAD_BEEF_CAFE
+	species.seed_policy = .Vary
+	species.trunk.height = 7.25
+	species.trunk.lean = {0.3, -0.2}
+	species.branches.levels = 2
+	species.foliage.representation = .Hybrid
+	species.foliage.color = {0.1, 0.7, 0.2}
+	species.output.kind = .Skeletal
+	delete(species.output.name, context.allocator)
+	species.output.name = strings.clone("climbing_vine", context.allocator)
+	species.materials = make([]Foliage_Asset_Ref, 1, context.allocator)
+	species.materials[0] = Foliage_Asset_Ref{kind = .Material, source = strings.clone("materials/foliage.bmat", context.allocator)}
+	defer foliage_species_free(&species, context.allocator)
+
+	path := foliage_test_temp_path(t, "bf_foliage_roundtrip.bspecies")
+	defer {
+		_ = os.remove(path)
+		delete(path, context.allocator)
+	}
+	testing.expect(t, foliage_species_save(path, &species, context.allocator))
+	loaded, ok := foliage_species_load(path, context.allocator)
+	testing.expect(t, ok, "species loads")
+	if ok {
+		defer foliage_species_free(&loaded, context.allocator)
+		testing.expect_value(t, loaded.id, species.id)
+		testing.expect_value(t, loaded.generator, species.generator)
+		testing.expect_value(t, loaded.seed, species.seed)
+		testing.expect_value(t, loaded.seed_policy, species.seed_policy)
+		testing.expect_value(t, loaded.name, species.name)
+		testing.expect_value(t, loaded.trunk.height, species.trunk.height)
+		testing.expect_value(t, loaded.trunk.lean, species.trunk.lean)
+		testing.expect_value(t, loaded.branches.levels, species.branches.levels)
+		testing.expect_value(t, loaded.foliage.representation, species.foliage.representation)
+		testing.expect_value(t, loaded.foliage.color, species.foliage.color)
+		testing.expect_value(t, loaded.output.kind, species.output.kind)
+		testing.expect_value(t, loaded.output.name, species.output.name)
+		testing.expect_value(t, len(loaded.materials), 1)
+		testing.expect_value(t, loaded.materials[0].source, species.materials[0].source)
+	}
+
+	// A truncated or alien file must fail cleanly.
+	bad_path := foliage_test_temp_path(t, "bf_foliage_bad.bspecies")
+	defer {
+		_ = os.remove(bad_path)
+		delete(bad_path, context.allocator)
+	}
+	write_err := os.write_entire_file(bad_path, []u8{'n', 'o', 't'})
+	testing.expect(t, write_err == nil)
+	_, bad_ok := foliage_species_load(bad_path, context.allocator)
+	testing.expect(t, !bad_ok)
+}
+
+@(test)
+test_foliage_skeleton_is_deterministic :: proc(t: ^testing.T) {
+	species := foliage_species_default(.Tree, context.allocator)
+	defer foliage_species_free(&species, context.allocator)
+
+	first := foliage_build_skeleton(&species, context.allocator)
+	defer foliage_skeleton_free(&first, context.allocator)
+	second := foliage_build_skeleton(&species, context.allocator)
+	defer foliage_skeleton_free(&second, context.allocator)
+
+	testing.expect(t, len(first.segments) > 0)
+	testing.expect_value(t, len(first.segments), len(second.segments))
+	testing.expect_value(t, len(first.anchors), len(second.anchors))
+	for i in 0 ..< min(len(first.segments), len(second.segments)) {
+		testing.expect_value(t, first.segments[i].id, second.segments[i].id)
+		testing.expect_value(t, first.segments[i].start, second.segments[i].start)
+		testing.expect_value(t, first.segments[i].end, second.segments[i].end)
+	}
+	for i in 0 ..< min(len(first.anchors), len(second.anchors)) {
+		testing.expect_value(t, first.anchors[i].id, second.anchors[i].id)
+		testing.expect_value(t, first.anchors[i].position, second.anchors[i].position)
+	}
+
+	// An unrelated leaf-density change must not reshuffle skeleton IDs.
+	species.foliage.density *= 0.5
+	third := foliage_build_skeleton(&species, context.allocator)
+	defer foliage_skeleton_free(&third, context.allocator)
+	testing.expect_value(t, len(third.segments), len(first.segments))
+	for i in 0 ..< len(first.segments) {
+		testing.expect_value(t, third.segments[i].id, first.segments[i].id)
+	}
+
+	// A different seed changes the stream.
+	species.seed += 1
+	fourth := foliage_build_skeleton(&species, context.allocator)
+	defer foliage_skeleton_free(&fourth, context.allocator)
+	if len(fourth.segments) == len(first.segments) && len(fourth.segments) > 0 {
+		testing.expect(t, fourth.segments[0].id != first.segments[0].id, "seed changes IDs")
+		testing.expect(t, fourth.segments[0].end != first.segments[0].end, "seed changes growth")
+	}
+}
+
+@(test)
+test_foliage_limits_truncate_safely :: proc(t: ^testing.T) {
+	species := foliage_species_default(.Tree, context.allocator)
+	defer foliage_species_free(&species, context.allocator)
+	species.limits.max_segments = 8
+	species.limits.max_branches = 3
+	species.limits.max_leaves = 4
+	species.trunk.segments = 6
+	species.trunk.stem_count = 4
+
+	generation := foliage_generate(&species, context.allocator)
+	defer foliage_generation_free(&generation, context.allocator)
+	testing.expect(t, generation.ok, "limited generation still produces geometry")
+	testing.expect(t, len(generation.skeleton.segments) <= 8)
+	testing.expect(t, generation.truncated_segments || generation.truncated_branches || generation.truncated_leaves)
+	testing.expect(t, len(generation.skeleton.anchors) <= 4)
+	testing.expect(t, generation.truncated_leaves || len(generation.skeleton.anchors) <= 4)
+	testing.expect(t, generation.stats.lod_vertices[0] > 0)
+}
+
+@(test)
+test_foliage_geometry_and_lods :: proc(t: ^testing.T) {
+	for rep in ([]Foliage_Leaf_Rep{.Full, .Cards, .Hybrid}) {
+		species := foliage_species_default(.Tree, context.allocator)
+		defer foliage_species_free(&species, context.allocator)
+		species.foliage.representation = rep
+		species.foliage.density = 3
+		species.lod.count = 4
+		generation := foliage_generate(&species, context.allocator)
+		defer foliage_generation_free(&generation, context.allocator)
+		testing.expectf(t, generation.ok, "generation ok for rep %v", rep)
+		testing.expect_value(t, len(generation.lods), 4)
+		testing.expect(t, foliage_test_bounds_ok(&generation))
+		testing.expect(t, generation.bounds_max.y > 5.0, "tree rises above its trunk base")
+		testing.expect(t, generation.stats.lod_vertices[0] > 0)
+		testing.expect(t, generation.stats.lod_triangles[0] > 0)
+		testing.expect(t, generation.stats.lod_vertices[0] >= generation.stats.lod_vertices[3])
+
+		for &lod in generation.lods {
+			for &submesh, material in lod.submeshes {
+				for index in submesh.indices {
+					testing.expect(t, int(index) < len(submesh.vertices), "indices stay in range")
+				}
+				for vertex in submesh.vertices {
+					testing.expect(t, !math.is_nan(vertex.position.x))
+					testing.expect(t, !math.is_nan(vertex.uv.x))
+					normal_len := foliage_vec_len(vertex.normal)
+					testing.expectf(t, abs(normal_len - 1) < 0.05, "normals are unit length")
+				}
+				if material == int(Foliage_Material.Leaves) {
+					for vertex in submesh.vertices {
+						testing.expect(t, vertex.segment_id != 0)
+					}
+				}
+			}
+		}
+	}
+}
+
+@(test)
+test_foliage_rig_lifetime :: proc(t: ^testing.T) {
+	species := foliage_species_default(.Tree, context.allocator)
+	defer foliage_species_free(&species, context.allocator)
+	generation := foliage_generate(&species, context.allocator)
+	defer foliage_generation_free(&generation, context.allocator)
+	rig := foliage_build_rig(&species, &generation.skeleton, context.allocator)
+	testing.expect(t, rig.joint_count > 0)
+	testing.expect_value(t, len(rig.joint_names), rig.joint_count)
+	for name in rig.joint_names do testing.expect(t, len(name) > 0)
+	foliage_rig_destroy(&rig, context.allocator)
+}
+
+@(test)
+test_foliage_static_bake :: proc(t: ^testing.T) {
+	species := foliage_species_default(.Tree, context.allocator)
+	defer foliage_species_free(&species, context.allocator)
+	species.output.kind = .Static
+	species.output.write_lods = true
+	species.lod.count = 3
+	generation := foliage_generate(&species, context.allocator)
+	defer foliage_generation_free(&generation, context.allocator)
+	testing.expect(t, generation.ok)
+
+	mesh_path := foliage_test_temp_path(t, "bf_foliage_static.bmesh")
+	model_path := foliage_test_temp_path(t, "bf_foliage_static.bmodel")
+	defer {
+		_ = os.remove(mesh_path)
+		_ = os.remove(model_path)
+		delete(mesh_path, context.allocator)
+		delete(model_path, context.allocator)
+	}
+	result := foliage_cook_bake(
+		&species, &generation, mesh_path, model_path, "", "",
+		"bf_foliage_static", "foliage/meshes/bf_foliage_static.bmesh", "", context.allocator,
+	)
+	defer foliage_bake_result_free(&result, context.allocator)
+	testing.expect(t, result.ok, "static bake succeeds")
+	if !result.ok do return
+	testing.expect(t, result.material_count >= 1)
+	testing.expect(t, result.vertex_count > 0)
+	testing.expect(t, result.triangle_count > 0)
+	testing.expect_value(t, result.lod_count, 3)
+	testing.expect_value(t, result.joint_count, 0)
+
+	mesh_data, mesh_err := os.read_entire_file(mesh_path, context.allocator)
+	testing.expect(t, mesh_err == nil, "mesh file exists")
+	if mesh_err == nil {
+		defer delete(mesh_data, context.allocator)
+		view, ok := formats.bmesh_view_parse(mesh_data, context.allocator)
+		testing.expect(t, ok, "bmesh parses")
+		if ok {
+			defer formats.bmesh_view_destroy(&view)
+			testing.expect(t, !formats.bmesh_has_skin(&view), "static mesh has no skin")
+			testing.expect_value(t, len(view.submeshes), result.material_count)
+			testing.expect(t, view.info.vertex_count == u32(result.vertex_count))
+			testing.expect(t, view.info.triangle_count == u32(result.triangle_count))
+			testing.expect(t, int(view.info.num_lods) >= 1)
+			for submesh in view.submeshes {
+				testing.expect(t, submesh.lod_count >= 1)
+				testing.expect(t, submesh.vertex_count > 0)
+			}
+		}
+	}
+
+	model_data, model_err := os.read_entire_file(model_path, context.allocator)
+	testing.expect(t, model_err == nil, "model file exists")
+	if model_err == nil {
+		defer delete(model_data, context.allocator)
+		view, ok := formats.bmodel_view_parse(model_data, context.allocator)
+		testing.expect(t, ok, "bmodel parses")
+		if ok {
+			defer formats.bmodel_view_destroy(&view)
+			testing.expect_value(t, len(view.models), 1)
+			testing.expect_value(t, len(view.meshes), result.material_count)
+			testing.expect_value(t, formats.bmodel_name(&view, view.models[0]), "bf_foliage_static")
+			testing.expect_value(t, formats.bmodel_skeleton_source(&view, 0), "")
+			testing.expect(t, (view.models[0].flags & formats.BMODEL_FLAG_STATIC) != 0)
+			testing.expect_value(t, formats.bmodel_mesh_source(&view, view.meshes[0]), "foliage/meshes/bf_foliage_static.bmesh")
+		}
+	}
+}
+
+@(test)
+test_foliage_skeletal_bake :: proc(t: ^testing.T) {
+	species := foliage_species_default(.Tree, context.allocator)
+	defer foliage_species_free(&species, context.allocator)
+	species.output.kind = .Skeletal
+	species.animation.enabled = true
+	species.animation.bone_limit = 32
+	species.lod.count = 2
+	generation := foliage_generate(&species, context.allocator)
+	defer foliage_generation_free(&generation, context.allocator)
+	testing.expect(t, generation.ok)
+
+	mesh_path := foliage_test_temp_path(t, "bf_foliage_skel.bmesh")
+	model_path := foliage_test_temp_path(t, "bf_foliage_skel.bmodel")
+	skel_path := foliage_test_temp_path(t, "bf_foliage_skel.bSK")
+	anim_path := foliage_test_temp_path(t, "bf_foliage_skel.bANIM")
+	defer {
+		_ = os.remove(mesh_path)
+		_ = os.remove(model_path)
+		_ = os.remove(skel_path)
+		_ = os.remove(anim_path)
+		delete(mesh_path, context.allocator)
+		delete(model_path, context.allocator)
+		delete(skel_path, context.allocator)
+		delete(anim_path, context.allocator)
+	}
+	result := foliage_cook_bake(
+		&species, &generation, mesh_path, model_path, skel_path, anim_path,
+		"bf_foliage_skel", "foliage/meshes/bf_foliage_skel.bmesh",
+		"foliage/skeletons/bf_foliage_skel.bSK", context.allocator,
+	)
+	defer foliage_bake_result_free(&result, context.allocator)
+	testing.expect(t, result.ok, "skeletal bake succeeds")
+	if !result.ok do return
+	testing.expect(t, result.joint_count > 0)
+	testing.expect(t, result.joint_count <= 32)
+
+	mesh_data, mesh_err := os.read_entire_file(mesh_path, context.allocator)
+	testing.expect(t, mesh_err == nil)
+	if mesh_err == nil {
+		defer delete(mesh_data, context.allocator)
+		view, ok := formats.bmesh_view_parse(mesh_data, context.allocator)
+		testing.expect(t, ok)
+		if ok {
+			defer formats.bmesh_view_destroy(&view)
+			testing.expect(t, formats.bmesh_has_skin(&view), "skeletal mesh carries skin")
+			indices := formats.bmesh_skin_indices(&view)
+			weights := formats.bmesh_skin_weights(&view)
+			testing.expect_value(t, len(indices), int(view.info.vertex_count))
+			testing.expect_value(t, len(weights), int(view.info.vertex_count))
+		}
+	}
+
+	model_data, model_err := os.read_entire_file(model_path, context.allocator)
+	testing.expect(t, model_err == nil)
+	if model_err == nil {
+		defer delete(model_data, context.allocator)
+		view, ok := formats.bmodel_view_parse(model_data, context.allocator)
+		testing.expect(t, ok)
+		if ok {
+			defer formats.bmodel_view_destroy(&view)
+			testing.expect(t, len(view.skeletons) == 1)
+			testing.expect_value(t, formats.bmodel_skeleton_source(&view, 0), "foliage/skeletons/bf_foliage_skel.bSK")
+			testing.expect(t, (view.models[0].flags & formats.BMODEL_FLAG_SKINNED) != 0)
+			testing.expect(t, view.meshes[0].skin_flag == 1)
+		}
+	}
+
+	skel_data, skel_err := os.read_entire_file(skel_path, context.allocator)
+	testing.expect(t, skel_err == nil)
+	skeleton_id: u64
+	if skel_err == nil {
+		defer delete(skel_data, context.allocator)
+		view, ok := formats.bsk_view_parse(skel_data, context.allocator)
+		testing.expect(t, ok, "bsk parses")
+		if ok {
+			defer formats.bsk_view_destroy(&view)
+			skeleton_id = view.header.skeleton_id
+			testing.expect_value(t, int(view.header.joint_count), result.joint_count)
+			testing.expect_value(t, len(view.joints), result.joint_count)
+			testing.expect_value(t, len(view.local), result.joint_count)
+			testing.expect_value(t, len(view.inverse_bind), result.joint_count)
+			for joint, index in view.joints {
+				if joint.parent != formats.BSK_JOINT_ROOT {
+					testing.expect(t, int(joint.parent) < index, "parents precede children")
+				}
+			}
+		}
+	}
+
+	anim_data, anim_err := os.read_entire_file(anim_path, context.allocator)
+	testing.expect(t, anim_err == nil)
+	if anim_err == nil {
+		defer delete(anim_data, context.allocator)
+		view, ok := formats.banim_view_parse(anim_data, context.allocator)
+		testing.expect(t, ok, "banim parses")
+		if ok {
+			defer formats.banim_view_destroy(&view)
+			testing.expect_value(t, int(view.header.joint_count), result.joint_count)
+			testing.expect(t, view.header.frame_count >= 2)
+			testing.expect_value(t, view.header.skeleton_id, skeleton_id)
+			testing.expect_value(t, len(view.frames), int(view.header.frame_count) * result.joint_count)
+			testing.expect_value(
+				t, formats.banim_skeleton_source(&view), "foliage/skeletons/bf_foliage_skel.bSK",
+			)
+		}
+	}
+}

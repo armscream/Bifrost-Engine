@@ -1,0 +1,474 @@
+// Foliage asset output through the shared glTF-independent cook API. Static
+// output writes `.bmesh` plus `.bmodel`; skeletal output additionally writes the
+// rig `.bSK` and an idle sway clip `.bANIM`.
+package BF_Foliage
+
+import "core:fmt"
+import "core:math"
+import "core:mem"
+import "core:strings"
+
+import Core "../../Core"
+import mth "../../Core/BF_Math"
+import formats "../../Shared/Asset_Formats"
+import cook "../../Tools/asset_cook"
+
+Foliage_Bake_Result :: struct {
+	ok:               bool,
+	message:          string, // owned
+	mesh_path:        string, // owned
+	model_path:       string, // owned
+	skeleton_path:    string, // owned
+	animation_path:   string, // owned
+	mesh_source:      string, // owned
+	skeleton_source:  string, // owned
+	vertex_count:     int,
+	triangle_count:   int,
+	lod_count:        int,
+	material_count:   int,
+	joint_count:      int,
+}
+
+foliage_bake_result_free :: proc(
+	result: ^Foliage_Bake_Result,
+	allocator: mem.Allocator = context.allocator,
+) {
+	if result == nil do return
+	if len(result.message) > 0 do delete(result.message, allocator)
+	if len(result.mesh_path) > 0 do delete(result.mesh_path, allocator)
+	if len(result.model_path) > 0 do delete(result.model_path, allocator)
+	if len(result.skeleton_path) > 0 do delete(result.skeleton_path, allocator)
+	if len(result.animation_path) > 0 do delete(result.animation_path, allocator)
+	if len(result.mesh_source) > 0 do delete(result.mesh_source, allocator)
+	if len(result.skeleton_source) > 0 do delete(result.skeleton_source, allocator)
+	result^ = {}
+}
+
+@(private)
+foliage_cook_set_error :: proc(result: ^Foliage_Bake_Result, message: string, allocator: mem.Allocator) {
+	result.ok = false
+	if len(result.message) > 0 do delete(result.message, allocator)
+	result.message = strings.clone(message, allocator)
+}
+
+
+
+
+@(private)
+foliage_cook_material_submeshes :: proc(
+	species: ^Foliage_Species,
+	generation: ^Foliage_Generation,
+	skinned: bool,
+	rig: ^Foliage_Rig,
+	lod_limit: int,
+	allocator: mem.Allocator,
+) -> (
+	submeshes: [dynamic]cook.Cook_Submesh,
+	model_meshes: [dynamic]cook.Cook_Model_Mesh,
+	bound_min, bound_max: [3]f32,
+	vertex_count, triangle_count: int,
+	ok: bool,
+) {
+	bound_min = {1e30, 1e30, 1e30}
+	bound_max = {-1e30, -1e30, -1e30}
+	if len(generation.lods) == 0 do return nil, nil, bound_min, bound_max, 0, 0, false
+	lod_count := min(lod_limit, len(generation.lods))
+	if lod_count <= 0 do return nil, nil, bound_min, bound_max, 0, 0, false
+
+	for material_index in 0 ..< FOLIAGE_MATERIAL_COUNT {
+		total_vertices := 0
+		for lod_index in 0 ..< lod_count {
+			total_vertices += len(generation.lods[lod_index].submeshes[material_index].vertices)
+		}
+		if total_vertices == 0 do continue
+
+		records := make([]cook.Vertex_Record, total_vertices, allocator)
+		lod_indices: [dynamic][]u32
+		lod_errors: [dynamic]f32
+		vertex_cursor := 0
+		for lod_index in 0 ..< lod_count {
+			source := &generation.lods[lod_index].submeshes[material_index]
+			vertex_base := u32(vertex_cursor)
+			for vertex in source.vertices {
+				record := cook.Vertex_Record {
+					position = vertex.position,
+					normal   = vertex.normal,
+					uv       = vertex.uv,
+					tangent  = vertex.tangent,
+					joints   = {0, 0, 0, 0},
+					weights  = {0, 0, 0, 0},
+				}
+				if skinned && rig != nil {
+					joint, found := rig.joint_by_segment[vertex.segment_id]
+					if !found do joint = 0
+					record.joints = {joint, 0, 0, 0}
+					record.weights = {1, 0, 0, 0}
+				}
+				records[vertex_cursor] = record
+				vertex_cursor += 1
+			}
+			indices := make([]u32, len(source.indices), allocator)
+			for index, i in source.indices do indices[i] = index + vertex_base
+			append(&lod_indices, indices)
+			append(&lod_errors, lod_index == 0 ? f32(0) : f32(0.01) * f32(lod_index))
+		}
+
+		bounds := cook.compute_mesh_bounds_records(records)
+		append(&submeshes, cook.Cook_Submesh {
+			indices       = nil,
+			records       = records,
+			lod_indices   = lod_indices[:],
+			lod_errors    = lod_errors[:],
+			bounds        = bounds,
+			material_name = foliage_material_name(Foliage_Material(material_index)),
+		})
+		append(&model_meshes, cook.Cook_Model_Mesh {
+			bmesh_source    = "",
+			material_source = species.output.material_source,
+			slot            = u32(len(model_meshes)),
+			lod_count       = u32(len(lod_indices)),
+			bounds_min      = bounds.pos_min,
+			bounds_max      = bounds.pos_max,
+			skin            = skinned,
+			material_index  = cook.MATERIAL_INDEX_INVALID,
+		})
+		vertex_count += total_vertices
+		triangle_count += len(generation.lods[0].submeshes[material_index].indices) / 3
+		for axis in 0 ..< 3 {
+			bound_min[axis] = min(bound_min[axis], bounds.pos_min[axis])
+			bound_max[axis] = max(bound_max[axis], bounds.pos_max[axis])
+		}
+		// lod_indices is handed to the Cook_Submesh above and freed after the
+		// writer returns; records are freed in the same cleanup block.
+		_ = lod_indices
+		_ = lod_errors
+	}
+	return submeshes, model_meshes, bound_min, bound_max, vertex_count, triangle_count, len(submeshes) > 0
+}
+
+@(private)
+foliage_cook_free_submeshes :: proc(
+	submeshes: ^[dynamic]cook.Cook_Submesh,
+	allocator: mem.Allocator,
+) {
+	if submeshes == nil do return
+	for &submesh in submeshes^ {
+		if submesh.records != nil do delete(submesh.records, allocator)
+		if submesh.lod_indices != nil {
+			for indices in submesh.lod_indices {
+				if indices != nil do delete(indices, allocator)
+			}
+			delete(submesh.lod_indices, allocator)
+		}
+		if submesh.lod_errors != nil do delete(submesh.lod_errors, allocator)
+	}
+	delete(submeshes^)
+	submeshes^ = nil
+}
+
+@(private)
+Foliage_Rig :: struct {
+	joints:          []cook.Cook_Skeleton_Joint,
+	joint_names:     []string,
+	joint_by_segment: map[u64]u8,
+	joint_count:     int,
+	skeleton_id:     u64,
+}
+
+@(private)
+foliage_rig_destroy :: proc(rig: ^Foliage_Rig, allocator: mem.Allocator) {
+	if rig == nil do return
+	for name in rig.joint_names {
+		if len(name) > 0 do delete(name, allocator)
+	}
+	if rig.joint_names != nil do delete(rig.joint_names, allocator)
+	if rig.joints != nil do delete(rig.joints, allocator)
+	delete(rig.joint_by_segment)
+	rig^ = {}
+}
+
+@(private)
+foliage_build_rig :: proc(
+	species: ^Foliage_Species,
+	skeleton: ^Foliage_Skeleton,
+	allocator: mem.Allocator,
+) -> Foliage_Rig {
+	rig: Foliage_Rig
+	if skeleton == nil || len(skeleton.segments) == 0 do return rig
+	bone_limit := clamp(int(species.animation.bone_limit), 1, 255)
+	max_joints := min(bone_limit, len(skeleton.segments))
+	segment_index := make(map[u64]int, len(skeleton.segments), allocator)
+	defer delete(segment_index)
+	for &seg, i in skeleton.segments do segment_index[seg.id] = i
+
+	joint_of_segment := make([]i32, len(skeleton.segments), allocator)
+	defer delete(joint_of_segment, allocator)
+	for &joint in joint_of_segment do joint = -1
+	joint_starts := make([] [3]f32, max_joints, allocator)
+	defer delete(joint_starts, allocator)
+	bone_segments := make([]int, max_joints, allocator)
+	defer delete(bone_segments, allocator)
+	joint_count := 0
+	for &seg, i in skeleton.segments {
+		if seg.kind == .Root do continue
+		if joint_count >= max_joints do break
+		joint_of_segment[i] = i32(joint_count)
+		joint_starts[joint_count] = seg.start
+		bone_segments[joint_count] = i
+		joint_count += 1
+	}
+	// Any segment without its own bone inherits its nearest ancestor bone.
+	for &seg, i in skeleton.segments {
+		if joint_of_segment[i] >= 0 do continue
+		parent := seg.parent_id
+		for steps in 0 ..< 64 {
+			if parent == 0 do break
+			if parent_seg_index, found := segment_index[parent]; found {
+				if joint_of_segment[parent_seg_index] >= 0 {
+					joint_of_segment[i] = joint_of_segment[parent_seg_index]
+					break
+				}
+				parent = skeleton.segments[parent_seg_index].parent_id
+			} else {
+				break
+			}
+			_ = steps
+		}
+	}
+
+	joints := make([]cook.Cook_Skeleton_Joint, joint_count, allocator)
+	names := make([]string, joint_count, allocator)
+	joint_by_segment := make(map[u64]u8, len(skeleton.segments), allocator)
+	for &seg, i in skeleton.segments {
+		joint := joint_of_segment[i]
+		if joint < 0 do continue
+		joint_by_segment[seg.id] = u8(clamp(int(joint), 0, 255))
+	}
+
+	identity: quaternion128 = quaternion(w = 1, x = 0, y = 0, z = 0)
+	for j in 0 ..< joint_count {
+		i := bone_segments[j]
+		seg := skeleton.segments[i]
+		parent_joint: u32 = cook.COOK_NODE_ROOT
+		parent_start := [3]f32{}
+		if seg.parent_id != 0 {
+			if parent_seg_index, found := segment_index[seg.parent_id]; found {
+				parent_bone := joint_of_segment[parent_seg_index]
+				if parent_bone >= 0 && int(parent_bone) != j {
+					parent_joint = u32(parent_bone)
+					if int(parent_bone) < len(joint_starts) {
+						parent_start = joint_starts[int(parent_bone)]
+					}
+				}
+			}
+		}
+		local_pos := foliage_vec_sub(seg.start, parent_start)
+		local := mth.mat4_from_trs(local_pos, identity, {1, 1, 1})
+		bind := mth.mat4_from_trs(seg.start, identity, {1, 1, 1})
+		inverse_bind, inv_ok := mth.mat4_inverse(bind)
+		if !inv_ok do inverse_bind = mth.MAT4_IDENTITY
+		name_buf: [32]u8
+		name := strings.clone(fmt.bprintf(name_buf[:], "joint_%d", j), allocator)
+		names[j] = name
+		joints[j] = cook.Cook_Skeleton_Joint {
+			node_index   = u32(i),
+			parent       = parent_joint,
+			local        = local,
+			inverse_bind = inverse_bind,
+			name         = name,
+		}
+	}
+
+	rig.joints = joints
+	rig.joint_names = names
+	rig.joint_by_segment = joint_by_segment
+	rig.joint_count = joint_count
+	rig.skeleton_id = foliage_hash_combine(
+		foliage_hash_combine(species.seed, u64(species.generator_version)),
+		u64(joint_count),
+	)
+	return rig
+}
+
+@(private)
+foliage_bake_fill_result_paths :: proc(
+	result: ^Foliage_Bake_Result,
+	mesh_path, model_path, skeleton_path, animation_path: string,
+	mesh_source, skeleton_source: string,
+	allocator: mem.Allocator,
+) {
+	result.mesh_path = strings.clone(mesh_path, allocator)
+	result.model_path = strings.clone(model_path, allocator)
+	if len(skeleton_path) > 0 do result.skeleton_path = strings.clone(skeleton_path, allocator)
+	if len(animation_path) > 0 do result.animation_path = strings.clone(animation_path, allocator)
+	if len(mesh_source) > 0 do result.mesh_source = strings.clone(mesh_source, allocator)
+	if len(skeleton_source) > 0 do result.skeleton_source = strings.clone(skeleton_source, allocator)
+}
+
+foliage_cook_bake :: proc(
+	species: ^Foliage_Species,
+	generation: ^Foliage_Generation,
+	mesh_path, model_path, skeleton_path, animation_path: string,
+	model_name, mesh_source, skeleton_source: string,
+	allocator: mem.Allocator = context.allocator,
+) -> Foliage_Bake_Result {
+	result: Foliage_Bake_Result
+	old_allocator := context.allocator
+	context.allocator = allocator
+	defer context.allocator = old_allocator
+	if species == nil || generation == nil || !generation.ok {
+		foliage_cook_set_error(&result, "no valid foliage generation", allocator)
+		return result
+	}
+	if len(mesh_path) == 0 || len(model_path) == 0 {
+		foliage_cook_set_error(&result, "mesh and model output paths are required", allocator)
+		return result
+	}
+	skinned := species.output.kind == .Skeletal
+	if skinned && len(skeleton_path) == 0 {
+		foliage_cook_set_error(&result, "skeletal output needs a skeleton path", allocator)
+		return result
+	}
+
+	rig: Foliage_Rig
+	defer foliage_rig_destroy(&rig, allocator)
+	if skinned {
+		rig = foliage_build_rig(species, &generation.skeleton, allocator)
+		if rig.joint_count == 0 {
+			foliage_cook_set_error(&result, "skeletal output produced no bones", allocator)
+			return result
+		}
+	}
+
+	lod_limit := len(generation.lods)
+	if !species.output.write_lods do lod_limit = 1
+	submeshes, model_meshes, bound_min, bound_max, vertex_count, triangle_count, built :=
+		foliage_cook_material_submeshes(
+			species, generation, skinned, &rig, lod_limit, allocator,
+		)
+	defer {
+		foliage_cook_free_submeshes(&submeshes, allocator)
+		if model_meshes != nil do delete(model_meshes)
+	}
+	if !built {
+		foliage_cook_set_error(&result, "foliage geometry is empty", allocator)
+		return result
+	}
+	for &mesh in model_meshes {
+		mesh.bmesh_source = mesh_source
+		if skinned do mesh.bmesh_source = mesh_source
+	}
+
+	ap_local: Core.Asset_Pipeline_Settings
+	ap: ^Core.Asset_Pipeline_Settings
+	if live := Core.asset_pipeline_settings_get(); live != nil && live.schema_version != 0 {
+		ap = live
+	} else {
+		ap_local = Core.DEFAULT_ASSET_PIPELINE_SETTINGS
+		ap = &ap_local
+	}
+	write := cook.cook_write_bmesh(mesh_path, submeshes[:], ap, skinned)
+	if !write.ok {
+		foliage_cook_set_error(&result, write.message, allocator)
+		return result
+	}
+
+	model_name_effective := len(model_name) > 0 ? model_name : species.output.name
+	if len(model_name_effective) == 0 do model_name_effective = "foliage"
+	skeleton_ref := ""
+	if skinned {
+		if source := cook.cook_write_bsk(skeleton_path, cook.Cook_Skeleton {
+			name   = model_name_effective,
+			id     = rig.skeleton_id,
+			joints = rig.joints,
+		}); !source.ok {
+			foliage_cook_set_error(&result, source.message, allocator)
+			return result
+		}
+		skeleton_ref = skeleton_source
+		if len(skeleton_ref) == 0 do skeleton_ref = skeleton_path
+
+		if len(animation_path) > 0 && species.animation.enabled {
+			if anim_res := foliage_cook_write_sway_clip(
+				species, &rig, animation_path, skeleton_ref, model_name_effective, allocator,
+			); !anim_res.ok {
+				foliage_cook_set_error(&result, anim_res.message, allocator)
+				return result
+			}
+		}
+	}
+
+	model_ok, model_msg := cook.cook_write_bmodel(
+		model_path,
+		model_name_effective,
+		bound_min,
+		bound_max,
+		model_meshes[:],
+		skeleton_ref,
+		"",
+		nil,
+	)
+	if !model_ok {
+		foliage_cook_set_error(&result, model_msg, allocator)
+		return result
+	}
+
+	result.ok = true
+	result.vertex_count = vertex_count
+	result.triangle_count = triangle_count
+	result.lod_count = lod_limit
+	result.material_count = len(model_meshes)
+	result.joint_count = rig.joint_count
+	result.message = strings.clone("ok", allocator)
+	foliage_bake_fill_result_paths(
+		&result, mesh_path, model_path, skeleton_path, animation_path,
+		mesh_source, skeleton_ref, allocator,
+	)
+	return result
+}
+
+@(private)
+foliage_cook_write_sway_clip :: proc(
+	species: ^Foliage_Species,
+	rig: ^Foliage_Rig,
+	path, skeleton_source, clip_name: string,
+	allocator: mem.Allocator,
+) -> cook.Write_Result {
+	if rig == nil || rig.joint_count == 0 do return {false, "no skeleton joints for clip"}
+	frame_count := clamp(int(species.animation.clip_frames), 2, 64)
+	sample_rate := f32(4)
+	frames := make([]formats.BANIM_Joint_TRS, frame_count * rig.joint_count, allocator)
+	defer delete(frames, allocator)
+	amp := clamp(species.animation.sway_amplitude, 0, 1)
+	for frame in 0 ..< frame_count {
+		phase := 2 * math.PI * f32(frame) / f32(frame_count)
+		for joint_index in 0 ..< rig.joint_count {
+			joint := rig.joints[joint_index]
+			pos, rot, scale := mth.mat4_decompose_trs(joint.local)
+			sway := math.sin(phase + f32(joint_index) * 0.37) * amp * 0.25
+			axis_q := quaternion(
+				w = math.cos(sway * 0.5),
+				x = math.sin(sway * 0.5),
+				y = 0,
+				z = 0,
+			)
+			q := mth.quat_mul(rot, axis_q)
+			frames[frame * rig.joint_count + joint_index] = formats.BANIM_Joint_TRS {
+				position = {pos.x, pos.y, pos.z},
+				rotation = {q.x, q.y, q.z, q.w},
+				scale    = {scale.x, scale.y, scale.z},
+			}
+		}
+	}
+	animation := cook.Cook_Animation {
+		name            = clip_name,
+		skeleton_source = skeleton_source,
+		skeleton_id     = rig.skeleton_id,
+		sample_rate     = sample_rate,
+		duration        = f32(frame_count) / sample_rate,
+		frame_count     = u32(frame_count),
+		joint_count     = u32(rig.joint_count),
+		frames          = frames,
+	}
+	return cook.cook_write_banim(path, animation)
+}

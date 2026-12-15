@@ -7,7 +7,22 @@
 **UI:** `Engine/src/Modules/BF_UI` (module) + vendored CalcUI
 **Status:** current as of 2026-12-15.
 
-**Landed (2026-12-15, latest):** Phase 7 PCG distribution and bounded commit —
+**Landed (2026-12-15, latest):** Phase 8 Foliage extension — `Engine/src/Extensions/BF_Foliage`
+lands as an editor-only extension with tool-local `.bspecies` species presets (shared container
+format, validation diagnostics and nine profiles), deterministic splitmix skeleton/geometry
+generation (trunk, roots, branches, leaf anchors and safe limit truncation), full/cards/hybrid
+leaf representations and up to four LODs. The Foliage Generator panel supports the species
+library (new/duplicate/save/delete), profile/representation/output choices, trunk/roots/
+branches/foliage/LOD parameters, validation status, preview LOD and skeleton toggle, and
+baking static (`.bmesh`/`.bmodel`) or skeletal (plus `.bSK`/`.bANIM` sway clip) output through
+`Tools/asset_cook`. While visible and enabled, the panel switches the main viewport to
+map-free preview mode and draws preview geometry on overlay mesh and line layer 3. Project
+registration updates `project.toml`, the test runner and the headless skip list; nine
+headless tests cover profiles, validation, file round-trip/rejection, determinism, limits,
+geometry/LODs, rig lifetime and static/skeletal bakes. Remaining: automatic Asset Browser
+refresh after bake (the panel currently logs a manual-refresh hint).
+
+**Landed (2026-12-15, later):** Phase 7 PCG distribution and bounded commit —
 `PCG.odin` adds deterministic `Scatter` (dart-throwing over terrain or bounds with
 `Min Spacing`), `Spacing Filter`, `Probability Filter` and `Asset Selection` nodes.
 Generators now own persisted model assets (`Asset_ID` plus persistent source and weight)
@@ -147,6 +162,7 @@ greenfield "Level Editing Extension" or a new "Level Authoring SDK".
 | Extension API | `Core/editor_extension.odin` (v17): `add_tool`, dialog routing, log, viewport rect/pointer/active and per-index `viewport_count` / `viewport_info`, one external gizmo target, one viewport pick provider, entity select/add/place/delete/duplicate, a level-sidecar IO handler, an external undo-command bridge (`push_external_command` / `drop_external_commands`), `add_hotkey` / `remove_hotkey`, `set_preview_mode` / `preview_mode`, `frame_bounds`, `set_camera_pose`, and `focus_inspector_component` / `focus_inspector_system`. | Split panes still need per-index pick/gizmo/icon providers; the renderer has one scene pass. Asset drag/drop is internal to `BF_Editor` today. |
 | Level document | `BF_MapDB` `.bmap`: entities, assets, chunks, lights, hierarchy, entity assets, terrain, paged terrain tiles and post overrides. Sections are additive. | This is the current level document. Authoring still lives in `.blevel`. |
 | Extension data | `BF_Editor_Level` owns terrain regions, splat, deformation deltas, surface rules, post override, `LEVEL_SURFACE`/`LEVEL_BRUSH`, splines, PCG generators, graph state, and `.bgraph` files. `.blevel` has sections for doc, terrain, splat, brushes, regions, terrain-extra, post, terrain-meta, brush flags, splines (section 10), PCG generators (section 11) and PCG generator extras (section 12: model asset references and committed entity mapping); brushes store per-brush texture and hidden state, splines store transform/flags/points/tangents/width/roll/tags, generators store graph path/version, input refs, assets, seed, bounds, output policy, source hash, status and committed mappings. | Generator previews/jobs are transient; generator manual-override records and asset baking remain; prefab instances, layers and general editor flags still need `.blevel` sections; decals are renderer-owned and not persisted. |
+| Foliage generator | `BF_Foliage` extension: tool-local `.bspecies` species presets, deterministic skeleton/geometry/LOD generation (full/cards/hybrid leaf representations), static and skeletal output through `Tools/asset_cook`, a Foliage Generator panel and map-free main-viewport preview on overlay mesh/line layer 3. | Species stay out of `.blevel`, MapDB, the asset DB and PCG; PCG handles distribution through baked `Asset_ID` assets. |
 | Terrain | Heightfield with multiple regions, tiled/paged generation and async build, sculpt via deterministic deltas, splat layers, heightmap/graph sources, material `.bmat` + material graph, physics heightfield collider, micro-decal API, auto-LOD. Methods in `Document.odin`: Default (grid), Voxel, Marching_Cubes, Dual_Contour; only Default is implemented. | There is no RTIN module. Remaining authoring UI gaps are catalogued in §21.3. |
 | Brushes | `LEVEL_BRUSH` stores primitives / convex planes, a per-brush `texture` string and a persisted `hidden` flag; `Brush.odin` derives world-space vertices, edges and faces, implements plane clip/split, convex subtract, a Convex pyramid primitive, `level_brush_from_planes` and result recentring, with headless tests. Panel can add Box/Cylinder/Stairs/Convex, with configurable cylinder sides and stair steps, edits one selected brush's numeric position/rotation/size/param and material key with coalesced undo, duplicates selected brushes with new stable IDs, clips by a world axis/offset plane, subtracts other selected brushes from the first-selected target, and toggles visibility. Scene Hierarchy supports Shift/Ctrl brush multi-select, the shared gizmo translates/rotates/scales the selection about its centroid, and multi-brush delete is undoable. There are no persisted face/vertex records yet; union/intersect have no UI. | Face/vertex records, union/intersect, primitive viewport editing, mesh/collision output and the build pipeline are still pending. |
 | Hierarchy | `BF_Editor_Level/Hierarchy.odin` mirrors MapDB roots/children, merges authored `Brushes` and `Splines` groups (splines expand to point rows), and shows component/system rows under entities with expansion persistence and Inspector focus routing. Terrain is a MapDB node with a `[T]` marker. | Still no layers, search/filter, generator/prefab rows or entities mixed into the brush/spline selection; brush and spline selection are extension-local. |
@@ -155,14 +171,14 @@ greenfield "Level Editing Extension" or a new "Level Authoring SDK".
 | Hotkeys | Configurable table in `BF_Editor/hotkeys.odin`; the Editor Settings dialog renders, validates and persists every row in `editor.toml` `[hotkeys]`. Extension point exposes `add_hotkey` / `remove_hotkey`. Blender-style `1..5` mode shortcuts register from `BF_Editor_Level`. Camera movement keys are configurable `.Camera` rows that rebind BF_Input actions. | Focus/view/gizmo/brush hotkeys, menu accelerator labels and a broader key parser are pending. |
 | Gizmo | `BF_Editor` owns one gizmo with World/Local space and translate/rotate/scale modes. An extension can publish exactly one external object through `set_gizmo_object`; the host mirrors mode, space and snap settings and calls begin/update/end. Host multi-selection translates all selected entities under one grouped undo command. | Brushes and spline points/whole splines use the external gizmo; PCG generators still need selection/gizmo support, and multi-point spline selection is not yet grouped. Entity gizmo multi-selection rotate/scale still targets the primary. |
 | Viewport | Perspective and orthographic camera support exists in `BF_GPU`. The editor camera has a perspective free-fly mode plus fixed-axis top/front/side views with a projection picker, MMB pan and keyboard/wheel zoom. Extensions can read `active_camera_view_proj`, the viewport rect/pointer, and call `frame_bounds` / `set_camera_pose`. | Perspective pan is still ortho-only; split panes still need per-index pick/gizmo/icon providers and a renderer multi-view pass. |
-| Overlays | Layered line buffers (`overlay_layer_lines_set/clear`, layers 0–7) and layered mesh buffers (`overlay_layer_mesh_set/clear`, layers 0–7) work outside `ODIN_DEBUG`. Terrain uses mesh layer 0; brushes use mesh layer 1; splines use line layer 1 (curves, handles, point markers); PCG uses line layer 2 (points/normals/bounds) and mesh layer 2 (point markers). | Foliage can take layer 3. |
+| Overlays | Layered line buffers (`overlay_layer_lines_set/clear`, layers 0–7) and layered mesh buffers (`overlay_layer_mesh_set/clear`, layers 0–7) work outside `ODIN_DEBUG`. Terrain uses mesh layer 0; brushes use mesh layer 1; splines use line layer 1 (curves, handles, point markers); PCG uses line layer 2 (points/normals/bounds) and mesh layer 2 (point markers); foliage uses mesh and line layer 3. | Foliage preview uses layer 3. |
 | Undo | `BF_Editor/undo.odin` is a bounded stack for MapDB entity commands, authored component/system edits and opaque extension commands. `BF_Editor_Level/Undo.odin` pushes terrain, splat, brush-add, brush-remove, grouped brush transforms, multi-brush delete, spline add/remove/edit and PCG generator add/remove/edit (including asset and output-policy edits) commands through `push_external_command`. | Brush face/vertex edits, PCG commit entity records and decals are not undoable yet. |
 | Asset browser | `BF_Editor/browser.odin`: one directory, `.bmodel` only placeable. Dragging a model tile into the viewport drops it on the y = 0 plane at the cursor; the toolbar Place button still spawns at the origin. | No surface alignment, array placement, replace-preserving-transform, prefab placement UI or instance overrides. The `.bprefab` format itself exists. |
 | Asset DB | `Core/asset_db.odin`: identity by `(Asset_Type, normalized source)`. `Map_DB_Entity_Desc` / `Info` carry `asset_id` plus `asset_source`; `.bmap` has an additive `ENTITY_ASSETS` section and prefab unpack preserves them. | No graph or socket asset types. Foliage species stay tool-local. |
-| Asset cooking | `Engine/src/Tools/asset_cook` is a public glTF-independent cook package (`cook_write_bmesh/bmodel/bsk/banim`, quantization, optimization, LOD, meshlets, `Cook_Model_Node`); `asset_converter` imports it. `.blevel`/`.bprefab` and cook output share `Shared/Asset_Formats/container.odin`. Runtime only reads the formats. | Location decision: the library landed under `Tools/asset_cook`, not `Shared/Asset_Cook`. |
+| Asset cooking | `Engine/src/Tools/asset_cook` is a public glTF-independent cook package (`cook_write_bmesh/bmodel/bsk/banim`, quantization, optimization, LOD, meshlets, `Cook_Model_Node`); `asset_converter` imports it and `BF_Foliage` bakes static/skeletal foliage through it. `.blevel`/`.bprefab` and cook output share `Shared/Asset_Formats/container.odin`. Runtime only reads the formats. | Location decision: the library landed under `Tools/asset_cook`, not `Shared/Asset_Cook`. |
 | Graphs | CalcUI `NodeGraph` in `BF_UI/CalcUI/src/GUI/NodeGraph`; `Graph.odin` and `Material_Graph.odin` register node catalogs and save `.bgraph` text files. Node constants are `Graph_Config_Entry` values and are editable in the node body. | Reuse this for PCG. Do not write a second graph editor, and keep constants editable in the node. |
 | Scheduler | `BF_DAG` builds a frame DAG from registered systems; exposes `parallel_for`, external job/sync nodes (`external_create/signal/reset/wait_for_system_name`) and pre-frame hooks. `Core.EDITOR_ACCESS_LEVEL_PCG` orders `BF_Editor_Level.PCGStep` after the level UI step. | PCG uses one `Editor_Job` per generator; foliage jobs attach through external nodes. Work is not submitted into the frame DAG itself. |
-| Missing systems | Splines, the PCG foundation and bounded entity commit landed in `BF_Editor_Level`; there is no foliage tool yet. Runtime named-socket attachment/resolution exists (`Core/socket.odin`, `BF_GPU/Socket.odin`, `.bmodel` node tables); socket authoring/compatibility rules and editor UI do not. The `.bprefab` format, nesting, overrides and unpack-to-entities exist; only placement UI and per-component overrides are missing. | PCG evaluation/preview/commit now run in-package; bake, manual overrides and commit undo remain. Spline consumers can sample in-package. |
+| Missing systems | Splines, the PCG foundation and bounded entity commit landed in `BF_Editor_Level`; the `BF_Foliage` extension landed. Runtime named-socket attachment/resolution exists (`Core/socket.odin`, `BF_GPU/Socket.odin`, `.bmodel` node tables); socket authoring/compatibility rules and editor UI do not. The `.bprefab` format, nesting, overrides and unpack-to-entities exist; only placement UI and per-component overrides are missing. | PCG evaluation/preview/commit run in-package; bake, manual overrides and commit undo remain. Spline consumers can sample in-package. Foliage generator and static/skeletal bake landed. |
 
 ## 3. Non-negotiable architecture corrections
 
@@ -178,7 +194,7 @@ greenfield "Level Editing Extension" or a new "Level Authoring SDK".
 5. **Overlays are layered for lines and meshes (landed).** Tools write
    `overlay_layer_lines_set` / `overlay_layer_mesh_set` in their own layer (0–7); layers work
    outside `ODIN_DEBUG`. Terrain owns mesh layer 0, brushes mesh layer 1 and splines line
-   layer 1; PCG and foliage take layers 2 and 3.
+   layer 1; PCG uses layer 2 and foliage uses mesh/line layer 3.
 6. **There is no instanced preview.** Everything visible as a mesh is currently a MapDB
    entity streamed into ECS/GPU. Preview points as overlays; commit bounded entity counts
    or generated assets. Do not assume thousands of preview instances. BF_GPU already has an
@@ -186,10 +202,10 @@ greenfield "Level Editing Extension" or a new "Level Authoring SDK".
 7. **PCG is not a module.** PCG is part of `BF_Editor_Level`; do not plan a separate
    `BF_PCG` module or a PCG subpackage for v1. Keep the code in `PCG_*.odin` files in the
    extension package until a pure data-only core is justified.
-8. **The main viewport becomes the foliage preview (preview hook landed).** CalcUI has no 3D
-   viewport widget. `set_preview_mode` / `preview_mode` plus layered preview meshes exist;
-   while the foliage tool is active, the main viewport shows a map-free preview, not a new
-   widget.
+8. **The main viewport becomes the foliage preview (landed in `BF_Foliage`).** CalcUI has no
+   3D viewport widget. `set_preview_mode` / `preview_mode` plus layered preview meshes exist;
+   while the foliage tool is visible and enabled, the main viewport shows a map-free preview,
+   not a new widget.
 9. **Cooking is now public and glTF-independent (landed).** `Engine/src/Tools/asset_cook`
    takes cooked-mesh/skeleton/animation inputs and writes `.bmesh/.bmodel/.bsk/.banim`;
    `asset_converter` builds those inputs from glTF.
@@ -241,7 +257,7 @@ same `BF_Editor_Level` package. Add queries only when a second extension actuall
 them. Never expose internal `dynamic` arrays or pointers to Level extension state across a
 DLL boundary. Fill caller-provided structs with owned lengths, exactly as MapDB does.
 
-### `BF_Foliage` extension (new)
+### `BF_Foliage` extension (landed)
 
 Owns species/preset authoring, deterministic vegetation geometry, static and skeletal output
 selection, LOD construction and species preview. Species are a tool-local authoring concept;
@@ -249,6 +265,11 @@ they do not appear in the level document, the asset DB or PCG. The tool's only e
 output is generated vegetation assets. Distribution is PCG's job in the level extension,
 using baked assets referenced by `Asset_ID` plus source. Its preview uses the editor's
 map-free preview mode and the non-debug layered preview mesh.
+
+Landed in `Engine/src/Extensions/BF_Foliage` (`Species.odin`, `Rng.odin`, `Tree.odin`,
+`Geometry.odin`, `File.odin`, `Cook.odin`, `UI.odin`, `Mod.odin`). Species presets save as
+`.bspecies` under `assets/foliage/species`; baked output goes under
+`foliage/{meshes,models,skeletons,animations}`.
 
 ## 5. Document model and persistence
 
@@ -631,8 +652,8 @@ Detailed PCG design is in `Plans/pcg-plan.md`.
 - Distribution is PCG's job in the level extension, using the baked assets referenced by
   `Asset_ID` plus source.
 - The cook API (`Engine/src/Tools/asset_cook`), `Asset_ID`, map-free preview mode and
-  layered preview meshes have landed; generated static/skeletal output can save through
-  them once `BF_Foliage` exists.
+  layered preview meshes have landed; `BF_Foliage` saves static and skeletal output through
+  them. Species presets are `.bspecies` files under `assets/foliage/species`.
 - It cannot show a panel-local 3D preview. Use the main viewport preview mode and the
   layered preview mesh.
 
@@ -860,13 +881,24 @@ Do not describe collision/LOD/streaming generation as if it already exists.
 - [ ] Manual override records, committed-output undo, committed `Asset_ID` resolution via
   the asset DB and baked asset output (`.Bake_Assets`).
 
-### Phase 8 — Foliage extension
+### Phase 8 — Foliage extension [landed]
 
-- New `BF_Foliage` extension and tool panels.
-- Tool-local species presets and deterministic generation.
-- Map-free main-viewport preview mode with a layered preview mesh.
-- Static and skeletal output in v1, through the glTF-independent cook API.
-- Save/generate and asset-browser refresh.
+- [done] New `BF_Foliage` extension (`Engine/src/Extensions/BF_Foliage`) and Foliage
+  Generator panel, registered in `Project/config/project.toml`, the test runner and the
+  headless skip list.
+- [done] Tool-local `.bspecies` species presets under `assets/foliage/species`: nine
+  profiles, validation diagnostics and deterministic splitmix generation.
+- [done] Deterministic skeleton/geometry with trunk, roots, branches, leaf anchors,
+  full/cards/hybrid leaf representations, up to four LODs and safe limit truncation.
+- [done] Foliage Generator panel (species library new/duplicate/save/delete, profile,
+  representation and output choices, parameter controls, validation status, preview LOD,
+  skeleton lines and Bake Model).
+- [done] Map-free main-viewport preview via `set_preview_mode`, overlay mesh and line
+  layer 3.
+- [done] Static and skeletal output in v1 through `Tools/asset_cook` (`.bmesh`/`.bmodel`,
+  plus `.bSK`/`.bANIM` sway clip) under `foliage/{meshes,models,skeletons,animations}`.
+- [ ] Automatic Asset Browser refresh after bake (the panel currently logs a manual-refresh
+  hint).
 
 ### Phase 9 — Prefabs, layers, sockets, build
 
@@ -970,6 +1002,8 @@ Remaining:
    group selection, mesh snapping and connected/branching networks.
 7. PCG completion — explicit manual override records, committed-output undo, asset baking
    (`.Bake_Assets`), `parallel_for` point batching and per-point asset preview thumbnails.
+8. Foliage polish — automatic Asset Browser refresh after bake and additional authoring
+   controls tracked in `Plans/foliage-generator-plan.md`.
 
 ## 21. Editor UX remaining work
 

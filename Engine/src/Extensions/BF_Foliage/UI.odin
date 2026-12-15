@@ -1,0 +1,1376 @@
+// The Foliage Generator panel: species library, parameter inspector, live
+// map-free preview on layered overlay slots 3 and baked asset export.
+package BF_Foliage
+
+import "base:runtime"
+import "core:fmt"
+import "core:mem"
+import "core:os"
+import "core:path/filepath"
+import "core:strconv"
+import "core:strings"
+import Core "../../Core"
+import CoreEditor "../../Core/Editor"
+import CoreUI "../../Core/UI"
+
+FOLIAGE_PAD :: f32(8)
+FOLIAGE_PANEL_MIN_W :: f32(260)
+FOLIAGE_HEADER :: CoreUI.UI_WIDGET_HEADER_HEIGHT
+FOLIAGE_PREVIEW_MESH_LAYER :: u32(3)
+FOLIAGE_PREVIEW_LINE_LAYER :: u32(3)
+FOLIAGE_PREVIEW_MESH_CAP :: 180000
+FOLIAGE_PREVIEW_LINE_CAP :: 60000
+
+@(private)
+FOLIAGE_SCROLL_STYLE := CoreUI.UI_Widget_Style {
+	has_anchors = true,
+	anchors     = {0, 0, 1, 1},
+	blank       = true,
+}
+
+@(private)
+FOLIAGE_COLUMN_STYLE := CoreUI.UI_Widget_Style {
+	blank          = true,
+	no_margin      = true,
+	has_separation = true,
+	separation     = 4,
+	min_size       = {160, 0},
+}
+
+@(private)
+FOLIAGE_LABEL_STYLE := CoreUI.UI_Widget_Style {
+	no_margin    = true,
+	min_size     = {0, 13},
+	size_flags_h = CoreUI.UI_SIZE_FILL,
+	text         = {size = 11, valign = 1, clip = true, overrun = 1},
+}
+
+@(private)
+FOLIAGE_GROUP_STYLE := CoreUI.UI_Widget_Style {
+	no_margin    = true,
+	min_size     = {0, 15},
+	size_flags_h = CoreUI.UI_SIZE_FILL,
+	text         = {size = 11, valign = 1, clip = true, overrun = 1},
+}
+
+@(private)
+FOLIAGE_NOTE_STYLE := CoreUI.UI_Widget_Style {
+	no_margin    = true,
+	min_size     = {0, 11},
+	size_flags_h = CoreUI.UI_SIZE_FILL,
+	text         = {size = 10, valign = 1, clip = true, overrun = 1},
+}
+
+@(private)
+FOLIAGE_CONTROL_STYLE := CoreUI.UI_Widget_Style {
+	min_size     = {0, 16},
+	size_flags_h = CoreUI.UI_SIZE_FILL,
+	has_margin   = true,
+	margin       = {4, 1, 4, 1},
+	text         = {size = 11},
+}
+
+@(private)
+FOLIAGE_ROW_STYLE := CoreUI.UI_Widget_Style {
+	blank          = true,
+	no_margin      = true,
+	has_separation = true,
+	separation     = 4,
+	min_size       = {0, 16},
+	size_flags_h   = CoreUI.UI_SIZE_FILL,
+}
+
+@(private)
+FOLIAGE_ROW_LABEL_STYLE := CoreUI.UI_Widget_Style {
+	no_margin = true,
+	min_size  = {86, 16},
+	text      = {size = 11, valign = 1, clip = true, overrun = 1},
+}
+
+@(private)
+FOLIAGE_CHECK_STYLE := CoreUI.UI_Widget_Style {
+	min_size     = {0, 16},
+	size_flags_h = CoreUI.UI_SIZE_FILL,
+	has_margin   = true,
+	margin       = {0, 0, 0, 0},
+	text         = {size = 11},
+}
+
+@(private)
+FOLIAGE_SLIDER_F32 :: struct {
+	widget:  u64,
+	readout: u64,
+	value:   ^f32,
+	format:  string,
+}
+
+@(private)
+FOLIAGE_SLIDER_U32 :: struct {
+	widget:  u64,
+	readout: u64,
+	value:   ^u32,
+	format:  string,
+}
+
+@(private)
+FOLIAGE_EDITOR_STATE :: struct {
+	panel:      u64,
+	built:      bool,
+	species:    Foliage_Species,
+	generation: Foliage_Generation,
+	next_id:    u64,
+
+	float_binds: [dynamic]FOLIAGE_SLIDER_F32,
+	uint_binds:  [dynamic]FOLIAGE_SLIDER_U32,
+
+	status_label: u64,
+	diag_label:   u64,
+
+	library_combo:  u64,
+	library_names:  [dynamic]string,
+	library_paths:  [dynamic]string,
+	library_last:   i32,
+	loaded_path:    string,
+
+	species_name_box:  u64,
+	output_name_box:   u64,
+	seed_box:          u64,
+	profile_combo:     u64,
+	profile_last:      i32,
+	leaf_rep_combo:    u64,
+	leaf_rep_last:     i32,
+	output_kind_combo: u64,
+	output_kind_last:  i32,
+	preview_lod_combo: u64,
+	preview_lod_last:  i32,
+	preview_lod:       i32,
+
+	roots_check:     u64,
+	write_lods_check: u64,
+	preview_check:   u64,
+	skeleton_check:  u64,
+
+	show_preview:   bool,
+	show_skeleton:  bool,
+	preview_dirty:  bool,
+	preview_mode_owned: bool,
+	mesh_published: bool,
+	line_published: bool,
+
+	preview_mesh_verts: [dynamic]Core.Overlay_Line_Vertex,
+	preview_line_verts: [dynamic]Core.Overlay_Line_Vertex,
+	mesh_publish_cap:   int,
+	line_publish_cap:   int,
+}
+
+FOLIAGE_EDITOR: FOLIAGE_EDITOR_STATE
+
+@(private)
+foliage_widgets :: proc() -> ^CoreUI.UI_Widget_Service {
+	return EXT.widgets
+}
+
+foliage_panel_visible :: proc() -> bool {
+	w := foliage_widgets()
+	if w == nil || w.get_visible == nil || FOLIAGE_EDITOR.panel == 0 do return false
+	if EXT.ui_ctx == nil do return false
+	return w.get_visible(w.instance, EXT.ui_ctx, FOLIAGE_EDITOR.panel)
+}
+
+@(private)
+foliage_widget_visible :: proc(widget: u64) -> bool {
+	w := foliage_widgets()
+	if w == nil || w.get_visible == nil || widget == 0 || EXT.ui_ctx == nil do return false
+	return w.get_visible(w.instance, EXT.ui_ctx, widget)
+}
+
+@(private)
+foliage_label :: proc(parent: u64, name, text: string, style: ^CoreUI.UI_Widget_Style) -> u64 {
+	w := foliage_widgets()
+	if w == nil || w.make_label == nil || EXT.ui_ctx == nil do return 0
+	return w.make_label(
+		w.instance, EXT.ui_ctx, parent,
+		raw_data(name), u32(len(name)), {0, 0, 0, 0}, raw_data(text), u32(len(text)), style,
+	)
+}
+
+@(private)
+foliage_panel :: proc(parent: u64, name: string, offsets: [4]f32, style: ^CoreUI.UI_Widget_Style) -> u64 {
+	w := foliage_widgets()
+	if w == nil || w.make_panel == nil || EXT.ui_ctx == nil do return 0
+	return w.make_panel(w.instance, EXT.ui_ctx, parent, raw_data(name), u32(len(name)), offsets, style)
+}
+
+@(private)
+foliage_scroll :: proc(parent: u64, name: string, offsets: [4]f32, style: ^CoreUI.UI_Widget_Style) -> u64 {
+	w := foliage_widgets()
+	if w == nil || w.make_scroll == nil || EXT.ui_ctx == nil do return 0
+	return w.make_scroll(w.instance, EXT.ui_ctx, parent, raw_data(name), u32(len(name)), offsets, style)
+}
+
+@(private)
+foliage_vbox :: proc(parent: u64, name: string, style: ^CoreUI.UI_Widget_Style) -> u64 {
+	w := foliage_widgets()
+	if w == nil || w.make_vbox == nil || EXT.ui_ctx == nil do return 0
+	return w.make_vbox(w.instance, EXT.ui_ctx, parent, raw_data(name), u32(len(name)), style)
+}
+
+@(private)
+foliage_hbox :: proc(parent: u64, name: string, style: ^CoreUI.UI_Widget_Style) -> u64 {
+	w := foliage_widgets()
+	if w == nil || w.make_hbox == nil || EXT.ui_ctx == nil do return 0
+	return w.make_hbox(w.instance, EXT.ui_ctx, parent, raw_data(name), u32(len(name)), style)
+}
+
+@(private)
+foliage_button :: proc(
+	parent: u64,
+	name, text: string,
+	style: ^CoreUI.UI_Widget_Style,
+	callback: CoreUI.UI_Widget_Pressed,
+) -> u64 {
+	w := foliage_widgets()
+	if w == nil || w.make_button == nil || EXT.ui_ctx == nil do return 0
+	return w.make_button(
+		w.instance, EXT.ui_ctx, parent, raw_data(name), u32(len(name)),
+		{0, 0, 0, 0}, raw_data(text), u32(len(text)), style, callback, nil,
+	)
+}
+
+@(private)
+foliage_check :: proc(
+	parent: u64,
+	name, text: string,
+	style: ^CoreUI.UI_Widget_Style,
+	on: bool,
+) -> u64 {
+	w := foliage_widgets()
+	if w == nil || w.make_check_box == nil || EXT.ui_ctx == nil do return 0
+	return w.make_check_box(
+		w.instance, EXT.ui_ctx, parent, raw_data(name), u32(len(name)),
+		{0, 0, 0, 0}, raw_data(text), u32(len(text)), style, on,
+	)
+}
+
+@(private)
+foliage_text_box :: proc(
+	parent: u64,
+	name, text: string,
+	style: ^CoreUI.UI_Widget_Style,
+	max_length: i32,
+) -> u64 {
+	w := foliage_widgets()
+	if w == nil || w.make_text_box == nil || EXT.ui_ctx == nil do return 0
+	return w.make_text_box(
+		w.instance, EXT.ui_ctx, parent, raw_data(name), u32(len(name)),
+		{0, 0, 0, 0}, raw_data(text), u32(len(text)), style, max_length,
+	)
+}
+
+@(private)
+foliage_combo :: proc(
+	parent: u64,
+	name: string,
+	style: ^CoreUI.UI_Widget_Style,
+	items: []CoreUI.UI_Widget_String,
+	selected: i32,
+) -> u64 {
+	w := foliage_widgets()
+	if w == nil || w.make_combo_box == nil || EXT.ui_ctx == nil do return 0
+	return w.make_combo_box(
+		w.instance, EXT.ui_ctx, parent, raw_data(name), u32(len(name)),
+		{0, 0, 0, 0}, style, raw_data(items), u32(len(items)), selected,
+	)
+}
+
+@(private)
+foliage_slider :: proc(
+	parent: u64,
+	name: string,
+	style: ^CoreUI.UI_Widget_Style,
+	opts: ^CoreUI.UI_Slider_Opts,
+) -> u64 {
+	w := foliage_widgets()
+	if w == nil || w.make_slider == nil || EXT.ui_ctx == nil do return 0
+	return w.make_slider(
+		w.instance, EXT.ui_ctx, parent, raw_data(name), u32(len(name)),
+		{0, 0, 0, 0}, style, opts,
+	)
+}
+
+@(private)
+foliage_tip :: proc(widget: u64, text: string) {
+	w := foliage_widgets()
+	if w == nil || w.set_tooltip == nil || widget == 0 || EXT.ui_ctx == nil do return
+	w.set_tooltip(w.instance, EXT.ui_ctx, widget, raw_data(text), u32(len(text)))
+}
+
+@(private)
+foliage_get_text :: proc(widget: u64, buf: []u8) -> string {
+	w := foliage_widgets()
+	if w == nil || w.get_text == nil || widget == 0 || EXT.ui_ctx == nil do return ""
+	n := w.get_text(w.instance, EXT.ui_ctx, widget, raw_data(buf), u32(len(buf)))
+	return string(buf[:n])
+}
+
+@(private)
+foliage_set_text :: proc(widget: u64, text: string) {
+	w := foliage_widgets()
+	if w == nil || w.set_text == nil || widget == 0 || EXT.ui_ctx == nil do return
+	w.set_text(w.instance, EXT.ui_ctx, widget, raw_data(text), u32(len(text)))
+}
+
+@(private)
+foliage_get_slider :: proc(widget: u64) -> f32 {
+	w := foliage_widgets()
+	if w == nil || w.get_slider == nil || widget == 0 || EXT.ui_ctx == nil do return 0
+	return w.get_slider(w.instance, EXT.ui_ctx, widget)
+}
+
+@(private)
+foliage_set_slider :: proc(widget: u64, value: f32) {
+	w := foliage_widgets()
+	if w == nil || w.set_slider == nil || widget == 0 || EXT.ui_ctx == nil do return
+	w.set_slider(w.instance, EXT.ui_ctx, widget, value)
+}
+
+@(private)
+foliage_get_checked :: proc(widget: u64) -> bool {
+	w := foliage_widgets()
+	if w == nil || w.get_checked == nil || widget == 0 || EXT.ui_ctx == nil do return false
+	return w.get_checked(w.instance, EXT.ui_ctx, widget)
+}
+
+@(private)
+foliage_set_checked :: proc(widget: u64, on: bool) {
+	w := foliage_widgets()
+	if w == nil || w.set_checked == nil || widget == 0 || EXT.ui_ctx == nil do return
+	w.set_checked(w.instance, EXT.ui_ctx, widget, on)
+}
+
+@(private)
+foliage_get_selected :: proc(widget: u64) -> i32 {
+	w := foliage_widgets()
+	if w == nil || w.get_selected == nil || widget == 0 || EXT.ui_ctx == nil do return -1
+	return w.get_selected(w.instance, EXT.ui_ctx, widget)
+}
+
+@(private)
+foliage_set_selected :: proc(widget: u64, index: i32) {
+	w := foliage_widgets()
+	if w == nil || w.set_selected == nil || widget == 0 || EXT.ui_ctx == nil do return
+	w.set_selected(w.instance, EXT.ui_ctx, widget, index)
+}
+
+@(private)
+foliage_focused :: proc() -> u64 {
+	w := foliage_widgets()
+	if w == nil || w.focused_widget == nil || EXT.ui_ctx == nil do return 0
+	return w.focused_widget(w.instance, EXT.ui_ctx)
+}
+
+@(private)
+foliage_centered_slider_row :: proc(
+	parent: u64,
+	key, label_text: string,
+	opts: CoreUI.UI_Slider_Opts,
+	format: string,
+	value: ^f32,
+) {
+	foliage_label(parent, fmt.tprintf("foliage.%s.label", key), label_text, &FOLIAGE_LABEL_STYLE)
+	opts_local := opts
+	slider := foliage_slider(parent, fmt.tprintf("foliage.%s", key), &FOLIAGE_CONTROL_STYLE, &opts_local)
+	readout := foliage_label(parent, fmt.tprintf("foliage.%s.value", key), "", &FOLIAGE_NOTE_STYLE)
+	append(&FOLIAGE_EDITOR.float_binds, FOLIAGE_SLIDER_F32 {
+		widget = slider, readout = readout, value = value, format = format,
+	})
+}
+
+@(private)
+foliage_uint_slider_row :: proc(
+	parent: u64,
+	key, label_text: string,
+	opts: CoreUI.UI_Slider_Opts,
+	format: string,
+	value: ^u32,
+) {
+	foliage_label(parent, fmt.tprintf("foliage.%s.label", key), label_text, &FOLIAGE_LABEL_STYLE)
+	opts_local := opts
+	slider := foliage_slider(parent, fmt.tprintf("foliage.%s", key), &FOLIAGE_CONTROL_STYLE, &opts_local)
+	readout := foliage_label(parent, fmt.tprintf("foliage.%s.value", key), "", &FOLIAGE_NOTE_STYLE)
+	append(&FOLIAGE_EDITOR.uint_binds, FOLIAGE_SLIDER_U32 {
+		widget = slider, readout = readout, value = value, format = format,
+	})
+}
+
+@(private)
+foliage_labeled_text :: proc(
+	parent: u64, key, label_text, initial: string, max_length: i32,
+) -> u64 {
+	row := foliage_hbox(parent, fmt.tprintf("foliage.%s.row", key), &FOLIAGE_ROW_STYLE)
+	foliage_label(row, fmt.tprintf("foliage.%s.label", key), label_text, &FOLIAGE_ROW_LABEL_STYLE)
+	return foliage_text_box(row, fmt.tprintf("foliage.%s.box", key), initial, &FOLIAGE_CONTROL_STYLE, max_length)
+}
+
+@(private)
+foliage_combo_items :: proc(names: []string, items: []CoreUI.UI_Widget_String) {
+	for name, i in names {
+		items[i] = CoreUI.UI_Widget_String{ptr = raw_data(name), len = u32(len(name))}
+	}
+}
+
+@(private)
+foliage_combo_strings :: proc(names: []string) -> [dynamic]CoreUI.UI_Widget_String {
+	items := make([dynamic]CoreUI.UI_Widget_String, 0, len(names), context.temp_allocator)
+	for name in names {
+		append(&items, CoreUI.UI_Widget_String{ptr = raw_data(name), len = u32(len(name))})
+	}
+	return items
+}
+
+@(private)
+foliage_set_owned :: proc(target: ^string, value: string, allocator: mem.Allocator) {
+	if len(target^) > 0 do delete(target^, allocator)
+	target^ = ""
+	if len(value) > 0 do target^ = strings.clone(value, allocator)
+}
+
+@(private)
+foliage_project_root :: proc(allocator: mem.Allocator) -> (string, bool) {
+	exe_dir, dir_err := os.get_executable_directory(allocator)
+	if dir_err != nil do return "", false
+	root, root_err := filepath.join({exe_dir, "..", ".."}, allocator)
+	if root_err != nil do return "", false
+	cleaned, clean_err := filepath.clean(root, allocator)
+	if clean_err != nil do return root, true
+	return cleaned, true
+}
+
+@(private)
+foliage_asset_root :: proc(allocator: mem.Allocator) -> (string, bool) {
+	if EXT.settings != nil && len(EXT.settings.asset_root_absolute) > 0 {
+		cleaned, err := filepath.clean(EXT.settings.asset_root_absolute, allocator)
+		if err == nil do return cleaned, true
+		return strings.clone(EXT.settings.asset_root_absolute, allocator), true
+	}
+	root, ok := foliage_project_root(allocator)
+	if !ok do return "", false
+	asset_root := "import"
+	if EXT.settings != nil && len(EXT.settings.asset_root) > 0 {
+		asset_root = EXT.settings.asset_root
+	}
+	joined, join_err := filepath.join({root, asset_root}, allocator)
+	if join_err != nil do return "", false
+	return joined, true
+}
+
+@(private)
+foliage_species_dir :: proc(allocator: mem.Allocator) -> (string, bool) {
+	root, ok := foliage_project_root(allocator)
+	if !ok do return "", false
+	dir, join_err := filepath.join({root, "assets", "foliage", "species"}, allocator)
+	if join_err != nil do return "", false
+	return dir, true
+}
+
+@(private)
+foliage_safe_stem :: proc(name: string, allocator: mem.Allocator) -> string {
+	buf: [dynamic]u8
+	defer delete(buf)
+	for i in 0 ..< len(name) {
+		c := name[i]
+		if c >= 'A' && c <= 'Z' do c += 'a' - 'A'
+		if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-' {
+			append(&buf, c)
+		} else if c == ' ' || c == '.' || c == '/' || c == '\\' {
+			if len(buf) > 0 && buf[len(buf) - 1] != '_' do append(&buf, '_')
+		}
+	}
+	if len(buf) == 0 do return strings.clone("foliage", allocator)
+	return strings.clone(string(buf[:]), allocator)
+}
+
+@(private)
+foliage_library_free :: proc(allocator: mem.Allocator) {
+	for name in FOLIAGE_EDITOR.library_names {
+		if len(name) > 0 do delete(name, allocator)
+	}
+	for path in FOLIAGE_EDITOR.library_paths {
+		if len(path) > 0 do delete(path, allocator)
+	}
+	FOLIAGE_EDITOR.library_names = nil
+	FOLIAGE_EDITOR.library_paths = nil
+}
+
+@(private)
+foliage_library_sort :: proc() {
+	for i in 1 ..< len(FOLIAGE_EDITOR.library_names) {
+		j := i
+		for j > 0 && strings.compare(FOLIAGE_EDITOR.library_names[j - 1], FOLIAGE_EDITOR.library_names[j]) > 0 {
+			FOLIAGE_EDITOR.library_names[j - 1], FOLIAGE_EDITOR.library_names[j] =
+				FOLIAGE_EDITOR.library_names[j], FOLIAGE_EDITOR.library_names[j - 1]
+			FOLIAGE_EDITOR.library_paths[j - 1], FOLIAGE_EDITOR.library_paths[j] =
+				FOLIAGE_EDITOR.library_paths[j], FOLIAGE_EDITOR.library_paths[j - 1]
+			j -= 1
+		}
+	}
+}
+
+@(private)
+foliage_refresh_library :: proc() {
+	allocator := EXT.allocator
+	if allocator.procedure == nil do allocator = context.allocator
+	foliage_library_free(allocator)
+	FOLIAGE_EDITOR.library_names = make([dynamic]string, 0, 8, allocator)
+	FOLIAGE_EDITOR.library_paths = make([dynamic]string, 0, 8, allocator)
+
+	dir, ok := foliage_species_dir(allocator)
+	if ok {
+		defer delete(dir, allocator)
+		entries, read_err := os.read_all_directory_by_path(dir, allocator)
+		if read_err == nil {
+			defer {
+				for entry in entries do os.file_info_delete(entry, allocator)
+				delete(entries, allocator)
+			}
+			for entry in entries {
+				if entry.type != .Regular do continue
+				if !strings.has_suffix(entry.name, ".bspecies") do continue
+				stem := strings.clone(entry.name[:len(entry.name) - len(".bspecies")], allocator)
+				full, join_err := filepath.join({dir, entry.name}, allocator)
+				if join_err != nil {
+					delete(stem, allocator)
+					continue
+				}
+				append(&FOLIAGE_EDITOR.library_names, stem)
+				append(&FOLIAGE_EDITOR.library_paths, full)
+			}
+		}
+	}
+	foliage_library_sort()
+	if FOLIAGE_EDITOR.library_combo != 0 {
+		items := foliage_combo_strings(FOLIAGE_EDITOR.library_names[:])
+		w := foliage_widgets()
+		if w != nil && w.set_combo_items != nil && EXT.ui_ctx != nil {
+			w.set_combo_items(
+				w.instance, EXT.ui_ctx, FOLIAGE_EDITOR.library_combo,
+				raw_data(items), u32(len(items)),
+			)
+		}
+		selected: i32 = -1
+		if len(FOLIAGE_EDITOR.loaded_path) > 0 {
+			for path, index in FOLIAGE_EDITOR.library_paths {
+				if path == FOLIAGE_EDITOR.loaded_path {
+					selected = i32(index)
+					break
+				}
+			}
+		}
+		foliage_set_selected(FOLIAGE_EDITOR.library_combo, selected)
+		FOLIAGE_EDITOR.library_last = selected
+	}
+}
+
+@(private)
+foliage_controls_from_species :: proc() {
+	species := &FOLIAGE_EDITOR.species
+	for &bind in FOLIAGE_EDITOR.float_binds {
+		foliage_set_slider(bind.widget, bind.value^)
+	}
+	for &bind in FOLIAGE_EDITOR.uint_binds {
+		foliage_set_slider(bind.widget, f32(bind.value^))
+	}
+	if FOLIAGE_EDITOR.species_name_box != 0 do foliage_set_text(FOLIAGE_EDITOR.species_name_box, species.name)
+	if FOLIAGE_EDITOR.output_name_box != 0 do foliage_set_text(FOLIAGE_EDITOR.output_name_box, species.output.name)
+	if FOLIAGE_EDITOR.seed_box != 0 {
+		seed_text := fmt.tprintf("%v", species.seed)
+		foliage_set_text(FOLIAGE_EDITOR.seed_box, seed_text)
+	}
+	if FOLIAGE_EDITOR.profile_combo != 0 {
+		FOLIAGE_EDITOR.profile_last = i32(species.generator)
+		foliage_set_selected(FOLIAGE_EDITOR.profile_combo, FOLIAGE_EDITOR.profile_last)
+	}
+	if FOLIAGE_EDITOR.leaf_rep_combo != 0 {
+		FOLIAGE_EDITOR.leaf_rep_last = i32(species.foliage.representation)
+		foliage_set_selected(FOLIAGE_EDITOR.leaf_rep_combo, FOLIAGE_EDITOR.leaf_rep_last)
+	}
+	if FOLIAGE_EDITOR.output_kind_combo != 0 {
+		FOLIAGE_EDITOR.output_kind_last = i32(species.output.kind)
+		foliage_set_selected(FOLIAGE_EDITOR.output_kind_combo, FOLIAGE_EDITOR.output_kind_last)
+	}
+	if FOLIAGE_EDITOR.roots_check != 0 do foliage_set_checked(FOLIAGE_EDITOR.roots_check, species.roots.enabled)
+	if FOLIAGE_EDITOR.write_lods_check != 0 do foliage_set_checked(FOLIAGE_EDITOR.write_lods_check, species.output.write_lods)
+	if FOLIAGE_EDITOR.preview_lod_combo != 0 {
+		FOLIAGE_EDITOR.preview_lod = 0
+		FOLIAGE_EDITOR.preview_lod_last = 0
+		foliage_set_selected(FOLIAGE_EDITOR.preview_lod_combo, 0)
+	}
+	FOLIAGE_EDITOR.preview_dirty = true
+}
+
+@(private)
+foliage_clear_preview_publish :: proc() {
+	renderer := EXT.renderer
+	if renderer == nil do return
+	if FOLIAGE_EDITOR.mesh_published && renderer.overlay_layer_mesh_clear != nil {
+		renderer.overlay_layer_mesh_clear(FOLIAGE_PREVIEW_MESH_LAYER)
+	}
+	if FOLIAGE_EDITOR.line_published && renderer.overlay_layer_lines_clear != nil {
+		renderer.overlay_layer_lines_clear(FOLIAGE_PREVIEW_LINE_LAYER)
+	}
+	FOLIAGE_EDITOR.mesh_published = false
+	FOLIAGE_EDITOR.line_published = false
+}
+
+@(private)
+foliage_restore_preview_mode :: proc() {
+	if FOLIAGE_EDITOR.preview_mode_owned {
+		if EXT.ep != nil && EXT.ep.set_preview_mode != nil {
+			_ = EXT.ep.set_preview_mode(EXT.ep.instance, false)
+		}
+		FOLIAGE_EDITOR.preview_mode_owned = false
+	}
+}
+
+@(private)
+foliage_rebuild_preview_buffers :: proc() {
+	clear(&FOLIAGE_EDITOR.preview_mesh_verts)
+	clear(&FOLIAGE_EDITOR.preview_line_verts)
+	generation := &FOLIAGE_EDITOR.generation
+	if !generation.ok || len(generation.lods) == 0 do return
+	lod_index := int(clamp(FOLIAGE_EDITOR.preview_lod, 0, i32(len(generation.lods) - 1)))
+	lod := &generation.lods[lod_index]
+
+	mesh_cap := FOLIAGE_PREVIEW_MESH_CAP
+	if len(FOLIAGE_EDITOR.preview_mesh_verts) == 0 && FOLIAGE_EDITOR.mesh_publish_cap > 0 {
+		mesh_cap = FOLIAGE_EDITOR.mesh_publish_cap
+	}
+	for &submesh in lod.submeshes {
+		for index in submesh.indices {
+			if int(index) >= len(submesh.vertices) do continue
+			if len(FOLIAGE_EDITOR.preview_mesh_verts) + 1 > mesh_cap do break
+			vertex := submesh.vertices[int(index)]
+			append(&FOLIAGE_EDITOR.preview_mesh_verts, Core.Overlay_Line_Vertex {
+				position = vertex.position,
+				color    = vertex.color,
+			})
+		}
+		if len(FOLIAGE_EDITOR.preview_mesh_verts) >= mesh_cap do break
+	}
+
+	line_cap := FOLIAGE_PREVIEW_LINE_CAP
+	depth_limit := foliage_lod_depth_limit(&FOLIAGE_EDITOR.species, &generation.skeleton, u32(lod_index))
+	for &segment in generation.skeleton.segments {
+		if !foliage_lod_segment_included(&segment, u32(lod_index), depth_limit) do continue
+		if len(FOLIAGE_EDITOR.preview_line_verts) + 2 > line_cap do break
+		color := [4]f32{1.2, 0.85, 0.45, 1}
+		switch segment.kind {
+		case .Trunk: color = {1.2, 0.78, 0.35, 1}
+		case .Branch: color = {1.0, 0.95, 0.55, 1}
+		case .Root: color = {0.75, 0.55, 0.35, 1}
+		}
+		append(&FOLIAGE_EDITOR.preview_line_verts,
+			Core.Overlay_Line_Vertex{position = segment.start, color = color},
+			Core.Overlay_Line_Vertex{position = segment.end, color = color},
+		)
+	}
+	FOLIAGE_EDITOR.preview_dirty = false
+}
+
+@(private)
+foliage_validate_and_report :: proc() {
+	validation := foliage_species_validate(&FOLIAGE_EDITOR.species, EXT.allocator)
+	defer foliage_validation_free(&validation, EXT.allocator)
+
+	builder: strings.Builder
+	defer strings.builder_destroy(&builder)
+	for &diag in validation.diagnostics {
+		if diag.severity == .Info do continue
+		if strings.builder_len(builder) > 0 do strings.write_string(&builder, "; ")
+		if diag.severity == .Error {
+			strings.write_string(&builder, "Error: ")
+		} else {
+			strings.write_string(&builder, "Warning: ")
+		}
+		strings.write_string(&builder, diag.text)
+	}
+	if FOLIAGE_EDITOR.diag_label != 0 {
+		foliage_set_text(FOLIAGE_EDITOR.diag_label, strings.to_string(builder))
+	}
+
+	if !validation.ok {
+		foliage_generation_free(&FOLIAGE_EDITOR.generation, EXT.allocator)
+		FOLIAGE_EDITOR.generation = {}
+		if FOLIAGE_EDITOR.status_label != 0 {
+			foliage_set_text(FOLIAGE_EDITOR.status_label, "Foliage: fix the validation errors")
+		}
+		foliage_rebuild_preview_buffers()
+		return
+	}
+
+	foliage_generation_free(&FOLIAGE_EDITOR.generation, EXT.allocator)
+	FOLIAGE_EDITOR.generation = foliage_generate(&FOLIAGE_EDITOR.species, EXT.allocator)
+	if FOLIAGE_EDITOR.preview_lod >= i32(len(FOLIAGE_EDITOR.generation.lods)) {
+		FOLIAGE_EDITOR.preview_lod = max(i32(len(FOLIAGE_EDITOR.generation.lods)) - 1, 0)
+		if FOLIAGE_EDITOR.preview_lod_combo != 0 {
+			foliage_set_selected(FOLIAGE_EDITOR.preview_lod_combo, FOLIAGE_EDITOR.preview_lod)
+			FOLIAGE_EDITOR.preview_lod_last = FOLIAGE_EDITOR.preview_lod
+		}
+	}
+	foliage_rebuild_preview_buffers()
+
+	if FOLIAGE_EDITOR.status_label != 0 {
+		gen := &FOLIAGE_EDITOR.generation
+		stats := &gen.stats
+		text := fmt.tprintf(
+			"Foliage %s: %d seg, %d branches, %d anchors | LOD0 %d v / %d tri",
+			foliage_profile_name(FOLIAGE_EDITOR.species.generator),
+			stats.segments, stats.branches, stats.anchors,
+			stats.lod_vertices[0], stats.lod_triangles[0],
+		)
+		if gen.truncated_segments || gen.truncated_branches || gen.truncated_leaves ||
+		   gen.truncated_vertices || gen.truncated_triangles {
+			text = fmt.tprintf("%s (truncated by limits)", text)
+		}
+		foliage_set_text(FOLIAGE_EDITOR.status_label, text)
+	}
+}
+
+@(private)
+foliage_load_species_path :: proc(path: string) -> bool {
+	loaded, ok := foliage_species_load(path, EXT.allocator)
+	if !ok {
+		foliage_log(fmt.tprintf("foliage: could not load %s\n", filepath.base(path)), reveal = true)
+		return false
+	}
+	foliage_species_free(&FOLIAGE_EDITOR.species, EXT.allocator)
+	FOLIAGE_EDITOR.species = loaded
+	if FOLIAGE_EDITOR.species.id == 0 {
+		FOLIAGE_EDITOR.next_id += 1
+		FOLIAGE_EDITOR.species.id = CoreEditor.Level_Object_ID(FOLIAGE_EDITOR.next_id)
+	}
+	foliage_set_owned(&FOLIAGE_EDITOR.loaded_path, path, EXT.allocator)
+	foliage_controls_from_species()
+	FOLIAGE_EDITOR.preview_dirty = true
+	foliage_log(fmt.tprintf("foliage: loaded species %s\n", FOLIAGE_EDITOR.species.name))
+	return true
+}
+
+@(private)
+foliage_log :: proc(text: string, reveal := false) {
+	ep := EXT.ep
+	if ep == nil do return
+	if reveal && ep.reveal_terminal != nil do ep.reveal_terminal(ep.instance)
+	if ep.log == nil do return
+	ep.log(ep.instance, CoreEditor.Editor_String{data = raw_data(text), len = u32(len(text))})
+}
+
+@(private)
+foliage_new_species :: proc(profile: Foliage_Profile) {
+	foliage_species_free(&FOLIAGE_EDITOR.species, EXT.allocator)
+	FOLIAGE_EDITOR.species = foliage_species_default(profile, EXT.allocator)
+	FOLIAGE_EDITOR.next_id += 1
+	FOLIAGE_EDITOR.species.id = CoreEditor.Level_Object_ID(FOLIAGE_EDITOR.next_id)
+	foliage_set_owned(&FOLIAGE_EDITOR.loaded_path, "", EXT.allocator)
+	foliage_controls_from_species()
+	foliage_validate_and_report()
+}
+
+@(private)
+foliage_apply_profile :: proc(profile: Foliage_Profile) {
+	species := &FOLIAGE_EDITOR.species
+	defaults := foliage_species_default(profile, EXT.allocator)
+	defer foliage_species_free(&defaults, EXT.allocator)
+	// Keep the preset identity, seed, library binding and output policy while
+	// swapping the profile's generation parameters.
+	defaults.id = species.id
+	defaults.seed = species.seed
+	defaults.seed_policy = species.seed_policy
+	if len(species.name) > 0 {
+		if len(defaults.name) > 0 do delete(defaults.name, EXT.allocator)
+		defaults.name = strings.clone(species.name, EXT.allocator)
+	}
+	if len(species.output.name) > 0 {
+		if len(defaults.output.name) > 0 do delete(defaults.output.name, EXT.allocator)
+		defaults.output.name = strings.clone(species.output.name, EXT.allocator)
+	}
+	if len(species.output.material_source) > 0 {
+		if len(defaults.output.material_source) > 0 do delete(defaults.output.material_source, EXT.allocator)
+		defaults.output.material_source = strings.clone(species.output.material_source, EXT.allocator)
+	}
+	defaults.output.kind = species.output.kind
+	defaults.output.write_lods = species.output.write_lods
+	defaults.output.write_collision = species.output.write_collision
+	for &ref in species.materials {
+		if len(ref.source) > 0 do delete(ref.source, EXT.allocator)
+	}
+	if species.materials != nil do delete(species.materials, EXT.allocator)
+	foliage_species_free(species, EXT.allocator)
+	species^ = defaults
+	defaults = {}
+	foliage_controls_from_species()
+	FOLIAGE_EDITOR.preview_dirty = true
+}
+
+@(private)
+foliage_new_pressed :: proc "c" (user: rawptr, widget: u64) {
+	context = runtime.default_context()
+	_ = user
+	_ = widget
+	foliage_new_species(.Tree)
+}
+
+@(private)
+foliage_duplicate_pressed :: proc "c" (user: rawptr, widget: u64) {
+	context = runtime.default_context()
+	_ = user
+	_ = widget
+	clone := foliage_species_clone(&FOLIAGE_EDITOR.species, EXT.allocator)
+	FOLIAGE_EDITOR.next_id += 1
+	clone.id = CoreEditor.Level_Object_ID(FOLIAGE_EDITOR.next_id)
+	foliage_set_owned(&clone.name, fmt.tprintf("%s Copy", FOLIAGE_EDITOR.species.name), EXT.allocator)
+	foliage_species_free(&FOLIAGE_EDITOR.species, EXT.allocator)
+	FOLIAGE_EDITOR.species = clone
+	foliage_set_owned(&FOLIAGE_EDITOR.loaded_path, "", EXT.allocator)
+	foliage_controls_from_species()
+	foliage_validate_and_report()
+}
+
+@(private)
+foliage_save_pressed :: proc "c" (user: rawptr, widget: u64) {
+	context = runtime.default_context()
+	_ = user
+	_ = widget
+	allocator := EXT.allocator
+	dir, ok := foliage_species_dir(allocator)
+	if !ok {
+		foliage_log("foliage: could not resolve the project species folder\n", reveal = true)
+		return
+	}
+	defer delete(dir, allocator)
+	if err := os.make_directory_all(dir); err != nil {
+		foliage_log(fmt.tprintf("foliage: could not create %s\n", dir), reveal = true)
+		return
+	}
+	stem := foliage_safe_stem(len(FOLIAGE_EDITOR.species.name) > 0 ? FOLIAGE_EDITOR.species.name : "species", allocator)
+	defer delete(stem, allocator)
+	path, join_err := filepath.join({dir, fmt.aprintf("%s.bspecies", stem, allocator = context.temp_allocator)}, allocator)
+	if join_err != nil {
+		foliage_log("foliage: could not build species path\n", reveal = true)
+		return
+	}
+	defer delete(path, allocator)
+	if !foliage_species_save(path, &FOLIAGE_EDITOR.species, allocator) {
+		foliage_log(fmt.tprintf("foliage: could not save %s\n", path), reveal = true)
+		return
+	}
+	foliage_set_owned(&FOLIAGE_EDITOR.loaded_path, path, allocator)
+	foliage_refresh_library()
+	foliage_log(fmt.tprintf("foliage: saved species %s\n", path), reveal = true)
+}
+
+@(private)
+foliage_delete_pressed :: proc "c" (user: rawptr, widget: u64) {
+	context = runtime.default_context()
+	_ = user
+	_ = widget
+	if len(FOLIAGE_EDITOR.loaded_path) == 0 {
+		foliage_log("foliage: load a species preset before deleting\n", reveal = true)
+		return
+	}
+	if err := os.remove(FOLIAGE_EDITOR.loaded_path); err != nil {
+		foliage_log(fmt.tprintf("foliage: could not delete %s\n", FOLIAGE_EDITOR.loaded_path), reveal = true)
+		return
+	}
+	foliage_log(fmt.tprintf("foliage: deleted species %s\n", FOLIAGE_EDITOR.loaded_path), reveal = true)
+	foliage_set_owned(&FOLIAGE_EDITOR.loaded_path, "", EXT.allocator)
+	foliage_refresh_library()
+}
+
+@(private)
+foliage_randomize_pressed :: proc "c" (user: rawptr, widget: u64) {
+	context = runtime.default_context()
+	_ = user
+	_ = widget
+	FOLIAGE_EDITOR.species.seed = foliage_hash64(FOLIAGE_EDITOR.species.seed + 0x9E37_79B9_7F4A_7C15)
+	if FOLIAGE_EDITOR.seed_box != 0 {
+		foliage_set_text(FOLIAGE_EDITOR.seed_box, fmt.tprintf("%v", FOLIAGE_EDITOR.species.seed))
+	}
+	FOLIAGE_EDITOR.preview_dirty = true
+	foliage_validate_and_report()
+}
+
+@(private)
+foliage_bake_pressed :: proc "c" (user: rawptr, widget: u64) {
+	context = runtime.default_context()
+	_ = user
+	_ = widget
+	allocator := EXT.allocator
+	if FOLIAGE_EDITOR.preview_dirty do foliage_validate_and_report()
+	if !FOLIAGE_EDITOR.generation.ok {
+		foliage_log("foliage: nothing to bake (fix validation errors first)\n", reveal = true)
+		return
+	}
+	asset_root, root_ok := foliage_asset_root(allocator)
+	if !root_ok {
+		foliage_log("foliage: could not resolve the asset root\n", reveal = true)
+		return
+	}
+	defer delete(asset_root, allocator)
+	foliage_dir, dir_err := filepath.join({asset_root, "foliage"}, allocator)
+	if dir_err != nil {
+		foliage_log("foliage: could not build the output folder\n", reveal = true)
+		return
+	}
+	defer delete(foliage_dir, allocator)
+	meshes_dir, _ := filepath.join({foliage_dir, "meshes"}, allocator)
+	defer delete(meshes_dir, allocator)
+	models_dir, _ := filepath.join({foliage_dir, "models"}, allocator)
+	defer delete(models_dir, allocator)
+	skeletons_dir, _ := filepath.join({foliage_dir, "skeletons"}, allocator)
+	defer delete(skeletons_dir, allocator)
+	animations_dir, _ := filepath.join({foliage_dir, "animations"}, allocator)
+	defer delete(animations_dir, allocator)
+	for dir in ([]string{meshes_dir, models_dir, skeletons_dir, animations_dir}) {
+		if err := os.make_directory_all(dir); err != nil {
+			foliage_log(fmt.tprintf("foliage: could not create %s\n", dir), reveal = true)
+			return
+		}
+	}
+	stem := foliage_safe_stem(
+		len(FOLIAGE_EDITOR.species.output.name) > 0 ? FOLIAGE_EDITOR.species.output.name : FOLIAGE_EDITOR.species.name,
+		allocator,
+	)
+	defer delete(stem, allocator)
+	mesh_path, _ := filepath.join({meshes_dir, fmt.aprintf("%s.bmesh", stem, allocator = context.temp_allocator)}, allocator)
+	defer delete(mesh_path, allocator)
+	model_path, _ := filepath.join({models_dir, fmt.aprintf("%s.bmodel", stem, allocator = context.temp_allocator)}, allocator)
+	defer delete(model_path, allocator)
+	skeleton_path, _ := filepath.join({skeletons_dir, fmt.aprintf("%s.bSK", stem, allocator = context.temp_allocator)}, allocator)
+	defer delete(skeleton_path, allocator)
+	animation_path, _ := filepath.join({animations_dir, fmt.aprintf("%s.bANIM", stem, allocator = context.temp_allocator)}, allocator)
+	defer delete(animation_path, allocator)
+	mesh_source := fmt.aprintf("foliage/meshes/%s.bmesh", stem, allocator = context.temp_allocator)
+	skeleton_source := fmt.aprintf("foliage/skeletons/%s.bSK", stem, allocator = context.temp_allocator)
+	result := foliage_cook_bake(
+		&FOLIAGE_EDITOR.species,
+		&FOLIAGE_EDITOR.generation,
+		mesh_path, model_path, skeleton_path, animation_path,
+		stem, mesh_source, skeleton_source, allocator,
+	)
+	defer foliage_bake_result_free(&result, allocator)
+	if !result.ok {
+		foliage_log(fmt.tprintf("foliage: bake failed: %s\n", result.message), reveal = true)
+		return
+	}
+	foliage_log(
+		fmt.tprintf(
+			"foliage: baked %s (%d v, %d tri, %d LODs, %d materials, %d bones) -> %s\n",
+			stem, result.vertex_count, result.triangle_count, result.lod_count,
+			result.material_count, result.joint_count, result.model_path,
+		),
+		reveal = true,
+	)
+	foliage_log("foliage: use Asset Browser Refresh to see the new model\n")
+}
+
+@(private)
+foliage_sync_sliders :: proc() -> bool {
+	changed := false
+	for &bind in FOLIAGE_EDITOR.float_binds {
+		if bind.widget == 0 do continue
+		current := foliage_get_slider(bind.widget)
+		if abs(current - bind.value^) > 0.0001 {
+			bind.value^ = current
+			changed = true
+		}
+		if bind.readout != 0 do foliage_set_text(bind.readout, fmt.tprintf(bind.format, current))
+	}
+	for &bind in FOLIAGE_EDITOR.uint_binds {
+		if bind.widget == 0 do continue
+		current := foliage_get_slider(bind.widget)
+		value := u32(max(current + 0.5, 0))
+		if value != bind.value^ {
+			bind.value^ = value
+			changed = true
+		}
+		if bind.readout != 0 do foliage_set_text(bind.readout, fmt.tprintf(bind.format, current))
+	}
+	return changed
+}
+
+@(private)
+foliage_sync_combos :: proc() -> bool {
+	changed := false
+	if idx := foliage_get_selected(FOLIAGE_EDITOR.profile_combo); idx != FOLIAGE_EDITOR.profile_last {
+		if idx >= 0 && int(idx) < FOLIAGE_PROFILE_COUNT {
+			FOLIAGE_EDITOR.profile_last = idx
+			foliage_apply_profile(foliage_profile_from_index(idx))
+			changed = true
+		} else {
+			foliage_set_selected(FOLIAGE_EDITOR.profile_combo, FOLIAGE_EDITOR.profile_last)
+		}
+	}
+	if idx := foliage_get_selected(FOLIAGE_EDITOR.leaf_rep_combo); idx != FOLIAGE_EDITOR.leaf_rep_last {
+		if idx >= 0 && idx <= i32(Foliage_Leaf_Rep.Hybrid) {
+			FOLIAGE_EDITOR.leaf_rep_last = idx
+			FOLIAGE_EDITOR.species.foliage.representation = Foliage_Leaf_Rep(idx)
+			changed = true
+		} else {
+			foliage_set_selected(FOLIAGE_EDITOR.leaf_rep_combo, FOLIAGE_EDITOR.leaf_rep_last)
+		}
+	}
+	if idx := foliage_get_selected(FOLIAGE_EDITOR.output_kind_combo); idx != FOLIAGE_EDITOR.output_kind_last {
+		if idx >= 0 && idx <= i32(Foliage_Output_Kind.Skeletal) {
+			FOLIAGE_EDITOR.output_kind_last = idx
+			FOLIAGE_EDITOR.species.output.kind = Foliage_Output_Kind(idx)
+			changed = true
+		} else {
+			foliage_set_selected(FOLIAGE_EDITOR.output_kind_combo, FOLIAGE_EDITOR.output_kind_last)
+		}
+	}
+	if idx := foliage_get_selected(FOLIAGE_EDITOR.preview_lod_combo); idx != FOLIAGE_EDITOR.preview_lod_last {
+		if idx >= 0 && int(idx) < FOLIAGE_MAX_LODS {
+			FOLIAGE_EDITOR.preview_lod_last = idx
+			FOLIAGE_EDITOR.preview_lod = idx
+			FOLIAGE_EDITOR.preview_dirty = true
+		} else {
+			foliage_set_selected(FOLIAGE_EDITOR.preview_lod_combo, FOLIAGE_EDITOR.preview_lod_last)
+		}
+	}
+	return changed
+}
+
+@(private)
+foliage_sync_library :: proc() {
+	if FOLIAGE_EDITOR.library_combo == 0 do return
+	selected := foliage_get_selected(FOLIAGE_EDITOR.library_combo)
+	if selected == FOLIAGE_EDITOR.library_last do return
+	FOLIAGE_EDITOR.library_last = selected
+	if selected < 0 || int(selected) >= len(FOLIAGE_EDITOR.library_paths) do return
+	_ = foliage_load_species_path(FOLIAGE_EDITOR.library_paths[int(selected)])
+}
+
+@(private)
+foliage_sync_checks :: proc() -> bool {
+	changed := false
+	if FOLIAGE_EDITOR.roots_check != 0 {
+		on := foliage_get_checked(FOLIAGE_EDITOR.roots_check)
+		if on != FOLIAGE_EDITOR.species.roots.enabled {
+			FOLIAGE_EDITOR.species.roots.enabled = on
+			changed = true
+		}
+	}
+	if FOLIAGE_EDITOR.write_lods_check != 0 {
+		on := foliage_get_checked(FOLIAGE_EDITOR.write_lods_check)
+		if on != FOLIAGE_EDITOR.species.output.write_lods {
+			FOLIAGE_EDITOR.species.output.write_lods = on
+			changed = true
+		}
+	}
+	if FOLIAGE_EDITOR.preview_check != 0 {
+		on := foliage_get_checked(FOLIAGE_EDITOR.preview_check)
+		if on != FOLIAGE_EDITOR.show_preview do FOLIAGE_EDITOR.show_preview = on
+	}
+	if FOLIAGE_EDITOR.skeleton_check != 0 {
+		on := foliage_get_checked(FOLIAGE_EDITOR.skeleton_check)
+		if on != FOLIAGE_EDITOR.show_skeleton {
+			FOLIAGE_EDITOR.show_skeleton = on
+			FOLIAGE_EDITOR.preview_dirty = true
+		}
+	}
+	return changed
+}
+
+@(private)
+foliage_sync_text_boxes :: proc() -> bool {
+	changed := false
+	focused := foliage_focused()
+	if FOLIAGE_EDITOR.species_name_box != 0 {
+		buf: [256]u8
+		text := foliage_get_text(FOLIAGE_EDITOR.species_name_box, buf[:])
+		if text != FOLIAGE_EDITOR.species.name {
+			foliage_set_owned(&FOLIAGE_EDITOR.species.name, text, EXT.allocator)
+			changed = true
+		}
+	}
+	if FOLIAGE_EDITOR.output_name_box != 0 {
+		buf: [256]u8
+		text := foliage_get_text(FOLIAGE_EDITOR.output_name_box, buf[:])
+		if text != FOLIAGE_EDITOR.species.output.name {
+			foliage_set_owned(&FOLIAGE_EDITOR.species.output.name, text, EXT.allocator)
+			changed = true
+		}
+	}
+	if FOLIAGE_EDITOR.seed_box != 0 && FOLIAGE_EDITOR.seed_box == focused {
+		buf: [64]u8
+		text := foliage_get_text(FOLIAGE_EDITOR.seed_box, buf[:])
+		if len(text) > 0 {
+			if parsed, ok := strconv.parse_u64(text); ok && parsed != FOLIAGE_EDITOR.species.seed {
+				FOLIAGE_EDITOR.species.seed = parsed
+				changed = true
+			}
+		}
+	}
+	return changed
+}
+
+@(private)
+foliage_sync_ui :: proc() {
+	foliage_sync_library()
+	changed := foliage_sync_sliders()
+	if foliage_sync_combos() do changed = true
+	if foliage_sync_checks() do changed = true
+	if foliage_sync_text_boxes() do changed = true
+	if changed do FOLIAGE_EDITOR.preview_dirty = true
+}
+
+@(private)
+foliage_apply_scene_clip :: proc(renderer: ^Core.Renderer_Service_ABI) {
+	if renderer == nil || renderer.set_scene_clip == nil do return
+	ep := EXT.ep
+	if ep == nil || ep.viewport_rect == nil do return
+	rect: [4]f32
+	if !ep.viewport_rect(ep.instance, &rect) do return
+	ptr := CoreUI.UI_Pointer_State{}
+	if w := foliage_widgets(); w != nil && w.pointer_state != nil && EXT.ui_ctx != nil {
+		ptr = w.pointer_state(w.instance, EXT.ui_ctx)
+	}
+	if ptr.width <= 1 || ptr.height <= 1 {
+		renderer.set_scene_clip({0, 0, 1, 1})
+		return
+	}
+	renderer.set_scene_clip({
+		rect[0] / ptr.width,
+		rect[1] / ptr.height,
+		rect[2] / ptr.width,
+		rect[3] / ptr.height,
+	})
+}
+
+@(private)
+foliage_publish_preview :: proc() {
+	renderer := EXT.renderer
+	if renderer == nil do return
+	if FOLIAGE_EDITOR.preview_dirty do foliage_rebuild_preview_buffers()
+
+	if len(FOLIAGE_EDITOR.preview_mesh_verts) > 0 && renderer.overlay_layer_mesh_set != nil {
+		if renderer.overlay_layer_mesh_set(
+			FOLIAGE_PREVIEW_MESH_LAYER,
+			raw_data(FOLIAGE_EDITOR.preview_mesh_verts),
+			u32(len(FOLIAGE_EDITOR.preview_mesh_verts)),
+		) {
+			FOLIAGE_EDITOR.mesh_published = true
+		}
+	} else if FOLIAGE_EDITOR.mesh_published && renderer.overlay_layer_mesh_clear != nil {
+		renderer.overlay_layer_mesh_clear(FOLIAGE_PREVIEW_MESH_LAYER)
+		FOLIAGE_EDITOR.mesh_published = false
+	}
+
+	if FOLIAGE_EDITOR.show_skeleton && len(FOLIAGE_EDITOR.preview_line_verts) > 0 &&
+	   renderer.overlay_layer_lines_set != nil {
+		if renderer.overlay_layer_lines_set(
+			FOLIAGE_PREVIEW_LINE_LAYER,
+			raw_data(FOLIAGE_EDITOR.preview_line_verts),
+			u32(len(FOLIAGE_EDITOR.preview_line_verts)),
+		) {
+			FOLIAGE_EDITOR.line_published = true
+		}
+	} else if FOLIAGE_EDITOR.line_published && renderer.overlay_layer_lines_clear != nil {
+		renderer.overlay_layer_lines_clear(FOLIAGE_PREVIEW_LINE_LAYER)
+		FOLIAGE_EDITOR.line_published = false
+	}
+}
+
+foliage_step :: proc(_: rawptr) {
+	if !FOLIAGE_EDITOR.built do return
+	visible := foliage_panel_visible()
+	viewport_active := true
+	if EXT.ep != nil && EXT.ep.viewport_active != nil {
+		viewport_active = EXT.ep.viewport_active(EXT.ep.instance)
+	}
+
+	if visible {
+		foliage_sync_ui()
+		if FOLIAGE_EDITOR.preview_dirty do foliage_validate_and_report()
+	}
+
+	if visible && FOLIAGE_EDITOR.show_preview && viewport_active {
+		if !FOLIAGE_EDITOR.preview_mode_owned {
+			if EXT.ep != nil && EXT.ep.set_preview_mode != nil {
+				if EXT.ep.set_preview_mode(EXT.ep.instance, true) do FOLIAGE_EDITOR.preview_mode_owned = true
+			}
+		}
+		foliage_apply_scene_clip(EXT.renderer)
+		foliage_publish_preview()
+	} else {
+		foliage_clear_preview_publish()
+		if !visible || !FOLIAGE_EDITOR.show_preview do foliage_restore_preview_mode()
+	}
+}
+
+@(private)
+foliage_group_label :: proc(parent: u64, text: string) {
+	label := foliage_label(parent, fmt.tprintf("foliage.group.%s", text), text, &FOLIAGE_GROUP_STYLE)
+	foliage_tip(label, text)
+}
+
+foliage_build_panel :: proc "c" (
+	user: rawptr,
+	panel: u64,
+	ui_ctx: rawptr,
+	widgets: ^CoreUI.UI_Widget_Service,
+) {
+	context = runtime.default_context()
+	_ = user
+	EXT.ui_ctx = ui_ctx
+	EXT.widgets = widgets
+	EXT.panel = panel
+
+	foliage_ui_free()
+	FOLIAGE_EDITOR.panel = panel
+	FOLIAGE_EDITOR.next_id = 1
+	FOLIAGE_EDITOR.species = foliage_species_default(.Tree, EXT.allocator)
+	FOLIAGE_EDITOR.next_id += 1
+	FOLIAGE_EDITOR.species.id = CoreEditor.Level_Object_ID(FOLIAGE_EDITOR.next_id)
+	FOLIAGE_EDITOR.show_preview = true
+	FOLIAGE_EDITOR.show_skeleton = false
+	FOLIAGE_EDITOR.float_binds = make([dynamic]FOLIAGE_SLIDER_F32, 0, 48, EXT.allocator)
+	FOLIAGE_EDITOR.uint_binds = make([dynamic]FOLIAGE_SLIDER_U32, 0, 16, EXT.allocator)
+	FOLIAGE_EDITOR.preview_mesh_verts = make([dynamic]Core.Overlay_Line_Vertex, 0, 1024, EXT.allocator)
+	FOLIAGE_EDITOR.preview_line_verts = make([dynamic]Core.Overlay_Line_Vertex, 0, 256, EXT.allocator)
+
+	scroll := foliage_scroll(panel, "foliage.scroll", {FOLIAGE_PAD, FOLIAGE_PAD, -FOLIAGE_PAD, -FOLIAGE_PAD}, &FOLIAGE_SCROLL_STYLE)
+	if scroll == 0 do return
+	column := foliage_vbox(scroll, "foliage.column", &FOLIAGE_COLUMN_STYLE)
+	if column == 0 do return
+
+	FOLIAGE_EDITOR.status_label = foliage_label(column, "foliage.status", "Foliage: initializing", &FOLIAGE_NOTE_STYLE)
+	FOLIAGE_EDITOR.diag_label = foliage_label(column, "foliage.diagnostics", "", &FOLIAGE_NOTE_STYLE)
+
+	foliage_group_label(column, "Species Preset")
+	FOLIAGE_EDITOR.library_combo = foliage_combo(column, "foliage.library", &FOLIAGE_CONTROL_STYLE, nil, -1)
+	foliage_tip(FOLIAGE_EDITOR.library_combo, "Tool-local .bspecies presets under assets/foliage/species.")
+	row := foliage_hbox(column, "foliage.library.buttons", &FOLIAGE_ROW_STYLE)
+	foliage_button(row, "foliage.new", "New", &FOLIAGE_CONTROL_STYLE, foliage_new_pressed)
+	foliage_button(row, "foliage.duplicate", "Duplicate", &FOLIAGE_CONTROL_STYLE, foliage_duplicate_pressed)
+	foliage_button(row, "foliage.save", "Save", &FOLIAGE_CONTROL_STYLE, foliage_save_pressed)
+	foliage_button(row, "foliage.delete", "Delete", &FOLIAGE_CONTROL_STYLE, foliage_delete_pressed)
+	row = foliage_hbox(column, "foliage.export.row", &FOLIAGE_ROW_STYLE)
+	foliage_button(row, "foliage.randomize", "Randomize Seed", &FOLIAGE_CONTROL_STYLE, foliage_randomize_pressed)
+	foliage_button(row, "foliage.bake", "Bake Model", &FOLIAGE_CONTROL_STYLE, foliage_bake_pressed)
+
+	FOLIAGE_EDITOR.species_name_box = foliage_labeled_text(column, "name", "Species name", FOLIAGE_EDITOR.species.name, 128)
+	FOLIAGE_EDITOR.output_name_box = foliage_labeled_text(column, "output_name", "Model name", FOLIAGE_EDITOR.species.output.name, 128)
+	FOLIAGE_EDITOR.seed_box = foliage_labeled_text(column, "seed", "Seed", "1337", 64)
+
+	foliage_label(column, "foliage.profile.label", "Profile", &FOLIAGE_LABEL_STYLE)
+	profile_items := make([]CoreUI.UI_Widget_String, FOLIAGE_PROFILE_COUNT, context.temp_allocator)
+	foliage_combo_items(FOLIAGE_PROFILE_NAMES[:], profile_items)
+	FOLIAGE_EDITOR.profile_combo = foliage_combo(
+		column, "foliage.profile", &FOLIAGE_CONTROL_STYLE, profile_items, i32(FOLIAGE_EDITOR.species.generator),
+	)
+	FOLIAGE_EDITOR.profile_last = i32(FOLIAGE_EDITOR.species.generator)
+
+	foliage_label(column, "foliage.leaf_rep.label", "Foliage representation", &FOLIAGE_LABEL_STYLE)
+	leaf_items := make([]CoreUI.UI_Widget_String, len(FOLIAGE_LEAF_REP_NAMES), context.temp_allocator)
+	foliage_combo_items(FOLIAGE_LEAF_REP_NAMES[:], leaf_items)
+	FOLIAGE_EDITOR.leaf_rep_combo = foliage_combo(
+		column, "foliage.leaf_rep", &FOLIAGE_CONTROL_STYLE, leaf_items, i32(FOLIAGE_EDITOR.species.foliage.representation),
+	)
+	FOLIAGE_EDITOR.leaf_rep_last = i32(FOLIAGE_EDITOR.species.foliage.representation)
+
+	foliage_label(column, "foliage.output_kind.label", "Output", &FOLIAGE_LABEL_STYLE)
+	output_items := make([]CoreUI.UI_Widget_String, len(FOLIAGE_OUTPUT_KIND_NAMES), context.temp_allocator)
+	foliage_combo_items(FOLIAGE_OUTPUT_KIND_NAMES[:], output_items)
+	FOLIAGE_EDITOR.output_kind_combo = foliage_combo(
+		column, "foliage.output_kind", &FOLIAGE_CONTROL_STYLE, output_items, i32(FOLIAGE_EDITOR.species.output.kind),
+	)
+	FOLIAGE_EDITOR.output_kind_last = i32(FOLIAGE_EDITOR.species.output.kind)
+
+	FOLIAGE_EDITOR.preview_check = foliage_check(column, "foliage.preview", "Show map-free preview", &FOLIAGE_CHECK_STYLE, true)
+	foliage_tip(FOLIAGE_EDITOR.preview_check, "Switches the main viewport to the map-free foliage preview while this tool is visible.")
+	FOLIAGE_EDITOR.skeleton_check = foliage_check(column, "foliage.skeleton", "Show skeleton lines", &FOLIAGE_CHECK_STYLE, false)
+	foliage_tip(FOLIAGE_EDITOR.skeleton_check, "Draws the generated branch skeleton on overlay line layer 3.")
+	FOLIAGE_EDITOR.roots_check = foliage_check(column, "foliage.roots", "Exposed roots", &FOLIAGE_CHECK_STYLE, FOLIAGE_EDITOR.species.roots.enabled)
+	FOLIAGE_EDITOR.write_lods_check = foliage_check(column, "foliage.write_lods", "Write LOD chain", &FOLIAGE_CHECK_STYLE, FOLIAGE_EDITOR.species.output.write_lods)
+
+	foliage_label(column, "foliage.preview_lod.label", "Preview LOD", &FOLIAGE_LABEL_STYLE)
+	lod_names := [FOLIAGE_MAX_LODS]string{"LOD 0", "LOD 1", "LOD 2", "LOD 3"}
+	lod_items := make([]CoreUI.UI_Widget_String, FOLIAGE_MAX_LODS, context.temp_allocator)
+	foliage_combo_items(lod_names[:], lod_items)
+	FOLIAGE_EDITOR.preview_lod_combo = foliage_combo(column, "foliage.preview_lod", &FOLIAGE_CONTROL_STYLE, lod_items, 0)
+	FOLIAGE_EDITOR.preview_lod_last = 0
+	FOLIAGE_EDITOR.preview_lod = 0
+
+	foliage_group_label(column, "Trunk")
+	foliage_centered_slider_row(column, "trunk_height", "Height", CoreUI.UI_Slider_Opts{min = 0.1, max = 30, value = FOLIAGE_EDITOR.species.trunk.height, step = 0.05}, "%.2f m", &FOLIAGE_EDITOR.species.trunk.height)
+	foliage_centered_slider_row(column, "trunk_radius", "Radius", CoreUI.UI_Slider_Opts{min = 0.005, max = 1, value = FOLIAGE_EDITOR.species.trunk.radius, step = 0.005}, "%.3f m", &FOLIAGE_EDITOR.species.trunk.radius)
+	foliage_centered_slider_row(column, "trunk_taper", "Taper", CoreUI.UI_Slider_Opts{min = 0, max = 1, value = FOLIAGE_EDITOR.species.trunk.taper, step = 0.01}, "%.2f", &FOLIAGE_EDITOR.species.trunk.taper)
+	foliage_centered_slider_row(column, "trunk_curvature", "Curvature", CoreUI.UI_Slider_Opts{min = 0, max = 1.5, value = FOLIAGE_EDITOR.species.trunk.curvature, step = 0.01}, "%.2f", &FOLIAGE_EDITOR.species.trunk.curvature)
+	foliage_centered_slider_row(column, "trunk_lean_x", "Lean X", CoreUI.UI_Slider_Opts{min = -2, max = 2, value = FOLIAGE_EDITOR.species.trunk.lean[0], step = 0.02}, "%.2f", &FOLIAGE_EDITOR.species.trunk.lean[0])
+	foliage_centered_slider_row(column, "trunk_lean_z", "Lean Z", CoreUI.UI_Slider_Opts{min = -2, max = 2, value = FOLIAGE_EDITOR.species.trunk.lean[1], step = 0.02}, "%.2f", &FOLIAGE_EDITOR.species.trunk.lean[1])
+	foliage_uint_slider_row(column, "trunk_segments", "Segments", CoreUI.UI_Slider_Opts{min = 1, max = 24, value = f32(FOLIAGE_EDITOR.species.trunk.segments), step = 1}, "%.0f", &FOLIAGE_EDITOR.species.trunk.segments)
+	foliage_uint_slider_row(column, "trunk_stems", "Stems", CoreUI.UI_Slider_Opts{min = 1, max = 20, value = f32(FOLIAGE_EDITOR.species.trunk.stem_count), step = 1}, "%.0f", &FOLIAGE_EDITOR.species.trunk.stem_count)
+
+	foliage_group_label(column, "Roots")
+	foliage_centered_slider_row(column, "root_length", "Length", CoreUI.UI_Slider_Opts{min = 0, max = 10, value = FOLIAGE_EDITOR.species.roots.length, step = 0.05}, "%.2f m", &FOLIAGE_EDITOR.species.roots.length)
+	foliage_centered_slider_row(column, "root_radius", "Radius", CoreUI.UI_Slider_Opts{min = 0.001, max = 0.5, value = FOLIAGE_EDITOR.species.roots.radius, step = 0.002}, "%.3f m", &FOLIAGE_EDITOR.species.roots.radius)
+	foliage_centered_slider_row(column, "root_flare", "Flare", CoreUI.UI_Slider_Opts{min = 0, max = 1, value = FOLIAGE_EDITOR.species.roots.flare, step = 0.01}, "%.2f", &FOLIAGE_EDITOR.species.roots.flare)
+	foliage_uint_slider_row(column, "root_count", "Count", CoreUI.UI_Slider_Opts{min = 0, max = 20, value = f32(FOLIAGE_EDITOR.species.roots.count), step = 1}, "%.0f", &FOLIAGE_EDITOR.species.roots.count)
+
+	foliage_group_label(column, "Branches")
+	foliage_uint_slider_row(column, "branch_levels", "Levels", CoreUI.UI_Slider_Opts{min = 0, max = 4, value = f32(FOLIAGE_EDITOR.species.branches.levels), step = 1}, "%.0f", &FOLIAGE_EDITOR.species.branches.levels)
+	foliage_uint_slider_row(column, "branch_count", "Count", CoreUI.UI_Slider_Opts{min = 0, max = 30, value = f32(FOLIAGE_EDITOR.species.branches.count), step = 1}, "%.0f", &FOLIAGE_EDITOR.species.branches.count)
+	foliage_centered_slider_row(column, "branch_spacing", "Whorl spacing", CoreUI.UI_Slider_Opts{min = 0.05, max = 5, value = FOLIAGE_EDITOR.species.branches.whorl_spacing, step = 0.05}, "%.2f m", &FOLIAGE_EDITOR.species.branches.whorl_spacing)
+	foliage_centered_slider_row(column, "branch_start", "Start height", CoreUI.UI_Slider_Opts{min = 0, max = 1, value = FOLIAGE_EDITOR.species.branches.start_height, step = 0.01}, "%.2f", &FOLIAGE_EDITOR.species.branches.start_height)
+	foliage_centered_slider_row(column, "branch_angle", "Angle", CoreUI.UI_Slider_Opts{min = 5, max = 88, value = FOLIAGE_EDITOR.species.branches.angle_deg, step = 1}, "%.0f deg", &FOLIAGE_EDITOR.species.branches.angle_deg)
+	foliage_centered_slider_row(column, "branch_length_ratio", "Length ratio", CoreUI.UI_Slider_Opts{min = 0.05, max = 1, value = FOLIAGE_EDITOR.species.branches.length_ratio, step = 0.01}, "%.2f", &FOLIAGE_EDITOR.species.branches.length_ratio)
+	foliage_centered_slider_row(column, "branch_taper", "Taper", CoreUI.UI_Slider_Opts{min = 0, max = 0.95, value = FOLIAGE_EDITOR.species.branches.taper, step = 0.01}, "%.2f", &FOLIAGE_EDITOR.species.branches.taper)
+	foliage_centered_slider_row(column, "branch_curl", "Curl", CoreUI.UI_Slider_Opts{min = 0, max = 1, value = FOLIAGE_EDITOR.species.branches.curl, step = 0.01}, "%.2f", &FOLIAGE_EDITOR.species.branches.curl)
+	foliage_centered_slider_row(column, "branch_length_var", "Length variation", CoreUI.UI_Slider_Opts{min = 0, max = 0.8, value = FOLIAGE_EDITOR.species.branches.length_variation, step = 0.01}, "%.2f", &FOLIAGE_EDITOR.species.branches.length_variation)
+	foliage_centered_slider_row(column, "branch_angle_var", "Angle variation", CoreUI.UI_Slider_Opts{min = 0, max = 0.8, value = FOLIAGE_EDITOR.species.branches.angle_variation, step = 0.01}, "%.2f", &FOLIAGE_EDITOR.species.branches.angle_variation)
+	foliage_uint_slider_row(column, "branch_segments", "Segments", CoreUI.UI_Slider_Opts{min = 1, max = 8, value = f32(FOLIAGE_EDITOR.species.branches.segments), step = 1}, "%.0f", &FOLIAGE_EDITOR.species.branches.segments)
+
+	foliage_group_label(column, "Foliage")
+	foliage_centered_slider_row(column, "leaf_density", "Density", CoreUI.UI_Slider_Opts{min = 0, max = 12, value = FOLIAGE_EDITOR.species.foliage.density, step = 0.05}, "%.2f / m", &FOLIAGE_EDITOR.species.foliage.density)
+	foliage_uint_slider_row(column, "leaf_cluster", "Cluster size", CoreUI.UI_Slider_Opts{min = 1, max = 10, value = f32(FOLIAGE_EDITOR.species.foliage.cluster_size), step = 1}, "%.0f", &FOLIAGE_EDITOR.species.foliage.cluster_size)
+	foliage_centered_slider_row(column, "leaf_size", "Leaf size", CoreUI.UI_Slider_Opts{min = 0.01, max = 1, value = FOLIAGE_EDITOR.species.foliage.leaf_size, step = 0.005}, "%.3f m", &FOLIAGE_EDITOR.species.foliage.leaf_size)
+	foliage_centered_slider_row(column, "card_size", "Card size", CoreUI.UI_Slider_Opts{min = 0.05, max = 2, value = FOLIAGE_EDITOR.species.foliage.card_size, step = 0.01}, "%.2f m", &FOLIAGE_EDITOR.species.foliage.card_size)
+	foliage_uint_slider_row(column, "cards_per_cluster", "Cards per cluster", CoreUI.UI_Slider_Opts{min = 1, max = 8, value = f32(FOLIAGE_EDITOR.species.foliage.cards_per_cluster), step = 1}, "%.0f", &FOLIAGE_EDITOR.species.foliage.cards_per_cluster)
+	foliage_uint_slider_row(column, "leaf_start_depth", "Start branch depth", CoreUI.UI_Slider_Opts{min = 0, max = 4, value = f32(FOLIAGE_EDITOR.species.foliage.start_depth), step = 1}, "%.0f", &FOLIAGE_EDITOR.species.foliage.start_depth)
+	foliage_centered_slider_row(column, "leaf_droop", "Droop", CoreUI.UI_Slider_Opts{min = 0, max = 1, value = FOLIAGE_EDITOR.species.foliage.droop, step = 0.01}, "%.2f", &FOLIAGE_EDITOR.species.foliage.droop)
+	foliage_centered_slider_row(column, "leaf_color_r", "Leaf colour R", CoreUI.UI_Slider_Opts{min = 0, max = 1, value = FOLIAGE_EDITOR.species.foliage.color[0], step = 0.01}, "%.2f", &FOLIAGE_EDITOR.species.foliage.color[0])
+	foliage_centered_slider_row(column, "leaf_color_g", "Leaf colour G", CoreUI.UI_Slider_Opts{min = 0, max = 1, value = FOLIAGE_EDITOR.species.foliage.color[1], step = 0.01}, "%.2f", &FOLIAGE_EDITOR.species.foliage.color[1])
+	foliage_centered_slider_row(column, "leaf_color_b", "Leaf colour B", CoreUI.UI_Slider_Opts{min = 0, max = 1, value = FOLIAGE_EDITOR.species.foliage.color[2], step = 0.01}, "%.2f", &FOLIAGE_EDITOR.species.foliage.color[2])
+
+	foliage_group_label(column, "LOD and Skeleton")
+	foliage_uint_slider_row(column, "lod_count", "LOD count", CoreUI.UI_Slider_Opts{min = 1, max = 4, value = f32(FOLIAGE_EDITOR.species.lod.count), step = 1}, "%.0f", &FOLIAGE_EDITOR.species.lod.count)
+	foliage_uint_slider_row(column, "bone_limit", "Bone limit", CoreUI.UI_Slider_Opts{min = 1, max = 255, value = f32(FOLIAGE_EDITOR.species.animation.bone_limit), step = 1}, "%.0f", &FOLIAGE_EDITOR.species.animation.bone_limit)
+	foliage_centered_slider_row(column, "sway_amplitude", "Sway amplitude", CoreUI.UI_Slider_Opts{min = 0, max = 1, value = FOLIAGE_EDITOR.species.animation.sway_amplitude, step = 0.01}, "%.2f", &FOLIAGE_EDITOR.species.animation.sway_amplitude)
+
+	foliage_refresh_library()
+	foliage_controls_from_species()
+	FOLIAGE_EDITOR.built = true
+	foliage_validate_and_report()
+}
+
+foliage_ui_free :: proc() {
+	allocator := EXT.allocator
+	if allocator.procedure == nil do allocator = context.allocator
+	foliage_clear_preview_publish()
+	foliage_restore_preview_mode()
+	foliage_species_free(&FOLIAGE_EDITOR.species, allocator)
+	foliage_generation_free(&FOLIAGE_EDITOR.generation, allocator)
+	foliage_library_free(allocator)
+	foliage_set_owned(&FOLIAGE_EDITOR.loaded_path, "", allocator)
+	delete(FOLIAGE_EDITOR.float_binds)
+	delete(FOLIAGE_EDITOR.uint_binds)
+	delete(FOLIAGE_EDITOR.preview_mesh_verts)
+	delete(FOLIAGE_EDITOR.preview_line_verts)
+	FOLIAGE_EDITOR = {}
+}
+
+foliage_ui_unload :: proc() {
+	foliage_ui_free()
+}
