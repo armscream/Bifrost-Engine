@@ -1,19 +1,15 @@
 // Engine/src/Core/nav.odin
 //
-// Navigation + NPC agent SDK facade. BF_Agent implements Nav_Service_ABI under
-// NAV_SERVICE_NAME (terrain-aware grid navmesh) and Agent_Service_ABI under
-// AGENT_SERVICE_NAME (AI_Wander runtime queries/commands). Core only mirrors
-// the vtables and provides safe wrappers; a missing module returns false /
-// invalid handles instead of crashing.
+// Navigation SDK facade. BF_Agent implements Nav_Service_ABI under
+// NAV_SERVICE_NAME (terrain-aware grid navmesh). Core only mirrors the vtable
+// and provides safe wrappers; a missing module returns false / invalid handles
+// instead of crashing.
 package Core
 
-import "core:log"
 import mth "BF_Math"
 
 NAV_SERVICE_NAME :: "BF_Agent.Nav"
 NAV_SERVICE_VERSION :: u32(1)
-AGENT_SERVICE_NAME :: "BF_Agent.Agent"
-AGENT_SERVICE_VERSION :: u32(1)
 
 Nav_World_Handle :: distinct u32
 NAV_WORLD_HANDLE_INVALID :: Nav_World_Handle(0)
@@ -32,14 +28,27 @@ NAV_DEFAULT_AREA_MASK      :: u32(0xFFFF_FFFF)
 NAV_DEFAULT_CELL_SIZE      :: f32(0.5)
 NAV_AREA_WALKABLE          :: u32(1)
 
+NAV_DEFAULT_VEHICLE_HALF_WIDTH :: f32(1.25)
+NAV_DEFAULT_VEHICLE_HEIGHT     :: f32(2.5)
+NAV_VEHICLE_SLOPE_COST         :: f32(4.0)
+NAV_VEHICLE_OBSTACLE_COST      :: f32(4.0)
+
 // Nav_Query_Filter describes the agent profile used for navigation queries.
-// Zero values are replaced with the defaults above by nav_query_filter_normalized.
+// Zero kinematic values are replaced with the defaults above by
+// nav_query_filter_normalized.
+//
+// `slope_cost` and `obstacle_cost` weight A* traversal preference. Zero means
+// uniform cost: the agent only cares whether its capsule/clearance fits, which
+// is the character-capsule default. Positive values make paths prefer flatter
+// terrain and cells farther from obstacles/blocked terrain (vehicle profile).
 Nav_Query_Filter :: struct {
 	agent_radius:   f32,
 	agent_height:   f32,
 	walkable_slope: f32, // radians, maximum walkable slope angle
 	step_height:    f32,
 	area_mask:      u32,
+	slope_cost:     f32, // extra traversal cost per normalized slope (0 = ignore)
+	obstacle_cost:  f32, // extra traversal cost near obstacles (0 = ignore)
 }
 
 nav_query_filter_normalized :: proc(filter: Nav_Query_Filter) -> Nav_Query_Filter {
@@ -50,7 +59,47 @@ nav_query_filter_normalized :: proc(filter: Nav_Query_Filter) -> Nav_Query_Filte
 	if out.walkable_slope > f32(1.553343) do out.walkable_slope = f32(1.553343) // < 89 deg
 	if !(out.step_height > 0) do out.step_height = NAV_DEFAULT_STEP_HEIGHT
 	if out.area_mask == 0 do out.area_mask = NAV_DEFAULT_AREA_MASK
+	if out.slope_cost < 0 do out.slope_cost = 0
+	if out.obstacle_cost < 0 do out.obstacle_cost = 0
 	return out
+}
+
+// nav_query_filter_character builds the regular-width capsule profile: it
+// enforces capsule clearance/slope/step fit but uses uniform path cost, ignoring
+// obstacle density and incline preference.
+nav_query_filter_character :: proc(
+	capsule_radius: f32 = NAV_DEFAULT_AGENT_RADIUS,
+	capsule_half_height: f32 = 0.9,
+	slope_limit: f32 = NAV_DEFAULT_WALKABLE_SLOPE,
+	step_height: f32 = NAV_DEFAULT_STEP_HEIGHT,
+) -> Nav_Query_Filter {
+	return nav_query_filter_normalized(Nav_Query_Filter{
+		agent_radius = capsule_radius,
+		agent_height = capsule_half_height * 2.0,
+		walkable_slope = slope_limit,
+		step_height = step_height,
+	})
+}
+
+// nav_query_filter_vehicle builds a wider traversal profile that prefers flatter
+// terrain and lower obstacle density via A* cost weights while still enforcing
+// the larger clearance, slope and step constraints.
+nav_query_filter_vehicle :: proc(
+	half_width: f32 = NAV_DEFAULT_VEHICLE_HALF_WIDTH,
+	height: f32 = NAV_DEFAULT_VEHICLE_HEIGHT,
+	slope_limit: f32 = NAV_DEFAULT_WALKABLE_SLOPE,
+	step_height: f32 = NAV_DEFAULT_STEP_HEIGHT,
+	slope_cost: f32 = NAV_VEHICLE_SLOPE_COST,
+	obstacle_cost: f32 = NAV_VEHICLE_OBSTACLE_COST,
+) -> Nav_Query_Filter {
+	return nav_query_filter_normalized(Nav_Query_Filter{
+		agent_radius = half_width,
+		agent_height = height,
+		walkable_slope = slope_limit,
+		step_height = step_height,
+		slope_cost = slope_cost,
+		obstacle_cost = obstacle_cost,
+	})
 }
 
 // Nav_Static_Box is a static collider footprint used to rasterize obstacles
@@ -270,87 +319,3 @@ engine_nav_line_walkable :: proc(
 	return svc.line_walkable(handle, start, goal, filter)
 }
 
-//* AI AGENT SERVICE
-
-Agent_Status_Info :: struct {
-	wandering:      bool,
-	has_target:     bool,
-	target:         mth.Vec3,
-	path_points:    u32,
-	path_index:     u32,
-	idle_remaining: f32,
-}
-
-Agent_Service_ABI :: struct {
-	instance: rawptr,
-	destroy:  proc(instance: rawptr),
-
-	is_wandering:  proc(entity: Entity_Handle) -> bool,
-	get_status:    proc(entity: Entity_Handle, out: ^Agent_Status_Info) -> bool,
-	set_radius:    proc(entity: Entity_Handle, radius: f32) -> bool,
-	set_waypoint:  proc(entity: Entity_Handle, waypoint: mth.Vec3) -> bool,
-	clear_waypoint: proc(entity: Entity_Handle) -> bool,
-	set_enabled:   proc(entity: Entity_Handle, enabled: bool) -> bool,
-	force_repath:  proc(entity: Entity_Handle) -> bool,
-	forget:        proc(entity: Entity_Handle),
-	api_version:   u32,
-}
-
-@(private)
-agent_service :: proc() -> ^Agent_Service_ABI {
-	return service_abi(AGENT_SERVICE_NAME, Agent_Service_ABI)
-}
-
-engine_agent_is_wandering :: proc(entity: Entity_Handle) -> bool {
-	svc := agent_service()
-	if svc == nil || svc.is_wandering == nil do return false
-	return svc.is_wandering(entity)
-}
-
-engine_agent_get_status :: proc(entity: Entity_Handle) -> (info: Agent_Status_Info, ok: bool) {
-	svc := agent_service()
-	if svc == nil || svc.get_status == nil do return {}, false
-	ok = svc.get_status(entity, &info)
-	return info, ok
-}
-
-engine_agent_set_radius :: proc(entity: Entity_Handle, radius: f32) -> bool {
-	svc := agent_service()
-	if svc == nil || svc.set_radius == nil do return false
-	return svc.set_radius(entity, radius)
-}
-
-engine_agent_set_waypoint :: proc(entity: Entity_Handle, waypoint: mth.Vec3) -> bool {
-	svc := agent_service()
-	if svc == nil || svc.set_waypoint == nil do return false
-	return svc.set_waypoint(entity, waypoint)
-}
-
-engine_agent_clear_waypoint :: proc(entity: Entity_Handle) -> bool {
-	svc := agent_service()
-	if svc == nil || svc.clear_waypoint == nil do return false
-	return svc.clear_waypoint(entity)
-}
-
-engine_agent_set_enabled :: proc(entity: Entity_Handle, enabled: bool) -> bool {
-	svc := agent_service()
-	if svc == nil || svc.set_enabled == nil do return false
-	return svc.set_enabled(entity, enabled)
-}
-
-engine_agent_force_repath :: proc(entity: Entity_Handle) -> bool {
-	svc := agent_service()
-	if svc == nil || svc.force_repath == nil do return false
-	return svc.force_repath(entity)
-}
-
-engine_agent_forget :: proc(entity: Entity_Handle) {
-	svc := agent_service()
-	if svc == nil || svc.forget == nil do return
-	svc.forget(entity)
-}
-
-@(private)
-nav_sdk_warn_missing :: proc() {
-	log.warn("[SDK] BF_Agent.Nav not registered")
-}

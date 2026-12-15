@@ -199,6 +199,23 @@ registry_init_with_rollback :: proc(
 	return true
 }
 
+// bind_entity_system_runtime binds a schema-authored entity system (for example
+// "ai_wander") to a game/project runtime callback. The editor uses the same
+// binding to determine whether the system is available.
+bind_entity_system_runtime :: proc(
+	system_key, runtime_system: string,
+	execute: Core.Entity_System_Execute_Proc,
+	user_data: rawptr = nil,
+) -> bool {
+	return Schema.system_schema_bind_runtime(
+		&Schema.GLOBAL_SCHEMAS.systems,
+		system_key,
+		runtime_system,
+		execute,
+		user_data,
+	)
+}
+
 engine_quit :: proc() {
 	Core.ENGINE_RUNNING = false
 }

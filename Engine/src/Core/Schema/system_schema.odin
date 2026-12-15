@@ -5,15 +5,9 @@ import "core:strings"
 
 import Core ".."
 
-System_Execute_Entity_Proc :: proc(ctx: ^System_Entity_Context)
+System_Execute_Entity_Proc :: Core.Entity_System_Execute_Proc
 
-System_Entity_Context :: struct {
-	entity:    Core.Entity_Handle,
-	dt:        f32,
-	enabled:   bool,
-	config:    []Core.Component_Field_Value,
-	user_data: rawptr,
-}
+System_Entity_Context :: Core.Entity_System_Context
 
 System_Schema :: struct {
 	key:                 string,
@@ -216,7 +210,7 @@ system_schema_register_builtins :: proc(registry: ^System_Schema_Registry) {
 		stage = .Update,
 		domain = .Any,
 		map_scope_include = []string{"CCdemo"},
-		runtime_system = "BF_Agent.AIWander",
+		runtime_system = "Project.AIWander",
 		fields = []Core.Component_Field_Desc {
 			Core.component_field_f32("radius", "Wander Radius", 10.0, 0.5, 500, 0.5),
 			Core.component_field_f32("speed", "Move Speed Scale", 2.0, 0, 50, 0.1),

@@ -6,6 +6,7 @@
 // default-world refresh from map terrain.
 package BF_Agent
 
+import "core:math"
 import "core:testing"
 import Core "../../Core"
 import mth "../../Core/BF_Math"
@@ -97,7 +98,6 @@ agent_test_clear_map :: proc() {
 Agent_Test_Env :: struct {
 	registry:       Core.Service_Registry,
 	nav_svc:        Core.Nav_Service_ABI,
-	agent_svc:      Core.Agent_Service_ABI,
 	map_abi:        Core.Map_DB_Service_ABI,
 	initialized:    bool,
 }
@@ -107,7 +107,6 @@ agent_test_env_init :: proc(env: ^Agent_Test_Env) -> bool {
 	if env == nil do return false
 	MODULE_STATE_VALUE.allocator = context.allocator
 	nav_runtime_init(&MODULE_STATE_VALUE.nav_runtime, context.allocator)
-	agent_runtime_init(&MODULE_STATE_VALUE.agent_runtime, context.allocator)
 	MODULE_STATE_VALUE.initialized = true
 
 	if !Core.service_registry_init(&env.registry, context.allocator) do return false
@@ -120,23 +119,12 @@ agent_test_env_init :: proc(env: ^Agent_Test_Env) -> bool {
 		active_map_id     = agent_test_map_active_id,
 	}
 	nav_service_build_vtable(&env.nav_svc)
-	agent_service_build_vtable(&env.agent_svc)
 	if _, ok := Core.service_register(
 		&env.registry,
 		Core.INVALID_COMPONENT_HANDLE,
 		Core.Service_Registration{
 			name     = Core.NAV_SERVICE_NAME,
 			instance = cast(rawptr)&env.nav_svc,
-		},
-	); !ok {
-		return false
-	}
-	if _, ok := Core.service_register(
-		&env.registry,
-		Core.INVALID_COMPONENT_HANDLE,
-		Core.Service_Registration{
-			name     = Core.AGENT_SERVICE_NAME,
-			instance = cast(rawptr)&env.agent_svc,
 		},
 	); !ok {
 		return false
@@ -165,7 +153,6 @@ agent_test_env_destroy :: proc(env: ^Agent_Test_Env) {
 	}
 	if MODULE_STATE_VALUE.initialized {
 		nav_runtime_destroy(&MODULE_STATE_VALUE.nav_runtime)
-		agent_runtime_destroy(&MODULE_STATE_VALUE.agent_runtime)
 		MODULE_STATE_VALUE.initialized = false
 	}
 }
@@ -449,6 +436,20 @@ nav_filter_normalizes_defaults :: proc(t: ^testing.T) {
 	testing.expect_value(t, filter.walkable_slope, Core.NAV_DEFAULT_WALKABLE_SLOPE)
 	testing.expect_value(t, filter.step_height, Core.NAV_DEFAULT_STEP_HEIGHT)
 	testing.expect_value(t, filter.area_mask, Core.NAV_DEFAULT_AREA_MASK)
+	testing.expect_value(t, filter.slope_cost, f32(0))
+	testing.expect_value(t, filter.obstacle_cost, f32(0))
+
+	character := Core.nav_query_filter_character(0.4, 0.95, 0.6, 0.4)
+	testing.expect_value(t, character.agent_radius, f32(0.4))
+	testing.expect_value(t, character.agent_height, f32(1.9))
+	testing.expect_value(t, character.slope_cost, f32(0))
+	testing.expect_value(t, character.obstacle_cost, f32(0))
+
+	vehicle := Core.nav_query_filter_vehicle(1.5, 3.0)
+	testing.expect_value(t, vehicle.agent_radius, f32(1.5))
+	testing.expect_value(t, vehicle.agent_height, f32(3.0))
+	testing.expect(t, vehicle.slope_cost > 0)
+	testing.expect(t, vehicle.obstacle_cost > 0)
 
 	custom := Core.nav_query_filter_normalized(Core.Nav_Query_Filter{
 		agent_radius   = 1.0,
@@ -456,8 +457,163 @@ nav_filter_normalizes_defaults :: proc(t: ^testing.T) {
 		walkable_slope = 0.5,
 		step_height    = 0.6,
 		area_mask      = 2,
+		slope_cost     = -2,
 	})
 	testing.expect_value(t, custom.agent_radius, f32(1.0))
 	testing.expect_value(t, custom.step_height, f32(0.6))
 	testing.expect_value(t, custom.area_mask, u32(2))
+	testing.expect_value(t, custom.slope_cost, f32(0))
+}
+
+@(private)
+nav_test_path_length :: proc(path: []mth.Vec3) -> f32 {
+	length := f32(0)
+	for i in 1 ..< len(path) {
+		dx := path[i][0] - path[i - 1][0]
+		dz := path[i][2] - path[i - 1][2]
+		length += f32(math.sqrt(f64(dx * dx + dz * dz)))
+	}
+	return length
+}
+
+@(test)
+nav_vehicle_profile_prefers_flatter_terrain:: proc(t: ^testing.T) {
+	env: Agent_Test_Env
+	if !agent_test_env_init(&env) {
+		testing.fail(t)
+		return
+	}
+	defer agent_test_env_destroy(&env)
+	defer agent_test_clear_map()
+
+	cells := u32(16)
+	stride := int(cells) + 1
+	heights := make([]f32, stride * stride, context.allocator)
+	defer delete(heights, context.allocator)
+	for z in 0 ..< stride {
+		for x in 0 ..< stride {
+			wx := f32(-16 + x * 2)
+			wz := f32(-16 + z * 2)
+			dist := f32(math.sqrt(f64(wx * wx + wz * wz)))
+			heights[z * stride + x] = max(3.0 - 0.5 * dist, f32(0))
+		}
+	}
+	world := Core.engine_nav_world_create(Core.Nav_Build_Desc{
+		origin    = {-16, 0, -16},
+		cells     = cells,
+		cell_size = 2.0,
+		heights   = raw_data(heights),
+	})
+	if world == Core.NAV_WORLD_HANDLE_INVALID {
+		testing.fail(t)
+		return
+	}
+	defer Core.engine_nav_world_destroy(world)
+	if !agent_test_pump_until_ready(world) {
+		testing.fail(t)
+		return
+	}
+
+	start := mth.Vec3{-13, 0, 0}
+	goal := mth.Vec3{13, 0, 0}
+	character_filter := Core.nav_query_filter_character()
+	count, ok := Core.engine_nav_find_path(world, start, goal, character_filter)
+	testing.expect(t, ok)
+	character_path := make([]mth.Vec3, int(count), context.allocator)
+	defer delete(character_path, context.allocator)
+	_, ok = Core.engine_nav_find_path(world, start, goal, character_filter, character_path)
+	testing.expect(t, ok)
+
+	// Same width, slope preference only: vehicle detours around the hill.
+	vehicle_filter := Core.nav_query_filter_vehicle(0.35, 1.8, 0.785398, 0.35, 8.0, 0.0)
+	count, ok = Core.engine_nav_find_path(world, start, goal, vehicle_filter)
+	testing.expect(t, ok)
+	vehicle_path := make([]mth.Vec3, int(count), context.allocator)
+	defer delete(vehicle_path, context.allocator)
+	_, ok = Core.engine_nav_find_path(world, start, goal, vehicle_filter, vehicle_path)
+	testing.expect(t, ok)
+
+	char_len := nav_test_path_length(character_path)
+	vehicle_len := nav_test_path_length(vehicle_path)
+	testing.expectf(
+		t,
+		vehicle_len > char_len + 1.0,
+		"vehicle should detour over flatter terrain (character=%f vehicle=%f)",
+		char_len, vehicle_len,
+	)
+}
+
+@(test)
+nav_vehicle_profile_prefers_less_obstacle_dense_routes :: proc(t: ^testing.T) {
+	env: Agent_Test_Env
+	if !agent_test_env_init(&env) {
+		testing.fail(t)
+		return
+	}
+	defer agent_test_env_destroy(&env)
+	defer agent_test_clear_map()
+
+	cells := u32(32)
+	stride := int(cells) + 1
+	heights := make([]f32, stride * stride, context.allocator)
+	defer delete(heights, context.allocator)
+	// Two walls form a narrow 4 m corridor across the middle of the map.
+	// The straight route through it is short but obstacle-dense; detouring
+	// around the wall ends is slightly longer but stays in open space.
+	obstacles := [2]Core.Nav_Static_Box {
+		{center = {0, 2, 2.5}, half_extents = {12, 4, 0.5}},
+		{center = {0, 2, -2.5}, half_extents = {12, 4, 0.5}},
+	}
+	world := Core.engine_nav_world_create(Core.Nav_Build_Desc{
+		origin         = {-32, 0, -32},
+		cells          = cells,
+		cell_size      = 2.0,
+		heights        = raw_data(heights),
+		obstacles      = raw_data(obstacles[:]),
+		obstacle_count = u32(len(obstacles)),
+	})
+	if world == Core.NAV_WORLD_HANDLE_INVALID {
+		testing.fail(t)
+		return
+	}
+	defer Core.engine_nav_world_destroy(world)
+	if !agent_test_pump_until_ready(world, 4096) {
+		testing.fail(t)
+		return
+	}
+
+	start := mth.Vec3{-16, 0, 0}
+	goal := mth.Vec3{16, 0, 0}
+	character_filter := Core.nav_query_filter_character()
+	count, ok := Core.engine_nav_find_path(world, start, goal, character_filter)
+	testing.expect(t, ok)
+	character_path := make([]mth.Vec3, int(count), context.allocator)
+	defer delete(character_path, context.allocator)
+	_, ok = Core.engine_nav_find_path(world, start, goal, character_filter, character_path)
+	testing.expect(t, ok)
+
+	// Wider vehicle profile: prefers the open detour around the wall ends over
+	// squeezing through the obstacle-dense corridor.
+	vehicle_filter := Core.nav_query_filter_vehicle()
+	count, ok = Core.engine_nav_find_path(world, start, goal, vehicle_filter)
+	testing.expect(t, ok)
+	vehicle_path := make([]mth.Vec3, int(count), context.allocator)
+	defer delete(vehicle_path, context.allocator)
+	_, ok = Core.engine_nav_find_path(world, start, goal, vehicle_filter, vehicle_path)
+	testing.expect(t, ok)
+
+	char_max_z := f32(0)
+	for point in character_path {
+		if abs(point[2]) > char_max_z do char_max_z = abs(point[2])
+	}
+	vehicle_max_z := f32(0)
+	for point in vehicle_path {
+		if abs(point[2]) > vehicle_max_z do vehicle_max_z = abs(point[2])
+	}
+	testing.expectf(
+		t,
+		vehicle_max_z > 2.0 && vehicle_max_z > char_max_z + 1.0,
+		"vehicle should take the open route (character max z=%f vehicle max z=%f)",
+		char_max_z, vehicle_max_z,
+	)
 }

@@ -4,6 +4,19 @@ import "core:log"
 
 ECS_SERVICE_NAME :: "BF_ECS.Service"
 
+// Entity-system execution context shared by Core, schema registries and game
+// code. BF_ECS dispatches authored entity systems through the callbacks bound to
+// Core/Schema system schemas.
+Entity_System_Context :: struct {
+	entity:    Entity_Handle,
+	dt:        f32,
+	enabled:   bool,
+	config:    []Component_Field_Value,
+	user_data: rawptr,
+}
+
+Entity_System_Execute_Proc :: proc(ctx: ^Entity_System_Context)
+
 ECS_Service_ABI :: struct {
 	instance: rawptr,
 	destroy:  proc(instance: rawptr),

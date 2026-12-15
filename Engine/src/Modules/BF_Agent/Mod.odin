@@ -1,15 +1,14 @@
 // Engine/src/Modules/BF_Agent/Mod.odin
 //
-// NPC AI and navigation module. Registers BF_Agent.Nav (grid navmesh) and
-// BF_Agent.Agent (AI_Wander runtime commands) services, binds the built-in
-// "ai_wander" system schema to the module's runtime implementation, and drives
-// asynchronous nav builds from a .PreUpdate DAG system.
+// Navigation module. Registers BF_Agent.Nav (terrain-aware grid navmesh) and
+// drives asynchronous nav builds from a .PreUpdate DAG system. Game/project code
+// owns AI behavior such as wandering and binds its entity-system runtimes
+// through Engine.bind_entity_system_runtime.
 package BF_Agent
 
 import "base:runtime"
 import "core:log"
 import "../../Core"
-import CoreSchema "../../Core/Schema"
 
 // === MODULE_IDENTITY (parsed by rbs) ===
 IDENTITY :: Core.Lib_Descriptor {
@@ -17,7 +16,7 @@ IDENTITY :: Core.Lib_Descriptor {
 	name             = "BF_Agent",
 	version          = Core.Version{0, 0, 1},
 	author           = "armscream",
-	description      = "NPC AI and navigation: terrain-aware grid navmesh service and AI_Wander entity system.",
+	description      = "Terrain-aware grid navmesh service (path, clearance, slope/obstacle cost profiles).",
 	component_kind   = .Module,
 	type             = .Other,
 	flags            = {.Runtime, .Provides_Service},
@@ -31,16 +30,8 @@ IDENTITY :: Core.Lib_Descriptor {
 			has_min_version = true,
 			optional        = false,
 		},
-		{
-			name            = "BF_ECS",
-			min_version     = Core.Version{0, 0, 1},
-			max_version     = Core.Version{9, 9, 9},
-			has_max_version = true,
-			has_min_version = true,
-			optional        = true,
-		},
 	},
-	dependency_count = 2,
+	dependency_count = 1,
 }
 // === END MODULE_IDENTITY ===
 
@@ -62,14 +53,11 @@ when #config(BUILDING_BF_AGENT_DLL, false) {
 
 @(private)
 MODULE_STATE :: struct {
-	allocator:    runtime.Allocator,
-	service_reg:  ^Core.Service_Registry,
-	schema_reg:   ^CoreSchema.Schema_Registry,
-	nav_service:  ^Core.Nav_Service_ABI,
-	agent_service: ^Core.Agent_Service_ABI,
-	nav_runtime:  Nav_Runtime,
-	agent_runtime: Agent_Runtime,
-	initialized:  bool,
+	allocator:   runtime.Allocator,
+	service_reg: ^Core.Service_Registry,
+	nav_service: ^Core.Nav_Service_ABI,
+	nav_runtime: Nav_Runtime,
+	initialized: bool,
 }
 
 @(private)
@@ -114,24 +102,7 @@ module_register :: proc(ctx: ^Core.Lib_Context) -> bool {
 	}
 	if !MODULE_STATE_VALUE.initialized {
 		nav_runtime_init(&MODULE_STATE_VALUE.nav_runtime, MODULE_STATE_VALUE.allocator)
-		agent_runtime_init(&MODULE_STATE_VALUE.agent_runtime, MODULE_STATE_VALUE.allocator)
 		MODULE_STATE_VALUE.initialized = true
-	}
-
-	// Bind the core-authored "ai_wander" schema to this module's runtime. When
-	// BF_Agent is not loaded, execute_entity stays nil and the editor flags the
-	// system unavailable; the entity runner skips it safely.
-	if raw := Core.lib_context_query(
-		ctx,
-		Core.CORE_LIB_INTERFACE_SCHEMA_REGISTRY,
-		Core.SCHEMA_REGISTRY_API_VERSION,
-	); raw != nil {
-		MODULE_STATE_VALUE.schema_reg = cast(^CoreSchema.Schema_Registry)raw
-		if !agent_bind_schema(MODULE_STATE_VALUE.schema_reg) {
-			log.warn("[BF_Agent] schema registry missing ai_wander; runtime binding skipped")
-		}
-	} else {
-		log.warn("[BF_Agent] schema_registry interface unavailable; ai_wander runtime binding skipped")
 	}
 
 	api := component_registration_api(ctx)
@@ -143,11 +114,7 @@ module_register :: proc(ctx: ^Core.Lib_Context) -> bool {
 		log.error("[BF_Agent] failed to register BF_Agent.Nav")
 		return false
 	}
-	if !register_agent_service(ctx, api) {
-		log.error("[BF_Agent] failed to register BF_Agent.Agent")
-		return false
-	}
-	log.info("[BF_Agent] services registered (Nav + Agent)")
+	log.info("[BF_Agent] service registered (Nav)")
 	return true
 }
 
@@ -179,12 +146,9 @@ module_unload :: proc(ctx: ^Core.Lib_Context) {
 	_ = ctx
 	if MODULE_STATE_VALUE.initialized {
 		nav_runtime_destroy(&MODULE_STATE_VALUE.nav_runtime)
-		agent_runtime_destroy(&MODULE_STATE_VALUE.agent_runtime)
 		MODULE_STATE_VALUE.initialized = false
 	}
 	MODULE_STATE_VALUE.nav_service = nil
-	MODULE_STATE_VALUE.agent_service = nil
-	MODULE_STATE_VALUE.schema_reg = nil
 	MODULE_STATE_VALUE.service_reg = nil
 	log.info("[BF_Agent] unloaded")
 }

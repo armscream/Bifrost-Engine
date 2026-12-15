@@ -6,6 +6,7 @@
 
 package Project
 
+import "core:log"
 import Core "../Engine/src/Core"
 import Engine "../Engine/src/Core/Engine"
 
@@ -25,11 +26,21 @@ main :: proc() {
 }
 
 on_init :: proc() {
+	project_ai_wander_init()
+	if !Engine.bind_entity_system_runtime("ai_wander", "Project.AIWander", ai_wander_execute) {
+		log.warn("[Project] failed to bind ai_wander entity system runtime")
+	}
 	when !RUN_EDITOR {
 		create_camera()
 	}
 }
 
-on_pre_tick :: proc(dt: f32, frame_index: u64) {}
+on_pre_tick :: proc(dt: f32, frame_index: u64) {
+	_ = dt
+	if frame_index % 60 == 0 do project_ai_prune_dead()
+}
+
 on_present :: proc(dt: f32, frame_index: u64) {}
-on_shutdown :: proc() {}
+on_shutdown :: proc() {
+	project_ai_wander_destroy()
+}

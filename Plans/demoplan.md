@@ -559,7 +559,7 @@ ECS chunk `.Navigable` flag). Recommend a terrain-aware grid navmesh first,
 with a backend-agnostic ABI implemented inside `BF_Agent`:
 
 - `Engine/src/Modules/BF_Agent` implements Core SDK `Nav_Service_ABI`
-  alongside `Agent_Service_ABI` (no separate `BF_Nav` module).
+  (no separate `BF_Nav` module; NPC policy lives in game code).
 - Grid nav built from terrain heightfield + static colliders:
   - configurable nav bounds and cell size (e.g. 0.5–1.0 m)
   - sample terrain height per cell; walkable slope/step checks
@@ -573,7 +573,11 @@ with a backend-agnostic ABI implemented inside `BF_Agent`:
   future large/streamed worlds.
 - `Core/nav.odin` API:
   - `Nav_World_Handle`, `Nav_Query_Filter` (agent radius/height, walkable
-    slope, step height, area mask)
+    slope, step height, area mask, plus `slope_cost`/`obstacle_cost` path
+    preference weights)
+  - `nav_query_filter_character` (capsule fit with uniform path cost) and
+    `nav_query_filter_vehicle` (wider profile preferring flatter terrain and
+    lower obstacle density)
   - build/rebuild/release + readiness/status
   - `engine_nav_find_path`
   - `engine_nav_nearest_walkable`
@@ -583,9 +587,10 @@ with a backend-agnostic ABI implemented inside `BF_Agent`:
   - path result lifetime documented
   - async build after terrain/physics mount; queries fail safely while
     pending; rebuild on terrain edit
-- `BF_Agent` exposes this through Core SDK `Nav_Service_ABI`; its own
-  `AI_Wander` consumes it internally, while spawn placement and player queries
-  also use `nearest_walkable` / terrain height sampling via Core.
+- `BF_Agent` exposes this through Core SDK `Nav_Service_ABI`; project-owned
+  AI systems consume it through Core SDK queries, while spawn placement and
+  player queries also use `nearest_walkable` / terrain height sampling via
+  Core.
 
 ### 3.10 `entity-spawn` node (Core SDK)
 
@@ -621,45 +626,36 @@ with a backend-agnostic ABI implemented inside `BF_Agent`:
   - optional radius/player-spawn marker visualization
   - undo/persistence via entity+component records
 
-### 3.11 `BF_Agent` module (NPC AI + navigation)
+### 3.11 `BF_Agent` module (navigation)
 
-NPC AI and navigation are separated from generic engine/runtime behavior into
-one new module:
+Navigation is separated from generic engine/runtime behavior into one module;
+NPC/gameplay policy belongs in project code:
 
 - Location: `Engine/src/Modules/BF_Agent` (module metadata, service/vtable
   registration, tests, build inclusion in project config).
 - Provides:
   - navmesh build/query implementation (`Nav_Service_ABI`, section 3.9)
-  - `AI_Wander` component/system schema + runtime scheduler system
-  - future NPC AI (perception, steering, behavior trees)
+  - future low-level navigation features (e.g. tiled navmesh backends)
 - Core SDK surface:
   - append-only `Nav_Service_ABI` for navigation queries/rebuilds
-  - append-only `Agent_Service_ABI` (versioned, optional service discovery)
-    for agent queries/commands: e.g. is-wandering, set waypoint/radius,
-    enable/disable, force repath
 - Dependencies:
-  - consumes ECS SDK components/queries, physics queries/move results, and
-    `Character_Move_Intent`; no direct game imports
   - nav builds from terrain heightfield + static collider/query data exposed
-    via Core SDK
-  - game/project code only imports Core `Engine` SDK and configures
-    `AI_Wander` via the `human-character` archetype / editor inspector
-- Runtime behavior:
-  - per-entity state: origin/spawn anchor, target, path, idle timer, seeded
-    RNG
-  - query random reachable point within radius, path, follow with
-    `Character_Move_Intent`, advance on arrival, idle min/max, rotate to
-    movement
-  - skip possessed characters; resume wandering when possession is released
-  - stagger/limit path queries per frame; no per-frame allocations
-  - collision via capsule `move_and_slide`; neighbor separation optional
-    later
+    via Core SDK; no direct game or ECS gameplay imports
+- Encoded traversal profiles (section 3.9):
+  - character capsule: enforce clearance/slope/step fit with uniform path cost
+  - vehicle/wider profile: larger clearance plus A* cost preferences for
+    flatter terrain and lower obstacle density
 - Availability:
-  - if `BF_Agent` is not enabled/built, archetypes referencing `ai_wander`
-    show as unavailable/missing in the editor and the system is skipped at
-    runtime
-  - editor fuzzy search lists systems from loaded modules only
+  - if `BF_Agent` is not enabled/built, nav queries return false/invalid
+    handles safely and systems using navigation skip safely
 - Tests: `odin test Engine/src/Modules/BF_Agent`
+
+Project-owned `AI_Wander` remains an `ai_wander` entity system schema, bound
+through `Engine.bind_entity_system_runtime` to `Project.AIWander` in
+`Project/ai_wander.odin`. It retains per-entity anchor/target/path/idle/RNG
+state, random reachable waypoints, `Character_Move_Intent` steering, and
+possession pause/resume using Core navigation queries. Tests live at
+`odin test Project`.
 
 ---
 
@@ -827,13 +823,18 @@ sections + generated system sections:
     restores controls on `Travel_Failed`.
   - performs map-scoped setup when `CCdemo` becomes active (and optional QA
     travel key).
+- `Project/ai_wander.odin` (new)
+  - project-owned wander policy for the `ai_wander` entity system, bound with
+    `Engine.bind_entity_system_runtime("ai_wander", "Project.AIWander", ...)`.
+  - uses Core navigation SDK character-capsule queries, seeded waypoint
+    selection, possession pause/resume, and cleans up per-entity state.
 - `Project/main.odin`
   - register input contexts, controller/possession, camera component system,
     character input system, HUD system, and map-scoped systems, all scoped to
     `CCdemo` and game domain.
   - built-in systems (`Character_Movement`, `Camera_Rig`, `Entity_Spawner`)
-    come from core/engine runtime; `AI_Wander` comes from `BF_Agent`; project
-    needs no AI code and does not import `BF_Agent` directly.
+    come from core/engine runtime; project binds `ai_wander` to its own
+    `Project.AIWander` runtime and does not import `BF_Agent` directly.
   - clean up on shutdown.
 
 ---
@@ -874,7 +875,8 @@ sections + generated system sections:
 6. [DONE] Async map travel + map-change events + map-scoped system/UI gating +
    HUD SDK.
 7. [DONE] `BF_Agent` module: `Nav_Service_ABI` navmesh (terrain grid build +
-   queries) and `AI_Wander` system.
+   queries, character/vehicle traversal profiles); project-owned `AI_Wander`
+   system bound via Core SDK.
 8. `entity-spawn` node + `Entity_Spawner` system + player spawn selection.
 9. Assemble `CCdemo` (rename, level instances/entity-spawn/nav config, project
    scripts/input/HUD/map, validation).
@@ -908,6 +910,10 @@ sections + generated system sections:
   - `BF_Agent` nav world becomes ready after terrain/physics mount; path,
     random reachable point, and walkable queries return correct results on
     terrain.
+  - character capsule profile enforces capsule fit with uniform path cost
+    (ignores obstacle density/incline preference); wider vehicle profile
+    enforces larger clearance and prefers flatter terrain and routes away
+    from obstacles.
   - every unpossessed `human-character` wanders to random reachable waypoints
     and picks new ones on terrain; stops when possessed and resumes on
     release; no character falls through terrain.
@@ -977,19 +983,25 @@ travel/status/cancel/list/identity APIs and main-thread change events landed
   service ABI + BF_UI game-only CalcUI overlay host with map-scoped layers;
   editor map-event handling (undo/selection/hierarchy refresh on swap, map-scoped
 tool visibility, travel-busy hide) and Core/BF_DAG/BF_MapDB tests landed.
-- **Stage 7 — `BF_Agent` navigation and AI: done.** Core navigation/agent SDK
-  (`Core/nav.odin`: append-only `Nav_Service_ABI` and `Agent_Service_ABI` with
-  safe wrappers) and the `BF_Agent` module landed with terrain-aware grid
-  navmesh: incremental async build from map terrain heightfield or explicit
-  heights, slope/step checks, static box footprint rasterization, clearance
-  erosion by agent radius, 8-connected A* with path smoothing, nearest
-  walkable, deterministic random reachable point, walkability/line queries,
-  and default-world tracking/rebuild on map changes. `AI_Wander` is bound to
-  the `ai_wander` schema with per-entity path/RNG/idle state, random waypoints
-  and forced waypoints, possession pause/resume, and Agent service commands
-  (status, radius, waypoint, enable/disable, force repath, forget).
-  `Character_Movement` honors intent magnitude as a speed multiplier so AI
-  speed config applies. Project defaults/config, test runner, CI check/test
-  lists and `odin test Engine/src/Modules/BF_Agent` coverage updated.
+- **Stage 7 — `BF_Agent` navigation and AI: done.** Core navigation SDK
+  (`Core/nav.odin`: append-only `Nav_Service_ABI` with safe wrappers) and the
+  `BF_Agent` module landed with terrain-aware grid navmesh: incremental async
+  build from map terrain heightfield or explicit heights, slope/step checks,
+  static box footprint rasterization, clearance erosion by agent radius,
+  8-connected A* with path smoothing, nearest walkable, deterministic random
+  reachable point, walkability/line queries, and default-world
+  tracking/rebuild on map changes. `Character_Movement` honors intent
+  magnitude as a speed multiplier so AI speed config applies. Project
+  defaults/config, test runner, CI check/test lists and
+  `odin test Engine/src/Modules/BF_Agent` coverage updated.
+- **Stage 7 revision — navigation profiles and project-owned AI: done.**
+  `Agent_Service_ABI` removed; `BF_Agent` is navigation-only. `Nav_Query_Filter`
+  gained `slope_cost`/`obstacle_cost` with character-capsule (uniform cost) and
+  wider vehicle (flatter terrain / lower obstacle density preference) helpers;
+  path smoothing respects traversal cost. `AI_Wander` moved to
+  `Project/ai_wander.odin`, bound through new
+  `Engine.bind_entity_system_runtime` (`Core.Entity_System_Context`) and
+  `ai_wander` schema runtime `Project.AIWander`, with Project integration
+  tests. All Core, BF_ECS, BF_Agent and Project tests/checks pass.
 - **Next:** Stage 8 — `entity-spawn` node + `Entity_Spawner` system + player
   spawn selection.

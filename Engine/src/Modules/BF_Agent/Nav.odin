@@ -4,7 +4,9 @@
 // 8-connected walkable cell graph from the map's authored terrain heightfield
 // (or explicit caller-supplied heights) plus static box footprints, computes a
 // clearance field for agent-radius erosion, and answers path / nearest /
-// random-reachable / walkability queries with reused scratch storage.
+// random-reachable / walkability queries with reused scratch storage. A* uses
+// uniform distance for capsule profiles and optional slope/obstacle-density
+// cost weights for wide profiles such as vehicles.
 //
 // Builds are incremental: world_create starts in .Building and world_pump /
 // the BF_Agent.NavUpdate DAG system advances a bounded number of cells per
@@ -78,6 +80,7 @@ Nav_World :: struct {
 	a_star_closed: []u32,
 	heap:         [dynamic]Nav_Heap_Node,
 	cell_path:    []i32,
+	cell_path_cost: []f32,
 }
 
 Nav_Runtime :: struct {
@@ -150,6 +153,7 @@ nav_world_clear_arrays :: proc(world: ^Nav_World) {
 	if world.a_star_closed != nil { delete(world.a_star_closed, world.allocator); world.a_star_closed = nil }
 	if world.heap != nil { delete(world.heap); world.heap = nil }
 	if world.cell_path != nil { delete(world.cell_path, world.allocator); world.cell_path = nil }
+	if world.cell_path_cost != nil { delete(world.cell_path_cost, world.allocator); world.cell_path_cost = nil }
 	if world.obstacles != nil { delete(world.obstacles); world.obstacles = nil }
 }
 
@@ -231,18 +235,19 @@ nav_build_cells_range :: proc(world: ^Nav_World, start, end: int) {
 		slope := f32(math.atan(math.sqrt(f64(dhdx * dhdx + dhdz * dhdz))))
 		cell.slope = slope
 
-		blocked := slope > filter.walkable_slope
-		if !blocked {
-			for obs in world.obstacles {
-				he := obs.half_extents
-				if !(he[0] > 0) || !(he[1] > 0) || !(he[2] > 0) do continue
-				if abs(x - obs.center[0]) > he[0] do continue
-				if abs(z - obs.center[2]) > he[2] do continue
-				if obs.center[1] + he[1] <= h do continue
-				if obs.center[1] - he[1] >= h + filter.agent_height do continue
-				blocked = true
-				break
-			}
+		// Slope is evaluated per query filter (characters and wide profiles can
+		// expose different limits); the build stores the slope for path cost and
+		// walkability checks. Only static footprints block at build time.
+		blocked := false
+		for obs in world.obstacles {
+			he := obs.half_extents
+			if !(he[0] > 0) || !(he[1] > 0) || !(he[2] > 0) do continue
+			if abs(x - obs.center[0]) > he[0] do continue
+			if abs(z - obs.center[2]) > he[2] do continue
+			if obs.center[1] + he[1] <= h do continue
+			if obs.center[1] - he[1] >= h + filter.agent_height do continue
+			blocked = true
+			break
 		}
 		if blocked {
 			cell.area = 0
@@ -347,12 +352,14 @@ nav_world_alloc_scratch :: proc(world: ^Nav_World) -> bool {
 	world.a_star_closed = make([]u32, grid_cells, world.allocator)
 	world.heap = make([dynamic]Nav_Heap_Node, 0, grid_cells, world.allocator)
 	world.cell_path = make([]i32, grid_cells, world.allocator)
+	world.cell_path_cost = make([]f32, grid_cells, world.allocator)
 	world.query_gen = 0
 	if len(world.a_star_g) != grid_cells ||
 	   len(world.a_star_came) != grid_cells ||
 	   len(world.a_star_visit) != grid_cells ||
 	   len(world.a_star_closed) != grid_cells ||
-	   len(world.cell_path) != grid_cells {
+	   len(world.cell_path) != grid_cells ||
+	   len(world.cell_path_cost) != grid_cells {
 		return false
 	}
 	return true
@@ -584,6 +591,30 @@ nav_cell_walkable :: proc(world: ^Nav_World, index: int, filter: Core.Nav_Query_
 	return true
 }
 
+// nav_cell_traversal_cost returns the A* step multiplier for entering a cell.
+// Zero cost weights give 1.0 (uniform shortest path). Positive weights add a
+// slope penalty (normalized by the allowed slope) and an obstacle-density
+// penalty when clearance is close to the agent radius.
+nav_cell_traversal_cost :: proc(
+	world: ^Nav_World,
+	index: int,
+	filter: Core.Nav_Query_Filter,
+) -> f32 {
+	cost := f32(1.0)
+	cell := world.cells[index]
+	if filter.slope_cost > 0 && filter.walkable_slope > 0 {
+		ratio := clamp(cell.slope / filter.walkable_slope, 0, 1)
+		cost += filter.slope_cost * ratio
+	}
+	if filter.obstacle_cost > 0 {
+		margin := max(cell.clearance - filter.agent_radius, 0)
+		comfort := max(filter.agent_radius * 2.0, world.grid_cell_size * 2.0)
+		density := clamp(1.0 - margin / comfort, 0, 1)
+		cost += filter.obstacle_cost * density
+	}
+	return cost
+}
+
 @(private = "file")
 nav_step_allowed :: proc(h0, h1, horizontal_dist: f32, filter: Core.Nav_Query_Filter) -> bool {
 	max_slope := math.tan(math.min(f64(filter.walkable_slope), f64(1.553343)))
@@ -755,7 +786,7 @@ nav_find_cell_path :: proc(
 			step_dist := cs
 			if diagonal do step_dist = cs * NAV_SQRT2
 			if !nav_step_allowed(cur_h, world.cells[n_idx].height, step_dist, filter) do continue
-			tentative := cur_g + step_dist
+			tentative := cur_g + step_dist * nav_cell_traversal_cost(world, n_idx, filter)
 			if world.a_star_visit[n_idx] == gen && tentative >= world.a_star_g[n_idx] do continue
 			world.a_star_visit[n_idx] = gen
 			world.a_star_g[n_idx] = tentative
@@ -783,21 +814,34 @@ nav_find_cell_path :: proc(
 		j := count - 1 - i
 		world.cell_path[i], world.cell_path[j] = world.cell_path[j], world.cell_path[i]
 	}
+	world.cell_path_cost[0] = 0
+	for k in 1 ..< count {
+		prev_cell := int(world.cell_path[k - 1])
+		cur_cell := int(world.cell_path[k])
+		prev_center := nav_cell_center(world, prev_cell)
+		cur_center := nav_cell_center(world, cur_cell)
+		dx := cur_center[0] - prev_center[0]
+		dz := cur_center[2] - prev_center[2]
+		dist := f32(math.sqrt(f64(dx * dx + dz * dz)))
+		world.cell_path_cost[k] = world.cell_path_cost[k - 1] +
+			dist * nav_cell_traversal_cost(world, cur_cell, filter)
+	}
 	return count
 }
 
-// nav_cells_line_walkable traces the grid cells crossed by the segment between
-// two cell centers (DDA) and checks walkability, corner cuts and step heights.
+// nav_cells_line_traversal traces the grid cells crossed by the segment between
+// two cell centers (DDA), checks walkability/corner cuts/step heights and
+// accumulates traversal cost for the crossed cells.
 @(private = "file")
-nav_cells_line_walkable :: proc(
+nav_cells_line_traversal :: proc(
 	world: ^Nav_World,
 	start_idx, goal_idx: int,
 	filter: Core.Nav_Query_Filter,
-) -> bool {
-	if world == nil || world.status != .Ready do return false
-	if start_idx == goal_idx do return nav_cell_walkable(world, start_idx, filter)
-	if !nav_cell_walkable(world, start_idx, filter) do return false
-	if !nav_cell_walkable(world, goal_idx, filter) do return false
+) -> (cost: f32, ok: bool) {
+	if world == nil || world.status != .Ready do return 0, false
+	if start_idx == goal_idx do return 0, nav_cell_walkable(world, start_idx, filter)
+	if !nav_cell_walkable(world, start_idx, filter) do return 0, false
+	if !nav_cell_walkable(world, goal_idx, filter) do return 0, false
 
 	w := world.grid_w
 	h := world.grid_h
@@ -848,7 +892,7 @@ nav_cells_line_walkable :: proc(
 	guard := 0
 	for {
 		guard += 1
-		if guard > (w + h) * 2 do return false
+		if guard > (w + h) * 2 do return 0, false
 		next_cx := cx
 		next_cz := cz
 		diagonal := false
@@ -861,12 +905,12 @@ nav_cells_line_walkable :: proc(
 		} else {
 			// Exact corner crossing: both orthogonal cells must be walkable.
 			if step_x != 0 && step_z != 0 {
-				if cx + step_x < 0 || cx + step_x >= w do return false
-				if cz + step_z < 0 || cz + step_z >= h do return false
+				if cx + step_x < 0 || cx + step_x >= w do return 0, false
+				if cz + step_z < 0 || cz + step_z >= h do return 0, false
 				orth_x := cz * w + (cx + step_x)
 				orth_z := (cz + step_z) * w + cx
-				if !nav_cell_walkable(world, orth_x, filter) do return false
-				if !nav_cell_walkable(world, orth_z, filter) do return false
+				if !nav_cell_walkable(world, orth_x, filter) do return 0, false
+				if !nav_cell_walkable(world, orth_z, filter) do return 0, false
 				next_cx += step_x
 				next_cz += step_z
 				t_max_x += t_delta_x
@@ -882,19 +926,30 @@ nav_cells_line_walkable :: proc(
 				break
 			}
 		}
-		if next_cx < 0 || next_cz < 0 || next_cx >= w || next_cz >= h do return false
+		if next_cx < 0 || next_cz < 0 || next_cx >= w || next_cz >= h do return 0, false
 		n_idx := next_cz * w + next_cx
-		if !nav_cell_walkable(world, n_idx, filter) do return false
+		if !nav_cell_walkable(world, n_idx, filter) do return 0, false
 		step_dist := cs
 		if diagonal do step_dist = cs * NAV_SQRT2
-		if !nav_step_allowed(prev_h, world.cells[n_idx].height, step_dist, filter) do return false
+		if !nav_step_allowed(prev_h, world.cells[n_idx].height, step_dist, filter) do return 0, false
+		cost += step_dist * nav_cell_traversal_cost(world, n_idx, filter)
 		cx = next_cx
 		cz = next_cz
 		prev_idx = n_idx
 		prev_h = world.cells[n_idx].height
-		if cx == ex && cz == ez do return true
+		if cx == ex && cz == ez do return cost, true
 	}
-	return prev_idx == goal_idx
+	return cost, prev_idx == goal_idx
+}
+
+@(private = "file")
+nav_cells_line_walkable :: proc(
+	world: ^Nav_World,
+	start_idx, goal_idx: int,
+	filter: Core.Nav_Query_Filter,
+) -> bool {
+	_, ok := nav_cells_line_traversal(world, start_idx, goal_idx, filter)
+	return ok
 }
 
 //* PUBLIC QUERY SERVICE PROCS
@@ -985,12 +1040,15 @@ nav_service_find_path :: proc(
 	for anchor < count - 1 {
 		next := anchor + 1
 		for j := count - 1; j > anchor + 1; j -= 1 {
-			if nav_cells_line_walkable(
+			line_cost, line_ok := nav_cells_line_traversal(
 				world,
 				int(world.cell_path[anchor]),
 				int(world.cell_path[j]),
 				f,
-			) {
+			)
+			if !line_ok do continue
+			subpath_cost := world.cell_path_cost[j] - world.cell_path_cost[anchor]
+			if line_cost <= subpath_cost + 0.001 {
 				next = j
 				break
 			}
@@ -1177,7 +1235,6 @@ nav_update_system :: proc(raw_ctx: rawptr) {
 			_ = nav_world_pump_impl(world, NAV_PUMP_DEFAULT_BUDGET)
 		}
 	}
-	agent_runtime_prune_dead(&MODULE_STATE_VALUE.agent_runtime)
 }
 
 //* SERVICE REGISTRATION

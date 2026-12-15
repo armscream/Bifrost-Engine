@@ -4,10 +4,10 @@ component_kind = "Module"
 type = "Other"
 version = { major = 0, minor = 0, patch = 1 }
 author = "armscream"
-description = "NPC AI and navigation: terrain-aware grid navmesh service and AI_Wander entity system."
+description = "Terrain-aware grid navmesh service (path, clearance, slope/obstacle cost profiles)."
 flags = ["Runtime", "Provides_Service"]
 capabilities = ["Navigation"]
-dependency_count = 2
+dependency_count = 1
 
 [[dependencies]]
 name = "BF_DAG"
@@ -16,11 +16,3 @@ max_version = { major = 9, minor = 9, patch = 9 }
 has_min_version = true
 has_max_version = true
 optional = false
-
-[[dependencies]]
-name = "BF_ECS"
-min_version = { major = 0, minor = 0, patch = 1 }
-max_version = { major = 9, minor = 9, patch = 9 }
-has_min_version = true
-has_max_version = true
-optional = true

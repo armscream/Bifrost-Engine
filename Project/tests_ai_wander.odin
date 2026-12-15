@@ -1,37 +1,140 @@
 #+test
-// Engine/src/Modules/BF_Agent/tests_ai_wander.odin
+// Project/tests_ai_wander.odin
 //
-// End-to-end AI_Wander integration with ECS Character_Movement and physics:
-// unpossessed characters wander on terrain, possession pauses them and release
-// resumes, and the Agent_Service_ABI radius/enable commands take effect.
-package BF_Agent
+// Project-side AI_Wander integration with ECS Character_Movement and physics,
+// using a stub nav service so the project owns and tests its wander policy.
+package Project
 
 import "core:math"
 import "core:testing"
-import Core "../../Core"
-import CoreSchema "../../Core/Schema"
-import ECS "../BF_ECS"
-import Physics "../BF_Box3D_Physics"
+import Core "../Engine/src/Core"
+import CoreSchema "../Engine/src/Core/Schema"
+import mth "../Engine/src/Core/BF_Math"
+import ECS "../Engine/src/Modules/BF_ECS"
+import Physics "../Engine/src/Modules/BF_Box3D_Physics"
 
 @(private)
-ai_test_register_ecs_service :: proc(
+project_test_active_map_name :: proc() -> string {
+	return "CCdemo"
+}
+
+@(private)
+project_test_nav_world :: proc() -> Core.Nav_World_Handle {
+	return Core.Nav_World_Handle(1)
+}
+
+@(private)
+project_test_nav_create :: proc(desc: ^Core.Nav_Build_Desc) -> Core.Nav_World_Handle {
+	return Core.Nav_World_Handle(1)
+}
+
+@(private)
+project_test_nav_destroy :: proc(handle: Core.Nav_World_Handle) {}
+
+@(private)
+project_test_nav_rebuild :: proc(handle: Core.Nav_World_Handle, desc: ^Core.Nav_Build_Desc) -> bool {
+	return true
+}
+
+@(private)
+project_test_nav_status :: proc(handle: Core.Nav_World_Handle, out: ^Core.Nav_Status_Info) -> bool {
+	if out == nil || handle == Core.NAV_WORLD_HANDLE_INVALID do return false
+	out^ = Core.Nav_Status_Info{status = .Ready, progress = 1, revision = 1}
+	return true
+}
+
+@(private)
+project_test_nav_pump :: proc(handle: Core.Nav_World_Handle, budget_cells: u32) -> bool {
+	return true
+}
+
+@(private)
+project_test_nav_find_path :: proc(
+	handle: Core.Nav_World_Handle,
+	start, goal: mth.Vec3,
+	filter: Core.Nav_Query_Filter,
+	out: [^]mth.Vec3,
+	capacity: u32,
+	out_count: ^u32,
+) -> bool {
+	if out != nil && capacity >= 1 do out[0] = start
+	if out != nil && capacity >= 2 do out[1] = goal
+	if out_count != nil do out_count^ = 2
+	return true
+}
+
+@(private)
+project_test_nav_random_point :: proc(
+	handle: Core.Nav_World_Handle,
+	origin: mth.Vec3,
+	radius: f32,
+	seed: u64,
+	filter: Core.Nav_Query_Filter,
+	out: ^mth.Vec3,
+) -> bool {
+	if out == nil do return false
+	h := seed
+	h ~= h >> 33
+	h *= 0xff51afd7ed558ccd
+	h ~= h >> 33
+	r_t := f32(h & 0xFFFF) / f32(0xFFFF)
+	a_t := f32((h >> 16) & 0xFFFF) / f32(0xFFFF)
+	r := max(radius * (0.25 + 0.75 * r_t), f32(1.0))
+	angle := a_t * 2.0 * math.PI
+	out^ = {origin[0] + f32(math.cos(f64(angle))) * r, origin[1], origin[2] + f32(math.sin(f64(angle))) * r}
+	return true
+}
+
+@(private)
+project_test_nav_nearest :: proc(
+	handle: Core.Nav_World_Handle,
+	point: mth.Vec3,
+	max_distance: f32,
+	filter: Core.Nav_Query_Filter,
+	out: ^mth.Vec3,
+) -> bool {
+	if out == nil do return false
+	out^ = point
+	return true
+}
+
+@(private)
+project_test_nav_is_walkable :: proc(
+	handle: Core.Nav_World_Handle,
+	point: mth.Vec3,
+	filter: Core.Nav_Query_Filter,
+) -> bool {
+	return true
+}
+
+@(private)
+project_test_nav_line_walkable :: proc(
+	handle: Core.Nav_World_Handle,
+	start, goal: mth.Vec3,
+	filter: Core.Nav_Query_Filter,
+) -> bool {
+	return true
+}
+
+@(private)
+project_test_register_ecs :: proc(
 	registry: ^Core.Service_Registry,
 	abi: ^Core.ECS_Service_ABI,
 ) -> bool {
 	abi^ = Core.ECS_Service_ABI{
-		spawn_empty     = ECS.ecs_service_spawn_empty,
-		spawn_archetype = ECS.ecs_service_spawn_archetype,
-		destroy_entity  = ECS.ecs_service_destroy_entity,
-		entity_is_alive = ECS.ecs_service_entity_is_alive,
-		get_transform   = ECS.ecs_service_get_transform,
-		set_transform   = ECS.ecs_service_set_transform,
-		get_archetype   = ECS.ecs_service_get_archetype,
-		component_has   = ECS.ecs_service_component_has,
-		component_add   = ECS.ecs_service_component_add,
-		component_set   = ECS.ecs_service_component_set,
-		component_get   = ECS.ecs_service_component_get,
+		spawn_empty      = ECS.ecs_service_spawn_empty,
+		spawn_archetype  = ECS.ecs_service_spawn_archetype,
+		destroy_entity   = ECS.ecs_service_destroy_entity,
+		entity_is_alive  = ECS.ecs_service_entity_is_alive,
+		get_transform    = ECS.ecs_service_get_transform,
+		set_transform    = ECS.ecs_service_set_transform,
+		get_archetype    = ECS.ecs_service_get_archetype,
+		component_has    = ECS.ecs_service_component_has,
+		component_add    = ECS.ecs_service_component_add,
+		component_set    = ECS.ecs_service_component_set,
+		component_get    = ECS.ecs_service_component_get,
 		component_remove = ECS.ecs_service_component_remove,
-		component_query = ECS.ecs_service_component_query,
+		component_query  = ECS.ecs_service_component_query,
 		system_attachment_has = ECS.ecs_service_system_has,
 		system_attachment_add = ECS.ecs_service_system_add,
 		system_attachment_set = ECS.ecs_service_system_set,
@@ -46,25 +149,59 @@ ai_test_register_ecs_service :: proc(
 	_, ok := Core.service_register(
 		registry,
 		Core.INVALID_COMPONENT_HANDLE,
-		Core.Service_Registration{
-			name     = Core.ECS_SERVICE_NAME,
-			instance = cast(rawptr)abi,
-		},
+		Core.Service_Registration{name = Core.ECS_SERVICE_NAME, instance = cast(rawptr)abi},
 	)
 	return ok
 }
 
 @(test)
-ai_wander_executes_on_terrain_and_responds_to_possession :: proc(t: ^testing.T) {
-	env: Agent_Test_Env
-	if !agent_test_env_init(&env) {
+ai_wander_project_system_drives_character_and_respects_possession :: proc(t: ^testing.T) {
+	registry: Core.Service_Registry
+	if !Core.service_registry_init(&registry, context.allocator) {
 		testing.fail(t)
 		return
 	}
-	defer agent_test_env_destroy(&env)
-	defer agent_test_clear_map()
+	defer Core.service_registry_destroy(&registry)
+	defer Core.engine_sdk_bind_registry(nil)
+	Core.engine_sdk_bind_registry(&registry)
 
-	agent_test_set_flat_map(8, 4.0, {-16, 0, -16}, 0)
+	nav_abi := Core.Nav_Service_ABI{
+		world_create = project_test_nav_create,
+		world_destroy = project_test_nav_destroy,
+		world_rebuild = project_test_nav_rebuild,
+		world_status = project_test_nav_status,
+		world_pump = project_test_nav_pump,
+		find_path = project_test_nav_find_path,
+		nearest_walkable = project_test_nav_nearest,
+		random_reachable_point = project_test_nav_random_point,
+		is_walkable = project_test_nav_is_walkable,
+		line_walkable = project_test_nav_line_walkable,
+		default_world = project_test_nav_world,
+	}
+	if _, ok := Core.service_register(
+		&registry,
+		Core.INVALID_COMPONENT_HANDLE,
+		Core.Service_Registration{name = Core.NAV_SERVICE_NAME, instance = cast(rawptr)&nav_abi},
+	); !ok {
+		testing.fail(t)
+		return
+	}
+	map_abi := Core.Map_DB_Service_ABI{active_map_name = project_test_active_map_name}
+	if _, ok := Core.service_register(
+		&registry,
+		Core.INVALID_COMPONENT_HANDLE,
+		Core.Service_Registration{name = Core.MAPDB_SERVICE_NAME, instance = cast(rawptr)&map_abi},
+	); !ok {
+		testing.fail(t)
+		return
+	}
+
+	ecs_abi: Core.ECS_Service_ABI
+	if !project_test_register_ecs(&registry, &ecs_abi) {
+		testing.fail(t)
+		return
+	}
+
 	if !Physics.physics_world_init() {
 		testing.fail(t)
 		return
@@ -72,21 +209,21 @@ ai_wander_executes_on_terrain_and_responds_to_possession :: proc(t: ^testing.T) 
 	defer Physics.physics_world_shutdown()
 	physics_svc := Physics.physics_service_build()
 	if _, ok := Core.service_register(
-		&env.registry,
+		&registry,
 		Core.INVALID_COMPONENT_HANDLE,
-		Core.Service_Registration{
-			name     = Core.PHYSICS_SERVICE_NAME,
-			instance = cast(rawptr)&physics_svc,
-		},
+		Core.Service_Registration{name = Core.PHYSICS_SERVICE_NAME, instance = cast(rawptr)&physics_svc},
 	); !ok {
 		testing.fail(t)
 		return
 	}
+
+	cells := u32(8)
+	stride := int(cells) + 1
+	heights := make([]f32, stride * stride, context.allocator)
+	defer delete(heights, context.allocator)
+	origin := [3]f32{-16, 0, -16}
 	field, field_result := Core.engine_physics_heightfield_create(
-		AGENT_TEST_MAP.origin,
-		AGENT_TEST_MAP.cell_size,
-		AGENT_TEST_MAP.cells,
-		raw_data(AGENT_TEST_MAP.heights),
+		origin, 4.0, cells, raw_data(heights),
 	)
 	if field_result.error != .None || field == Core.PHYSICS_HEIGHTFIELD_HANDLE_INVALID {
 		testing.fail(t)
@@ -94,19 +231,18 @@ ai_wander_executes_on_terrain_and_responds_to_possession :: proc(t: ^testing.T) 
 	}
 	defer Core.engine_physics_heightfield_destroy(field)
 
-	ecs_abi: Core.ECS_Service_ABI
-	if !ai_test_register_ecs_service(&env.registry, &ecs_abi) {
-		testing.fail(t)
-		return
-	}
-
 	schemas: CoreSchema.Schema_Registry
 	if !CoreSchema.schema_registry_init(&schemas, context.allocator) {
 		testing.fail(t)
 		return
 	}
 	defer CoreSchema.schema_registry_destroy(&schemas)
-	if !agent_bind_schema(&schemas) {
+	if !CoreSchema.system_schema_bind_runtime(
+		&schemas.systems,
+		"ai_wander",
+		"Project.AIWander",
+		ai_wander_execute,
+	) {
 		testing.fail(t)
 		return
 	}
@@ -139,6 +275,9 @@ ai_wander_executes_on_terrain_and_responds_to_possession :: proc(t: ^testing.T) 
 	defer ECS.world_destroy(world)
 	defer Core.controller_subsystem_destroy()
 
+	project_ai_wander_init()
+	defer project_ai_wander_destroy()
+
 	transform := Core.Map_DB_Transform{
 		position = {0, 0, 0},
 		rotation = quaternion(w = 1, x = 0, y = 0, z = 0),
@@ -151,22 +290,11 @@ ai_wander_executes_on_terrain_and_responds_to_possession :: proc(t: ^testing.T) 
 	}
 	defer Core.engine_ecs_destroy_entity(entity)
 
-	nav_handle := Core.engine_nav_default_world()
-	if nav_handle == Core.NAV_WORLD_HANDLE_INVALID {
-		testing.fail(t)
-		return
-	}
-	if !agent_test_pump_until_ready(nav_handle, 4096) {
-		testing.fail(t)
-		return
-	}
-
 	dt := f32(1.0 / 60.0)
 	max_range := f32(0)
 	min_y := f32(1.0e9)
 	max_y := f32(-1.0e9)
-	saw_wandering := false
-	for _ in 0 ..< 240 {
+	for _ in 0 ..< 180 {
 		ECS.ecs_run_entity_systems(world, &schemas, .Update, dt)
 		tr: Core.Map_DB_Transform
 		if Core.engine_ecs_get_transform(entity, &tr) {
@@ -175,9 +303,7 @@ ai_wander_executes_on_terrain_and_responds_to_possession :: proc(t: ^testing.T) 
 			if tr.position[1] < min_y do min_y = tr.position[1]
 			if tr.position[1] > max_y do max_y = tr.position[1]
 		}
-		if Core.engine_agent_is_wandering(entity) do saw_wandering = true
 	}
-	testing.expect(t, saw_wandering, "AI_Wander selected targets")
 	testing.expectf(t, max_range > 1.0, "character wandered xz range=%f", max_range)
 	testing.expectf(t, min_y > -0.5 && max_y < 0.8, "character stayed on terrain y=[%f,%f]", min_y, max_y)
 
@@ -189,7 +315,6 @@ ai_wander_executes_on_terrain_and_responds_to_possession :: proc(t: ^testing.T) 
 	for _ in 0 ..< 20 do ECS.ecs_run_entity_systems(world, &schemas, .Update, dt)
 	before: Core.Map_DB_Transform
 	testing.expect(t, Core.engine_ecs_get_transform(entity, &before))
-	testing.expect(t, !Core.engine_agent_is_wandering(entity))
 	for _ in 0 ..< 60 do ECS.ecs_run_entity_systems(world, &schemas, .Update, dt)
 	after: Core.Map_DB_Transform
 	testing.expect(t, Core.engine_ecs_get_transform(entity, &after))
@@ -211,25 +336,8 @@ ai_wander_executes_on_terrain_and_responds_to_possession :: proc(t: ^testing.T) 
 	))
 	testing.expectf(t, moved_after_release > 0.5, "wandering resumed moved=%f", moved_after_release)
 
-	// Agent_Service_ABI radius command updates the entity's system config.
-	testing.expect(t, Core.engine_agent_set_radius(entity, 7.5))
-	config_buf: [16]Core.Component_Field_Value
-	count, enabled, config_ok := Core.engine_ecs_system_get(entity, "ai_wander", config_buf[:])
-	testing.expect(t, config_ok)
-	testing.expect_value(t, enabled, true)
-	radius_found := false
-	for field_value in config_buf[:min(int(count), len(config_buf))] {
-		if field_value.name == "radius" {
-			radius_found = true
-			testing.expect_value(t, field_value.value.f32_value, f32(7.5))
-		}
-	}
-	testing.expect(t, radius_found)
-	testing.expect(t, Core.engine_agent_set_waypoint(entity, {6, 0, 6}))
-	testing.expect(t, Core.engine_agent_force_repath(entity))
-
-	// Disabling the system attachment stops movement; enabling resumes it.
-	testing.expect(t, Core.engine_agent_set_enabled(entity, false))
+	// Disabling the authored system attachment stops movement; enabling resumes.
+	testing.expect(t, Core.engine_ecs_system_set_enabled(entity, "ai_wander", false))
 	for _ in 0 ..< 30 do ECS.ecs_run_entity_systems(world, &schemas, .Update, dt)
 	disabled_start: Core.Map_DB_Transform
 	testing.expect(t, Core.engine_ecs_get_transform(entity, &disabled_start))
@@ -242,8 +350,7 @@ ai_wander_executes_on_terrain_and_responds_to_possession :: proc(t: ^testing.T) 
 	))
 	testing.expectf(t, moved_disabled < 0.05, "disabled AI stopped moved=%f", moved_disabled)
 
-	testing.expect(t, Core.engine_agent_clear_waypoint(entity))
-	testing.expect(t, Core.engine_agent_set_enabled(entity, true))
+	testing.expect(t, Core.engine_ecs_system_set_enabled(entity, "ai_wander", true))
 	enabled_start: Core.Map_DB_Transform
 	testing.expect(t, Core.engine_ecs_get_transform(entity, &enabled_start))
 	for _ in 0 ..< 120 do ECS.ecs_run_entity_systems(world, &schemas, .Update, dt)
@@ -254,6 +361,4 @@ ai_wander_executes_on_terrain_and_responds_to_possession :: proc(t: ^testing.T) 
 			(enabled_end.position[2] - enabled_start.position[2]) * (enabled_end.position[2] - enabled_start.position[2])),
 	))
 	testing.expectf(t, moved_enabled > 0.5, "enabled AI resumed moved=%f", moved_enabled)
-
-	Core.engine_agent_forget(entity)
 }
