@@ -1,31 +1,17 @@
-// Engine/src/Core/socket.odin
-//
-// Socket attachment.
-//
-// A socket is a named transform on a mesh: a joint for a skinned model, or a
-// named node for a static model. Attaching an entity to a socket constrains it
-// to that transform each frame (the inverse of an unconstrained camera);
-// detaching releases it. The actual pose lookup lives in the renderer, which
-// owns the skeleton palette and the static node transforms.
-//
-// The engine keeps the durable attachment list and drives it from the
-// .Update pass, calling the renderer for each socket's world matrix. The
-// renderer applies the matrix as a per-frame transform override, so a skinned
-// socket follows the animated pose without a CPU-side skeleton evaluation.
 
 package Core
 
 import "core:log"
+import "core:math"
 import "core:strings"
 
-// Socket_Attachment is one live attachment. `socket` is owned by the registry.
+import mth "BF_Math"
+import hm "core:container/handle_map"
+
 Socket_Attachment :: struct {
 	entity: Entity_Handle,
 	target: Entity_Handle,
 	socket: string,
-	// preserve_scale keeps the attached entity's own scale and takes only the
-	// socket's position and rotation. clear it to inherit the target's scale
-	// (for example a centimetre-authored mesh).
 	preserve_scale: bool,
 }
 
@@ -41,12 +27,6 @@ socket_registry_init :: proc() {
 	GLOBAL_SOCKETS_INITIALIZED = true
 }
 
-// engine_entity_attach_to_socket constrains `entity` to the named socket on
-// `target`'s mesh. Re-attaching an entity replaces its previous socket. The
-// socket is resolved each frame, so attaching before the model is resident is
-// fine; it starts following as soon as the renderer can resolve the name.
-// preserve_scale uses only the socket's position and rotation, keeping the
-// entity's own scale; pass false to inherit the target mesh's scale.
 engine_entity_attach_to_socket :: proc(
 	entity, target: Entity_Handle,
 	socket: string,
@@ -75,7 +55,6 @@ engine_entity_attach_to_socket :: proc(
 	return true
 }
 
-// engine_entity_detach_from_socket frees `entity` from its socket, if any.
 engine_entity_detach_from_socket :: proc(entity: Entity_Handle) -> bool {
 	if !GLOBAL_SOCKETS_INITIALIZED do return false
 	for &attachment, i in GLOBAL_SOCKETS {
@@ -87,7 +66,6 @@ engine_entity_detach_from_socket :: proc(entity: Entity_Handle) -> bool {
 	return false
 }
 
-// engine_socket_is_attached reports whether an entity has a socket attachment.
 engine_socket_is_attached :: proc(entity: Entity_Handle) -> bool {
 	if !GLOBAL_SOCKETS_INITIALIZED do return false
 	for attachment in GLOBAL_SOCKETS {
@@ -96,9 +74,6 @@ engine_socket_is_attached :: proc(entity: Entity_Handle) -> bool {
 	return false
 }
 
-// engine_socket_world_transform resolves a socket name on `target` to a world
-// matrix. Returns false when the renderer cannot resolve it yet (model not
-// resident, wrong name, or renderer without socket support).
 engine_socket_world_transform :: proc(
 	target: Entity_Handle,
 	socket: string,
@@ -110,10 +85,6 @@ engine_socket_world_transform :: proc(
 	return svc.socket_world_transform(target, socket, out)
 }
 
-// socket_system_step drives every attachment. It runs at .PostUpdate, after
-// ECS.TransformPropagation, so its world override survives parenting and is the
-// value the render extraction reads. The pose is the renderer's most recent
-// evaluation (one frame of latency for a skinned socket, which is standard).
 @(private)
 socket_system_step :: proc(raw_ctx: rawptr) {
 	_ = raw_ctx
@@ -129,16 +100,12 @@ socket_system_step :: proc(raw_ctx: rawptr) {
 	}
 }
 
-// Kept as a separate proc so `core:log` stays used in headless builds too.
 @(private)
 socket_warn_registration_failed :: proc() {
 	log.warn("[Sockets] failed to register Engine.Sockets system")
 }
 
-// socket_subsystem_init creates the attachment registry and registers the
-// engine socket system (game builds only; the editor drives its own scene).
-@(private)
-socket_subsystem_init :: proc() -> bool {
+engine_socket_subsystem_init :: proc() -> bool {
 	socket_registry_init()
 	when !RUN_HEADLESS {
 		if !RUN_EDITOR {
@@ -154,11 +121,188 @@ socket_subsystem_init :: proc() -> bool {
 	return true
 }
 
-@(private)
-socket_subsystem_destroy :: proc() {
+engine_socket_subsystem_destroy :: proc() {
 	if !GLOBAL_SOCKETS_INITIALIZED do return
 	for &attachment in GLOBAL_SOCKETS do delete(attachment.socket, context.allocator)
 	delete(GLOBAL_SOCKETS)
 	GLOBAL_SOCKETS = nil
 	GLOBAL_SOCKETS_INITIALIZED = false
+}
+
+Camera_Socket_Handle :: struct {
+	idx: u32,
+	gen: u32,
+}
+
+INVALID_CAMERA_SOCKET_HANDLE :: Camera_Socket_Handle{}
+
+Camera_Socket_Config :: struct {
+	camera:                  Camera_Handle,
+	target:                  Entity_Handle,
+	socket:                  string,
+	local_offset:            [3]f32,
+	local_rotation:          quaternion128,
+	inherit_socket_rotation: bool,
+	use_view_angles:         bool,
+}
+
+@(private)
+Camera_Socket_State :: struct {
+	handle:                  Camera_Socket_Handle,
+	camera:                  Camera_Handle,
+	target:                  Entity_Handle,
+	socket:                  string,
+	local_offset:            [3]f32,
+	local_rotation:          quaternion128,
+	inherit_socket_rotation: bool,
+	use_view_angles:         bool,
+}
+
+@(private)
+GLOBAL_CAMERA_SOCKETS: hm.Dynamic_Handle_Map(Camera_Socket_State, Camera_Socket_Handle)
+@(private)
+GLOBAL_CAMERA_SOCKETS_INITIALIZED := false
+
+@(private)
+camera_socket_registry_ensure :: proc() -> bool {
+	if GLOBAL_CAMERA_SOCKETS_INITIALIZED do return true
+	hm.dynamic_init(&GLOBAL_CAMERA_SOCKETS, context.allocator)
+	GLOBAL_CAMERA_SOCKETS_INITIALIZED = true
+	return true
+}
+
+camera_socket_registry_destroy :: proc() {
+	if !GLOBAL_CAMERA_SOCKETS_INITIALIZED do return
+	it := hm.dynamic_iterator_make(&GLOBAL_CAMERA_SOCKETS)
+	for _, handle in hm.iterate(&it) {
+		if state, ok := hm.get(&GLOBAL_CAMERA_SOCKETS, handle); ok {
+			if len(state.socket) > 0 do delete(state.socket, context.allocator)
+		}
+	}
+	hm.dynamic_destroy(&GLOBAL_CAMERA_SOCKETS)
+	GLOBAL_CAMERA_SOCKETS_INITIALIZED = false
+}
+
+@(private)
+camera_socket_normalize_rotation :: proc(q: quaternion128) -> quaternion128 {
+	if q.w == 0 && q.x == 0 && q.y == 0 && q.z == 0 {
+		return quaternion(w = 1, x = 0, y = 0, z = 0)
+	}
+	return q
+}
+
+@(private)
+camera_quat_rotation_matrix :: proc(q: quaternion128) -> mth.Mat4 {
+	return mth.mat4_from_trs({}, q, {1, 1, 1})
+}
+
+@(private)
+camera_quat_forward :: proc(q: quaternion128) -> mth.Vec3 {
+	m := camera_quat_rotation_matrix(q)
+	return mth.vec3_norm({-m[8], -m[9], -m[10]})
+}
+
+camera_resolve_target_world :: proc(
+	target: Entity_Handle,
+	socket: string,
+	out_world: ^[16]f32,
+) -> bool {
+	if out_world == nil || target == ENTITY_HANDLE_INVALID do return false
+	if len(socket) > 0 && engine_socket_world_transform(target, socket, out_world) {
+		return true
+	}
+	tr: Map_DB_Transform
+	if engine_ecs_get_transform(target, &tr) {
+		scale := tr.scale
+		if scale == {} do scale = {1, 1, 1}
+		rot := camera_socket_normalize_rotation(tr.rotation)
+		out_world^ = mth.mat4_from_trs(tr.position, rot, scale)
+		return true
+	}
+	return false
+}
+
+engine_camera_attach_socket :: proc(
+	camera: Camera_Handle,
+	config: Camera_Socket_Config,
+) -> Camera_Socket_Handle {
+	if !engine_camera_is_valid(camera) do return INVALID_CAMERA_SOCKET_HANDLE
+	if config.target == ENTITY_HANDLE_INVALID do return INVALID_CAMERA_SOCKET_HANDLE
+	if !camera_socket_registry_ensure() do return INVALID_CAMERA_SOCKET_HANDLE
+
+	if cam_state, ok := camera_state(camera); ok {
+		cam_state.config.auto_step = false
+	}
+	state := Camera_Socket_State {
+		camera                  = camera,
+		target                  = config.target,
+		socket                  = len(config.socket) > 0 ? strings.clone(config.socket, context.allocator) : "",
+		local_offset            = config.local_offset,
+		local_rotation          = camera_socket_normalize_rotation(config.local_rotation),
+		inherit_socket_rotation = config.inherit_socket_rotation,
+		use_view_angles         = config.use_view_angles,
+	}
+	handle, err := hm.add(&GLOBAL_CAMERA_SOCKETS, state)
+	if err != nil {
+		if len(state.socket) > 0 do delete(state.socket, context.allocator)
+		return INVALID_CAMERA_SOCKET_HANDLE
+	}
+	return handle
+}
+
+engine_camera_socket_is_valid :: proc(handle: Camera_Socket_Handle) -> bool {
+	if !GLOBAL_CAMERA_SOCKETS_INITIALIZED || handle == INVALID_CAMERA_SOCKET_HANDLE do return false
+	_, ok := hm.get(&GLOBAL_CAMERA_SOCKETS, handle)
+	return ok
+}
+
+engine_camera_socket_destroy :: proc(handle: Camera_Socket_Handle) -> bool {
+	if !GLOBAL_CAMERA_SOCKETS_INITIALIZED || handle == INVALID_CAMERA_SOCKET_HANDLE do return false
+	state, ok := hm.get(&GLOBAL_CAMERA_SOCKETS, handle)
+	if !ok do return false
+	if len(state.socket) > 0 do delete(state.socket, context.allocator)
+	_, _ = hm.remove(&GLOBAL_CAMERA_SOCKETS, handle)
+	return true
+}
+
+@(private)
+camera_socket_update :: proc(state: ^Camera_Socket_State) {
+	if state == nil do return
+	cam_state, ok := camera_state(state.camera)
+	if !ok || !cam_state.active do return
+
+	world: [16]f32
+	if !camera_resolve_target_world(state.target, state.socket, &world) do return
+	position := mth.mat4_transform_point(world, state.local_offset)
+
+	forward: mth.Vec3
+	if state.use_view_angles {
+		cp := f32(math.cos(f64(cam_state.pitch)))
+		forward = mth.vec3_norm({
+			f32(math.sin(f64(cam_state.yaw))) * cp,
+			f32(math.sin(f64(cam_state.pitch))),
+			-f32(math.cos(f64(cam_state.yaw))) * cp,
+		})
+	} else {
+		_, socket_rot, _ := mth.mat4_decompose_trs(world)
+		rot := socket_rot if state.inherit_socket_rotation else quaternion(w = 1, x = 0, y = 0, z = 0)
+		rot = mth.quat_mul(rot, state.local_rotation)
+		forward = camera_quat_forward(rot)
+	}
+
+	cam_state.desc.position = position
+	cam_state.desc.target = position + forward
+	cam_state.auto_frame_done = true
+	if !state.use_view_angles do camera_sync_angles(cam_state)
+	camera_apply(cam_state)
+}
+
+camera_sockets_step :: proc(_: f32) {
+	if !GLOBAL_CAMERA_SOCKETS_INITIALIZED do return
+	it := hm.dynamic_iterator_make(&GLOBAL_CAMERA_SOCKETS)
+	for _, handle in hm.iterate(&it) {
+		if state, ok := hm.get(&GLOBAL_CAMERA_SOCKETS, handle); ok {
+			camera_socket_update(state)
+		}
+	}
 }

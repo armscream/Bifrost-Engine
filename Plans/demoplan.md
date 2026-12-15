@@ -1,6 +1,6 @@
 # Character Controller Demo (`CCdemo`) — Design and Implementation Plan
 
-**Status:** in progress — stages 1 (Input SDK) and 2 (schemas, ECS SDK, MapDB components) landed
+**Status:** in progress — stages 1-5 landed
 **Level:** `Project/import/maps/CCdemo.bmap` (renamed from `Ch36.bmap`)
 **Related plans:** `Plans/box3d-physics-architecture-outline.md`,
 `Plans/box3d-physics-integration-plan.md`, `Plans/editorplan.md`,
@@ -226,6 +226,24 @@ Add **camera boom / spring arm** (`Engine/src/Core/camera_boom.odin`):
   - camera boom/socket cameras update at `.PostUpdate` before
     `Render_Extract`
   - renderer extraction and editor orthographic modes unchanged
+
+  **Landed (stage 5):**
+  - `Core/camera.odin`: projection-independent camera fields (`orthographic`,
+    `ortho_height`, `aspect`) plus lens/projection/FOV and view-angle SDK calls.
+  - `Core/socket.odin`: `Camera_Socket_Handle`/`Config` attachment that follows
+    the resolved socket (with entity-transform fallback) and optional view
+    angles.
+  - `Core/camera_boom.odin`: spring arm with orbit, clamped zoom/arm length,
+    rigid or spring follow, socket rotation following, snap and per-frame
+    `.PostUpdate` attachment stepping (`Engine.CameraAttachments`).
+  - `Core/controller.odin`: local controller possession, release, query,
+    cycling through camera-rig characters, input context and view index.
+  - `BF_ECS/Camera.odin`: component-driven `Camera_Rig` builds Core cameras and
+    socket/boom attachments from `Camera`/`Spring_Arm` components, activates
+    the possessed entity's selected enabled view by `view_order`, gates
+    first-person look/orbit/zoom on possession, and cleans up with the entity.
+  - Tests: Core projection/socket/boom/possession tests and BF_ECS camera rig
+    integration tests pass.
 
 ### 3.3 Component and system schemas + `human-character` archetype
 
@@ -851,7 +869,7 @@ sections + generated system sections:
    fuzzy-search add pickers + undo/persistence.
 4. [DONE] Generic physics `move_and_slide`, fixed-step system, runtime terrain
    collider; `Character_Move_Intent` + `Character_Movement` system.
-5. Camera socket attachment + camera boom; component-driven camera rig + view
+5. [DONE] Camera socket attachment + camera boom; component-driven camera rig + view
    switching + possession.
 6. Async map travel + map-change events + map-scoped system/UI gating + HUD
    SDK.
@@ -946,5 +964,9 @@ sections + generated system sections:
   capsule slide, fixed-step runtime system, runtime terrain collider + height
   query, and `Character_Move_Intent` + `Character_Movement` bound to the
   schema with body lifecycle and tests all landed.
-- **Next:** Stage 5 — camera socket attachment + camera boom; component-driven
-  camera rig + view switching + possession.
+- **Stage 5 — Cameras, rig and possession: done.** Projection/lens APIs, camera
+  socket attachment, camera boom/spring arm with orbit/zoom/spring and
+  `.PostUpdate` attachment stepping, controller possession/view APIs, and the
+  component-driven `Camera_Rig` system landed with Core and BF_ECS tests.
+- **Next:** Stage 6 — async map travel + map-change events + map-scoped
+  system/UI gating + HUD SDK.
