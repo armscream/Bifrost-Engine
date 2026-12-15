@@ -429,15 +429,23 @@ key), configurable cylinder sides/stair steps, and undoable brush duplication ha
 Clip/subtract UI, Convex primitive creation and persisted brush visibility have also
 landed: clip uses a world axis/offset plane and keep side, subtract replaces the
 first-selected target with convex fragments while cutters stay untouched, and fragments
-are recentred so the gizmo and numeric position stay correct. Persisted face/vertex
-records, viewport primitive authoring, hollow, extrude/inset, CSG union/intersect and
-mesh/collision output are still pending.
+are recentred so the gizmo and numeric position stay correct. `LEVEL_BRUSH_FACE`
+records and `.blevel` section 15 (`BRUSH_FACES`) now persist stable face IDs,
+local-space face loops, per-face materials and planar UV axes/scale/rotation/offset/flags;
+records resync from topology on edits and preserve metadata through transforms, clip and
+CSG. CSG union returns a set of convex pieces and intersect returns one convex brush,
+both with diagnostics and Geometry panel actions under grouped undo. Viewport primitive
+authoring, vertex/edge/face editing UI, hollow, extrude/inset and mesh/collision output
+are still pending.
 
 ### Brush representation (locked: hybrid polygon + plane)
 
 - A brush is a convex solid with both editable face polygons and derived face planes.
 - `LEVEL_BRUSH_FACE` stores a stable face ID, its vertex loop, material source, planar UV
-  axes/scale/rotation/offset and flags. Planes are derived from the face loops for CSG.
+  axes/scale/rotation/offset and flags. The landed slice keeps plane sets as the CSG
+  source and derives/syncs face loops from topology, preserving metadata by face-plane
+  match (with same-index fallback for resizes). Deriving planes from face loops remains
+  part of the vertex-editing solve.
 - Plane editing (clip, face push/pull, plane transform) rebuilds the affected face loops by
   half-space intersection.
 - Vertex/polygon editing moves face vertices, then recomputes the adjacent planes and
@@ -845,12 +853,15 @@ Do not describe collision/LOD/streaming generation as if it already exists.
 
 - [done] Convex brush records, plane intersection and derived topology.
 - [done] Plane clip/split and convex subtract kernel, tested headlessly.
-- Hybrid face/vertex + plane brush records with stable face IDs, material and UV data.
+- [done] Hybrid face/vertex + plane brush records with stable face IDs, material and UV
+  data persisted in `.blevel` (`BRUSH_FACES`); face loops resync from plane topology.
 - [done] Primitive creation (Box/Cylinder/Stairs/Convex), brush selection and solid preview;
   viewport picking and grid/vertex snapping remain.
 - Vertex/edge/face editing, extrude/inset, hollow as convex wall brushes.
-- [done] Clip/subtract UI, persisted visibility and recentred convex results; CSG
-  union/intersect kernel with diagnostics remains, returning sets of convex brushes.
+- [done] Clip/subtract UI, persisted visibility and recentred convex results.
+- [done] CSG union returns a convex piece set and intersect returns one convex brush,
+  both with diagnostics; Geometry panel Union/Intersect actions undo as grouped
+  replacements.
 - Brush-to-mesh and convex-collision conversion through the cook API.
 
 ### Phase 4 — Splines [done]
@@ -1131,8 +1142,14 @@ controls.
 - [done] Brush visibility: `LEVEL_BRUSH.hidden` is toggled for selected brushes with undo,
   persisted in `.blevel` section 9 (`BRUSH_FLAGS`) and skipped by wire/solid previews;
   Convex brushes hide the unused size field.
-- CSG union and intersect.
-- Persisted face/vertex records with stable face IDs, material and UV data.
+- [done] CSG union and intersect: Union combines selected convex brushes into the
+  first-selected brush plus outside fragments of the others; Intersect produces one
+  convex brush or reports disjoint/unsupported diagnostics; both are grouped undo
+  replacements. Stairs is reported unsupported.
+- [done] Persisted face/vertex records: `LEVEL_BRUSH_FACE` stores stable face IDs,
+  local-space loops, materials and planar UV data in `.blevel` section 15
+  (`BRUSH_FACES`); records resync on geometry edits and survive clip/subtract/CSG.
+  Per-face material/UV editing UI remains pending.
 
 ### 21.5 Inspector
 
