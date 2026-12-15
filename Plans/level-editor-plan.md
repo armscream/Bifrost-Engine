@@ -7,6 +7,26 @@
 **UI:** `Engine/src/Modules/BF_UI` (module) + vendored CalcUI
 **Status:** current as of 2026-12-15.
 
+**Landed (2026-12-15, latest):** Phase 6 PCG foundation — `PCG.odin` implements
+`LEVEL_PCG_POINT`/point sets, deterministic splitmix seeds derived from generator, node,
+source and sample identity, and a GUI-free `PCG` graph catalog and evaluator with Terrain
+Grid, Spline Points (calling the canonical spline sampler), Height/Slope/Splat filters,
+Random Transform and `PCG Output` nodes plus per-node diagnostics and timings. Immutable
+terrain/splat/spline snapshots keep evaluation deterministic and job-safe.
+`PCG_Generators.odin` adds per-generator runtime previews and one `Editor_Job` per generator
+gated by `BF_Editor_Level.PCGStep` through the new `Core.EDITOR_ACCESS_LEVEL_PCG` mask;
+previews publish point crosses/normals/bounds on overlay line layer 2 and marker meshes on
+mesh layer 2. Generator records persist in `.blevel` section 11 (`PCG_GENERATORS`) with
+stable IDs, graph path/version, spline input refs, seed, bounds, output policy, source hash
+and last status; Scene Hierarchy shows a `Generators` group and the Level Tools PCG section
+creates/deletes/evaluates records, binds spline input and toggles preview. Add/delete/edit
+are undoable. `PCG_Graph.odin` registers the `PCG Graph` tool panel under
+`assets/graphs/pcg/`. Headless tests cover the catalog/type policy, deterministic
+evaluation, height/splat filters, spline sampling, diagnostics, `.blevel` round-trip,
+undo and the synchronous evaluation path that backs generator jobs. Remaining: parameter /
+manual overrides, committed entity mapping, per-generator graph path picker, additional
+sampling/distribution nodes, `parallel_for` batching and commit/bake (Phases 7 and later).
+
 **Landed (2026-12-15, latest):** Phase 4 splines — `Spline.odin` implements cubic Bezier
 splines with stable `Level_Object_ID`, open/closed loops, world/local transform, persisted
 parent reference and tags, per-point position/in-out tangents, Free/Aligned/Mirrored tangent
@@ -109,7 +129,7 @@ greenfield "Level Editing Extension" or a new "Level Authoring SDK".
 | Editor shell | `BF_Editor` module. Docks panels, owns camera, selection, Inspector, Viewport, Asset Browser, Folder Tree, Terminal and Play. | Level authoring is an extension of this, not a replacement. |
 | Extension API | `Core/editor_extension.odin` (v17): `add_tool`, dialog routing, log, viewport rect/pointer/active and per-index `viewport_count` / `viewport_info`, one external gizmo target, one viewport pick provider, entity select/add/place/delete/duplicate, a level-sidecar IO handler, an external undo-command bridge (`push_external_command` / `drop_external_commands`), `add_hotkey` / `remove_hotkey`, `set_preview_mode` / `preview_mode`, `frame_bounds`, `set_camera_pose`, and `focus_inspector_component` / `focus_inspector_system`. | Split panes still need per-index pick/gizmo/icon providers; the renderer has one scene pass. Asset drag/drop is internal to `BF_Editor` today. |
 | Level document | `BF_MapDB` `.bmap`: entities, assets, chunks, lights, hierarchy, entity assets, terrain, paged terrain tiles and post overrides. Sections are additive. | This is the current level document. Authoring still lives in `.blevel`. |
-| Extension data | `BF_Editor_Level` owns terrain regions, splat, deformation deltas, surface rules, post override, `LEVEL_SURFACE`/`LEVEL_BRUSH`, splines, graph state, and `.bgraph` files. `.blevel` has sections for doc, terrain, splat, brushes, regions, terrain-extra, post, terrain-meta, brush flags and splines (section 10); brushes store per-brush texture and hidden state, splines store transform/flags/points/tangents/width/roll/tags. | Generator records, prefab instances, layers and general editor flags still need `.blevel` sections; decals are renderer-owned and not persisted. |
+| Extension data | `BF_Editor_Level` owns terrain regions, splat, deformation deltas, surface rules, post override, `LEVEL_SURFACE`/`LEVEL_BRUSH`, splines, PCG generators, graph state, and `.bgraph` files. `.blevel` has sections for doc, terrain, splat, brushes, regions, terrain-extra, post, terrain-meta, brush flags, splines (section 10) and PCG generators (section 11); brushes store per-brush texture and hidden state, splines store transform/flags/points/tangents/width/roll/tags, generators store graph path/version, input refs, seed, bounds, output policy, source hash and status. | Generator previews/jobs are transient; generator parameter/manual overrides and committed mappings remain; prefab instances, layers and general editor flags still need `.blevel` sections; decals are renderer-owned and not persisted. |
 | Terrain | Heightfield with multiple regions, tiled/paged generation and async build, sculpt via deterministic deltas, splat layers, heightmap/graph sources, material `.bmat` + material graph, physics heightfield collider, micro-decal API, auto-LOD. Methods in `Document.odin`: Default (grid), Voxel, Marching_Cubes, Dual_Contour; only Default is implemented. | There is no RTIN module. Remaining authoring UI gaps are catalogued in §21.3. |
 | Brushes | `LEVEL_BRUSH` stores primitives / convex planes, a per-brush `texture` string and a persisted `hidden` flag; `Brush.odin` derives world-space vertices, edges and faces, implements plane clip/split, convex subtract, a Convex pyramid primitive, `level_brush_from_planes` and result recentring, with headless tests. Panel can add Box/Cylinder/Stairs/Convex, with configurable cylinder sides and stair steps, edits one selected brush's numeric position/rotation/size/param and material key with coalesced undo, duplicates selected brushes with new stable IDs, clips by a world axis/offset plane, subtracts other selected brushes from the first-selected target, and toggles visibility. Scene Hierarchy supports Shift/Ctrl brush multi-select, the shared gizmo translates/rotates/scales the selection about its centroid, and multi-brush delete is undoable. There are no persisted face/vertex records yet; union/intersect have no UI. | Face/vertex records, union/intersect, primitive viewport editing, mesh/collision output and the build pipeline are still pending. |
 | Hierarchy | `BF_Editor_Level/Hierarchy.odin` mirrors MapDB roots/children, merges authored `Brushes` and `Splines` groups (splines expand to point rows), and shows component/system rows under entities with expansion persistence and Inspector focus routing. Terrain is a MapDB node with a `[T]` marker. | Still no layers, search/filter, generator/prefab rows or entities mixed into the brush/spline selection; brush and spline selection are extension-local. |
@@ -118,14 +138,14 @@ greenfield "Level Editing Extension" or a new "Level Authoring SDK".
 | Hotkeys | Configurable table in `BF_Editor/hotkeys.odin`; the Editor Settings dialog renders, validates and persists every row in `editor.toml` `[hotkeys]`. Extension point exposes `add_hotkey` / `remove_hotkey`. Blender-style `1..5` mode shortcuts register from `BF_Editor_Level`. Camera movement keys are configurable `.Camera` rows that rebind BF_Input actions. | Focus/view/gizmo/brush hotkeys, menu accelerator labels and a broader key parser are pending. |
 | Gizmo | `BF_Editor` owns one gizmo with World/Local space and translate/rotate/scale modes. An extension can publish exactly one external object through `set_gizmo_object`; the host mirrors mode, space and snap settings and calls begin/update/end. Host multi-selection translates all selected entities under one grouped undo command. | Brushes and spline points/whole splines use the external gizmo; PCG generators still need selection/gizmo support, and multi-point spline selection is not yet grouped. Entity gizmo multi-selection rotate/scale still targets the primary. |
 | Viewport | Perspective and orthographic camera support exists in `BF_GPU`. The editor camera has a perspective free-fly mode plus fixed-axis top/front/side views with a projection picker, MMB pan and keyboard/wheel zoom. Extensions can read `active_camera_view_proj`, the viewport rect/pointer, and call `frame_bounds` / `set_camera_pose`. | Perspective pan is still ortho-only; split panes still need per-index pick/gizmo/icon providers and a renderer multi-view pass. |
-| Overlays | Layered line buffers (`overlay_layer_lines_set/clear`, layers 0–7) and layered mesh buffers (`overlay_layer_mesh_set/clear`, layers 0–7) work outside `ODIN_DEBUG`. Terrain uses mesh layer 0; brushes use mesh layer 1; splines use line layer 1 (curves, handles, point markers). | PCG and foliage can take layers 2 and 3. |
-| Undo | `BF_Editor/undo.odin` is a bounded stack for MapDB entity commands, authored component/system edits and opaque extension commands. `BF_Editor_Level/Undo.odin` pushes terrain, splat, brush-add, brush-remove, grouped brush transforms, multi-brush delete and spline add/remove/edit commands through `push_external_command`. | Brush face/vertex and generator edits still need command records; decals are not undoable. |
+| Overlays | Layered line buffers (`overlay_layer_lines_set/clear`, layers 0–7) and layered mesh buffers (`overlay_layer_mesh_set/clear`, layers 0–7) work outside `ODIN_DEBUG`. Terrain uses mesh layer 0; brushes use mesh layer 1; splines use line layer 1 (curves, handles, point markers); PCG uses line layer 2 (points/normals/bounds) and mesh layer 2 (point markers). | Foliage can take layer 3. |
+| Undo | `BF_Editor/undo.odin` is a bounded stack for MapDB entity commands, authored component/system edits and opaque extension commands. `BF_Editor_Level/Undo.odin` pushes terrain, splat, brush-add, brush-remove, grouped brush transforms, multi-brush delete, spline add/remove/edit and PCG generator add/remove/edit commands through `push_external_command`. | Brush face/vertex edits still need command records; decals are not undoable. |
 | Asset browser | `BF_Editor/browser.odin`: one directory, `.bmodel` only placeable. Dragging a model tile into the viewport drops it on the y = 0 plane at the cursor; the toolbar Place button still spawns at the origin. | No surface alignment, array placement, replace-preserving-transform, prefab placement UI or instance overrides. The `.bprefab` format itself exists. |
 | Asset DB | `Core/asset_db.odin`: identity by `(Asset_Type, normalized source)`. `Map_DB_Entity_Desc` / `Info` carry `asset_id` plus `asset_source`; `.bmap` has an additive `ENTITY_ASSETS` section and prefab unpack preserves them. | No graph or socket asset types. Foliage species stay tool-local. |
 | Asset cooking | `Engine/src/Tools/asset_cook` is a public glTF-independent cook package (`cook_write_bmesh/bmodel/bsk/banim`, quantization, optimization, LOD, meshlets, `Cook_Model_Node`); `asset_converter` imports it. `.blevel`/`.bprefab` and cook output share `Shared/Asset_Formats/container.odin`. Runtime only reads the formats. | Location decision: the library landed under `Tools/asset_cook`, not `Shared/Asset_Cook`. |
 | Graphs | CalcUI `NodeGraph` in `BF_UI/CalcUI/src/GUI/NodeGraph`; `Graph.odin` and `Material_Graph.odin` register node catalogs and save `.bgraph` text files. Node constants are `Graph_Config_Entry` values and are editable in the node body. | Reuse this for PCG. Do not write a second graph editor, and keep constants editable in the node. |
-| Scheduler | `BF_DAG` builds a frame DAG from registered systems; exposes `parallel_for`, external job/sync nodes (`external_create/signal/reset/wait_for_system_name`) and pre-frame hooks. | PCG and foliage background jobs attach through external nodes; work is not submitted into the frame DAG itself. System ordering is read/write access masks, not arbitrary dependencies. |
-| Missing systems | Splines landed in `BF_Editor_Level`; no PCG or foliage tool yet. Runtime named-socket attachment/resolution exists (`Core/socket.odin`, `BF_GPU/Socket.odin`, `.bmodel` node tables); socket authoring/compatibility rules and editor UI do not. The `.bprefab` format, nesting, overrides and unpack-to-entities exist; only placement UI and per-component overrides are missing. | PCG/foliage are new features, not integration points; spline consumers can sample in-package. |
+| Scheduler | `BF_DAG` builds a frame DAG from registered systems; exposes `parallel_for`, external job/sync nodes (`external_create/signal/reset/wait_for_system_name`) and pre-frame hooks. `Core.EDITOR_ACCESS_LEVEL_PCG` orders `BF_Editor_Level.PCGStep` after the level UI step. | PCG uses one `Editor_Job` per generator; foliage jobs attach through external nodes. Work is not submitted into the frame DAG itself. |
+| Missing systems | Splines and the PCG foundation landed in `BF_Editor_Level`; there is no foliage tool yet. Runtime named-socket attachment/resolution exists (`Core/socket.odin`, `BF_GPU/Socket.odin`, `.bmodel` node tables); socket authoring/compatibility rules and editor UI do not. The `.bprefab` format, nesting, overrides and unpack-to-entities exist; only placement UI and per-component overrides are missing. | PCG evaluation/preview now run in-package; commit/bake and foliage remain new features. Spline consumers can sample in-package. |
 
 ## 3. Non-negotiable architecture corrections
 
@@ -522,9 +542,21 @@ canonical spline data.
 ## 12. PCG authoring integration
 
 PCG is part of `BF_Editor_Level`. There is no `BF_PCG` module and no PCG subpackage for
-v1; keep the evaluator in `PCG_*.odin` files in the extension package. PCG is currently
-unimplemented: no `PCG_*.odin`, no PCG graph kind and no `EDITOR_ACCESS_LEVEL_PCG`
-(only `EDITOR_ACCESS_LEVEL_TERRAIN` exists).
+v1; the evaluator lives in `PCG.odin`, generator runtime/jobs in `PCG_Generators.odin` and
+the graph panel in `PCG_Graph.odin`. The `PCG` graph kind, node catalog, deterministic
+point-set evaluator, `.blevel` generator records, Hierarchy `Generators` group, preview on
+layers 2 and the `EDITOR_ACCESS_LEVEL_PCG` / `BF_Editor_Level.PCGStep` job gate have landed;
+commit/bake and overrides remain (Phases 7 and later).
+
+Landed foundation:
+
+- `PCG.odin`: point sets, splitmix-derived deterministic IDs/seeds, terrain/spline input
+  snapshots, GUI-free catalog and evaluator, node diagnostics and timings.
+- `PCG_Generators.odin`: generator CRUD/selection/undo helpers, per-generator `Editor_Job`
+  snapshots and double-buffered handoff, preview state and line/mesh layer 2 buffers.
+- `PCG_Graph.odin`: `PCG Graph` tool panel saving under `assets/graphs/pcg/`.
+- `.blevel` section 11 (`PCG_GENERATORS`) round-trips generator records; the Level Tools
+  PCG section binds spline inputs and exposes add/delete/evaluate/preview.
 
 - Reuse CalcUI `NodeGraph` through the existing `Graph.odin` pattern. Register a
   `kind="PCG"` and a PCG node catalog.
@@ -752,14 +784,31 @@ Do not describe collision/LOD/streaming generation as if it already exists.
 - Remaining panel gaps are in §21.3. Methods are Default/Voxel/Marching_Cubes/Dual_Contour;
   only Default is implemented, and there is no RTIN module.
 
-### Phase 6 — PCG foundation
+### Phase 6 — PCG foundation [foundation landed]
 
-- PCG graph kind and node catalog on CalcUI NodeGraph.
-- Editable node constants via `Graph_Config_Entry`, including asset thumbnails.
-- Generator records in `.blevel`, shown in the merged Hierarchy tab.
-- Preview via a dedicated line layer and layered preview mesh.
-- `EDITOR_ACCESS_LEVEL_PCG` ordering and one `Editor_Job` per generator.
-- Deterministic evaluation and diagnostics.
+- [done] PCG graph kind and node catalog on CalcUI NodeGraph (`PCG_Graph.odin` +
+  `level_pcg_register_catalog`): Terrain Grid, Spline Points, Height/Slope/Splat filters,
+  Random Transform and `PCG Output`, with typed `point_set` connections rejected across
+  incompatible types.
+- [done] Editable node constants via `Graph_Config_Entry` (node body + Inspector);
+  `PCG_Graph.odin` registers the `PCG Graph` tab and saves/loads `.bgraph` under
+  `assets/graphs/pcg/`. Asset thumbnail previews remain future node work.
+- [done] Generator records in `.blevel` section 11 (`PCG_GENERATORS`), shown in the merged
+  Hierarchy tab as a `Generators` group and edited from the Level Tools PCG section
+  (add/delete/evaluate, spline input binding, preview toggle); add/delete/edit are
+  undoable. Parameter/manual overrides and committed mappings remain Phase 7.
+- [done] Preview via dedicated line layer 2 (points, normals, bounds) and layered preview
+  mesh layer 2 (point markers); no MapDB entities are created per point.
+- [done] `EDITOR_ACCESS_LEVEL_PCG` ordering and one `Editor_Job` per generator gated by
+  `BF_Editor_Level.PCGStep`; the job snapshots graph text, terrain/splat and spline inputs
+  and hands results back through a pending result slot. A synchronous fallback runs when
+  no scheduler is available.
+- [done] Deterministic evaluation and diagnostics: seeds/IDs derive from generator, node,
+  source and sample identity; per-node counts/timings and error messages are recorded;
+  spline sampling calls the canonical `level_spline_sample_at`.
+- [ ] Remaining PCG work: parameter/manual overrides, per-generator graph path picker,
+  additional distribution nodes, `parallel_for` batching, committed entity mapping,
+  reconciliation and baked asset output (Phases 7+).
 
 ### Phase 7 — PCG distribution and commit
 
