@@ -62,6 +62,7 @@ init :: proc(app: ^Core.Engine_App_Interface, run_editor: bool) -> bool {
 	rollback := make([dynamic]Rollback_Op, 0, context.allocator)
 	defer {
 		if !Core.ENGINE_RUNNING {
+			engine_runtime_shutdown()
 			Core.engine_camera_subsystem_destroy()
 			Core.engine_socket_subsystem_destroy()
 			Core.controller_subsystem_destroy()
@@ -116,6 +117,11 @@ init :: proc(app: ^Core.Engine_App_Interface, run_editor: bool) -> bool {
 		log.warn("[Engine] map state service registration failed")
 	}
 	Core.engine_quit_providers_init()
+
+	if !engine_runtime_init(context.allocator) || !engine_runtime_register() {
+		log.error("[Engine] runtime service init failed")
+		return false
+	}
 
 	if !component_manager_load_project(&GLOBAL_MODULE_MANAGER, Core.GLOBAL_PROJECT_SETTINGS.modules) do return false
 	if !component_manager_resolve(&GLOBAL_MODULE_MANAGER) do return false
@@ -394,6 +400,7 @@ run :: proc() {
 		}
 
 		// Safe main-thread point: all workers have quiesced for this frame.
+		engine_runtime_pump()
 		Core.engine_map_travel_pump()
 
 		if GLOBAL_APP_INTERFACE != nil && GLOBAL_APP_INTERFACE.on_present != nil {
@@ -419,6 +426,8 @@ destroy :: proc() -> bool {
 		log.info("[Engine] Engine_App_Interface.on_shutdown()")
 		GLOBAL_APP_INTERFACE.on_shutdown()
 	}
+
+	engine_runtime_shutdown()
 
 	Core.engine_camera_subsystem_destroy()
 	Core.engine_socket_subsystem_destroy()
@@ -476,11 +485,14 @@ engine_self_handle: Core.Engine_Handle
 
 @(private)
 system_runs_in_build :: proc(info: Core.System_Info) -> bool {
-	return system_runs_in_build_ex(info, Core.RUN_EDITOR, Core.RUN_HEADLESS)
+	return system_runs_in_build_ex(info, Core.RUN_EDITOR, Core.RUN_HEADLESS, PIE_ACTIVE)
 }
 
 @(private)
-system_runs_in_build_ex :: proc(info: Core.System_Info, editor, headless: bool) -> bool {
+system_runs_in_build_ex :: proc(
+	info: Core.System_Info,
+	editor, headless, pie: bool,
+) -> bool {
 	if headless && .GPU in info.flags do return false
 	switch info.domain {
 	case .Any:
@@ -488,7 +500,7 @@ system_runs_in_build_ex :: proc(info: Core.System_Info, editor, headless: bool) 
 	case .Editor:
 		return editor
 	case .Game:
-		return !editor
+		return !editor || pie
 	}
 	return false
 }
@@ -637,7 +649,19 @@ scheduler_build :: proc() -> bool {
 	module_total := scheduler_tally_manager(&GLOBAL_MODULE_MANAGER, build, &compiled, &skipped)
 	extension_total := scheduler_tally_manager(&GLOBAL_EXTENSION_MANAGER, build, &compiled, &skipped)
 
-	total := game_total + module_total + extension_total
+	dynamic_snapshot := engine_runtime_dynamic_systems(context.allocator)
+	defer if dynamic_snapshot != nil do delete(dynamic_snapshot)
+	dynamic_total := 0
+	for sys in dynamic_snapshot {
+		if !system_runs_in_build(sys.info) {
+			skipped += 1
+			continue
+		}
+		dynamic_total += 1
+		compiled[int(sys.info.domain)] += 1
+	}
+
+	total := game_total + module_total + extension_total + dynamic_total
 	if total == 0 {
 		log.infof("[Scheduler] %s build: no systems registered.", build)
 		return true
@@ -662,6 +686,25 @@ scheduler_build :: proc() -> bool {
 
 	scheduler_collect_manager(&GLOBAL_MODULE_MANAGER, combined, &name_index, &next_id)
 	scheduler_collect_manager(&GLOBAL_EXTENSION_MANAGER, combined, &name_index, &next_id)
+
+	for sys in dynamic_snapshot {
+		if !system_runs_in_build(sys.info) do continue
+		if _, exists := name_index[sys.name]; exists {
+			log.warnf("[Scheduler] dynamic system '%s' collides with a registered system", sys.name)
+			continue
+		}
+		info := sys.info
+		Core.engine_system_scope_apply(sys.name, &info)
+		combined[next_id - 1] = Core.System_Entry{
+			name     = sys.name,
+			callback = sys.execute,
+			info     = info,
+			id       = Core.System_ID(next_id),
+		}
+		name_index[sys.name] = int(next_id - 1)
+		next_id += 1
+	}
+	resize(&combined, int(next_id - 1))
 
 	deps := make([dynamic]Core.System_Dependency, len(Core.GLOBAL_GAME_DEPENDENCIES), context.allocator)
 	defer delete(deps)
@@ -703,12 +746,12 @@ scheduler_build :: proc() -> bool {
 	}
 
 	log.infof(
-		"[Scheduler] %s build: compiled %d system(s) (any=%d editor=%d game=%d; registry=%d, modules=%d, extensions=%d), skipped=%d, dropped_deps=%d",
-		build, total,
+		"[Scheduler] %s build: compiled %d system(s) (any=%d editor=%d game=%d; registry=%d, modules=%d, extensions=%d, dynamic=%d), skipped=%d, dropped_deps=%d",
+		build, len(combined),
 		compiled[int(Core.System_Domain.Any)],
 		compiled[int(Core.System_Domain.Editor)],
 		compiled[int(Core.System_Domain.Game)],
-		game_total, module_total, extension_total, skipped, dropped_deps,
+		game_total, module_total, extension_total, dynamic_total, skipped, dropped_deps,
 	)
 	return true
 }

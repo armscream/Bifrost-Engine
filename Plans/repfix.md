@@ -1,6 +1,6 @@
 # BF_REP / BF_ENet Fix Plan
 
-Status: Phases 0–5 complete; in-process multi-window PIE remains optional/deferred.
+Status: Phases 0–5 complete; in-editor PIE runs in the editor viewport with dynamic scheduler registration; separate PIE world/local-client rendering and in-process multi-window remain deferred.
 Scope: turn BF_REP into the replication **service** behind a first-class SDK `Replication` component, make BF_ENet/GNS a production-capable transport, and make editor `HEADLESS` / `LOCAL` multiplayer work with multiple windows talking over a simulated network.
 
 ---
@@ -572,12 +572,25 @@ Likely areas: `Engine/src/Modules/BF_Editor/`, `Project/rbs/`.
     direct `host:port` add, row selection and Connect (configures Single
     External `--connect` play and launches the client). BF_Editor now depends on
     BF_ENet; editor tests pass (4 tests).
-  - In-process multi-window/PIE was explicitly deferred; the per-process play
-    modes remain the supported path.
+  - In-editor PIE is now implemented over the editor's authoritative ECS world
+    and viewport. Core `Engine.Runtime` exposes between-frame dynamic scheduler
+    add/remove/rebuild plus PIE request/state/error; the engine applies requests
+    after scheduler wait, includes `.Game` systems while PIE is active, includes
+    dynamic systems in the DAG build, and BF_DAG rebinds external waiters by
+    system name when rebuilding. BF_REP dynamically registers/removes
+    `BF_REP.SessionTick` for in-process sessions and `Session_Config.local_only`
+    runs a listen session without opening a transport socket. The editor PIE
+    menu entry is enabled; Play/Stop drive the in-process session, status and
+    errors stream to the terminal, and tests cover the PIE scheduler predicate,
+    runtime dynamic systems and PIE session configuration (Engine 4 tests,
+    BF_Editor 5 tests). Separately, the viewport still renders the editor's
+    authoritative world; a separate PIE world/local client view and multiple
+    in-process window swapchains remain deferred.
 
 ### Next
 
-- Optional: in-process multi-window/PIE only if the per-process play model is
-  no longer acceptable.
+- Optional: separate PIE simulation world/local-client-view rendering and
+  in-process multi-window swapchains only if the per-process play model is no
+  longer acceptable.
 - Live two-window LOCAL smoke test with the real GNS library present remains a
   manual check.

@@ -52,6 +52,9 @@ Session_Config :: struct {
 	sim_loss:    f32,
 	sim_lag_ms:  f32,
 	sim_reorder: f32,
+	// local_only keeps a listen/dedicated session in-process: the local host
+	// client path runs, but no transport socket is opened (editor PIE).
+	local_only:  bool,
 }
 
 SESSION_CONFIG_DEFAULT :: Session_Config {
