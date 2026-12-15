@@ -7,6 +7,16 @@
 **UI:** `Engine/src/Modules/BF_UI` (module) + vendored CalcUI
 **Status:** current as of 2026-12-15.
 
+**Landed (2026-12-15, latest):** Geometry clip, subtract, Convex creation and brush visibility —
+the Geometry section clips selected brushes by a world axis/offset plane (keep negative,
+positive or both), subtracts the other selected brushes from the first-selected brush into
+convex fragments (cutters stay untouched), adds a Convex pyramid primitive, and toggles
+preview visibility for selected brushes. Clip/subtract results get fresh stable IDs,
+recentred local origins for the gizmo/numeric fields, one replace undo command, and
+persisted `hidden` flags in a new `.blevel` `BRUSH_FLAGS` section 9. Hidden brushes are
+skipped in the wireframe and solid previews. Headless tests cover clip/subtract undo and
+redo, Convex primitive creation, visibility undo and the flags round-trip.
+
 **Landed (2026-12-15, later):** Geometry authoring controls — the Geometry section edits one
 selected brush's numeric position, quaternion rotation, size and primitive parameter
 (cylinder sides / stair steps), plus its persisted material key, with one coalesced undo
@@ -85,9 +95,9 @@ greenfield "Level Editing Extension" or a new "Level Authoring SDK".
 | Editor shell | `BF_Editor` module. Docks panels, owns camera, selection, Inspector, Viewport, Asset Browser, Folder Tree, Terminal and Play. | Level authoring is an extension of this, not a replacement. |
 | Extension API | `Core/editor_extension.odin` (v17): `add_tool`, dialog routing, log, viewport rect/pointer/active and per-index `viewport_count` / `viewport_info`, one external gizmo target, one viewport pick provider, entity select/add/place/delete/duplicate, a level-sidecar IO handler, an external undo-command bridge (`push_external_command` / `drop_external_commands`), `add_hotkey` / `remove_hotkey`, `set_preview_mode` / `preview_mode`, `frame_bounds`, `set_camera_pose`, and `focus_inspector_component` / `focus_inspector_system`. | Split panes still need per-index pick/gizmo/icon providers; the renderer has one scene pass. Asset drag/drop is internal to `BF_Editor` today. |
 | Level document | `BF_MapDB` `.bmap`: entities, assets, chunks, lights, hierarchy, entity assets, terrain, paged terrain tiles and post overrides. Sections are additive. | This is the current level document. Authoring still lives in `.blevel`. |
-| Extension data | `BF_Editor_Level` owns terrain regions, splat, deformation deltas, surface rules, post override, `LEVEL_SURFACE`/`LEVEL_BRUSH`, graph state, and `.bgraph` files. `.blevel` has sections for doc, terrain, splat, brushes, regions, terrain-extra, post and terrain-meta; brushes store per-brush texture. | Splines, generator records, prefab instances, layers and editor flags still need `.blevel` sections; decals are renderer-owned and not persisted. |
+| Extension data | `BF_Editor_Level` owns terrain regions, splat, deformation deltas, surface rules, post override, `LEVEL_SURFACE`/`LEVEL_BRUSH`, graph state, and `.bgraph` files. `.blevel` has sections for doc, terrain, splat, brushes, regions, terrain-extra, post, terrain-meta and brush flags; brushes store per-brush texture and hidden state. | Splines, generator records, prefab instances, layers and general editor flags still need `.blevel` sections; decals are renderer-owned and not persisted. |
 | Terrain | Heightfield with multiple regions, tiled/paged generation and async build, sculpt via deterministic deltas, splat layers, heightmap/graph sources, material `.bmat` + material graph, physics heightfield collider, micro-decal API, auto-LOD. Methods in `Document.odin`: Default (grid), Voxel, Marching_Cubes, Dual_Contour; only Default is implemented. | There is no RTIN module. Remaining authoring UI gaps are catalogued in §21.3. |
-| Brushes | `LEVEL_BRUSH` stores primitives / convex planes plus a per-brush `texture` string; `Brush.odin` derives world-space vertices, edges and faces, and implements private plane clip/split, convex subtract and `level_brush_from_planes` with headless tests. Panel can add Box/Cylinder/Stairs, with configurable cylinder sides and stair steps, and edits one selected brush's numeric position/rotation/size/param and material key with coalesced undo; Duplicate Brush(es) copies selected brushes with new stable IDs and grouped undo. Scene Hierarchy supports Shift/Ctrl brush multi-select, the shared gizmo translates/rotates/scales the selection about its centroid, and multi-brush delete is undoable. There are no persisted face/vertex records yet; clip/subtract/Convex/visibility have no UI. | Face/vertex records, union/intersect, clip/subtract UI, Convex creation, brush visibility, primitive viewport editing, mesh/collision output and the build pipeline are still pending. |
+| Brushes | `LEVEL_BRUSH` stores primitives / convex planes, a per-brush `texture` string and a persisted `hidden` flag; `Brush.odin` derives world-space vertices, edges and faces, implements plane clip/split, convex subtract, a Convex pyramid primitive, `level_brush_from_planes` and result recentring, with headless tests. Panel can add Box/Cylinder/Stairs/Convex, with configurable cylinder sides and stair steps, edits one selected brush's numeric position/rotation/size/param and material key with coalesced undo, duplicates selected brushes with new stable IDs, clips by a world axis/offset plane, subtracts other selected brushes from the first-selected target, and toggles visibility. Scene Hierarchy supports Shift/Ctrl brush multi-select, the shared gizmo translates/rotates/scales the selection about its centroid, and multi-brush delete is undoable. There are no persisted face/vertex records yet; union/intersect have no UI. | Face/vertex records, union/intersect, primitive viewport editing, mesh/collision output and the build pipeline are still pending. |
 | Hierarchy | `BF_Editor_Level/Hierarchy.odin` mirrors MapDB roots/children, merges an authored `Brushes` group, and shows component/system rows under entities with expansion persistence and Inspector focus routing. Terrain is a MapDB node with a `[T]` marker. | Still no layers, search/filter, spline/generator/prefab rows or entities mixed into the brush multi-selection; brush selection is extension-local. |
 | Inspector | `BF_Editor/selection.odin`: one MapDB entity, name, position, rotation, scale, model, chunk, render-model culling/LOD controls, plus schema-driven component/system sections with add pickers and authored undo. Host viewport selection supports Shift/Ctrl multi-select and grouped translation. Lights are exposed as a `light` legacy component with a builtin schema, so kind/colour/intensity/range/cone/cast-shadow edit through the generic Inspector sections with undo. | No material or render-model replacement editing and no parenting UI. `Map_DB_Service_ABI` exposes name/transform/parent, entity add/remove, and authored component/system records (add/set/get/remove component, archetype, system attachments); remaining gaps are tracked in §21.5. |
 | Tooltips | ABI v22: `UI_Widget_Service.set_tooltip` clones text into BF_UI and calls `GUI.Widget_Set_Tooltip`; `ui_tooltip` / `level_tip` wrappers cover Level panel sections, Mode combo, Scene Hierarchy, Inspector rows, environment/post/chunks/terrain/splat/sculpt/geometry controls, the viewport overlay (projection, active View button, transform, snap, Culling Bounds freeze), menus, Tools visibility rows and Asset Browser controls. | Per-debug-view popup row tooltips and inline transform/LOD labels remain nice-to-have gaps. |
@@ -211,10 +221,11 @@ identity of a generated item.
 - `.blevel` currently has sections 1–8: document ID state (`DOC`), active-region terrain
   (`TERRAIN`), splat (`SPLAT`), brushes with per-brush texture (`BRUSHES`), extra terrain
   regions (`REGIONS`), region metadata/brush sequence/surface rules/base heights
-  (`TERRAIN_EXTRA`), per-level post override (`POST`), and paged tiled-region metadata
-  (`TERRAIN_META`). Planned sections: splines, generator records, prefab instance records,
-  layers and editor-only flags. Add sections; do not append fields to existing sections
-  without a version bump.
+  (`TERRAIN_EXTRA`), per-level post override (`POST`), paged tiled-region metadata
+  (`TERRAIN_META`), and per-brush hidden flags in brush order (`BRUSH_FLAGS`). Planned
+  sections: splines, generator records, prefab instance records, layers and other
+  editor-only flags. Add sections; do not append fields to existing sections without a
+  version bump.
 - Generator and prefab objects are authoring records in `.blevel`; they are not MapDB anchor
   entities. The level extension merges them into its Hierarchy tab for selection and
   details.
@@ -309,9 +320,12 @@ Brush multi-select (Shift add / Ctrl toggle), shared-gizmo translate/rotate/scal
 the selection centroid, grouped transform undo and multi-brush delete undo have landed.
 Numeric brush fields (position, quaternion rotation, size, primitive parameter and material
 key), configurable cylinder sides/stair steps, and undoable brush duplication have landed.
-Persisted face/vertex records, clip/subtract and Convex UI, brush visibility, viewport
-primitive authoring, hollow, extrude/inset, CSG union/intersect and mesh/collision output
-are still pending.
+Clip/subtract UI, Convex primitive creation and persisted brush visibility have also
+landed: clip uses a world axis/offset plane and keep side, subtract replaces the
+first-selected target with convex fragments while cutters stay untouched, and fragments
+are recentred so the gizmo and numeric position stay correct. Persisted face/vertex
+records, viewport primitive authoring, hollow, extrude/inset, CSG union/intersect and
+mesh/collision output are still pending.
 
 ### Brush representation (locked: hybrid polygon + plane)
 
@@ -584,9 +598,11 @@ PCG can consume the socket query API for assembly.
 Current state: `BF_Editor/undo.odin` is a bounded command stack for MapDB entity
 operations and opaque extension commands. `Editor_Extension_Point` exposes
 `push_external_command` / `drop_external_commands`; `BF_Editor_Level/Undo.odin` records
-terrain strokes, splat strokes, brush add/remove, grouped brush transforms and multi-brush
-delete. Host multi-object translation and authored component/system edits use grouped undo
-commands. Decals push no undo command.
+terrain strokes, splat strokes, brush add/remove/duplicate, grouped brush
+properties/transforms/visibility, multi-brush delete and one replace command for
+clip/subtract result sets keyed by before/after indices and stable IDs. Host multi-object
+translation and authored component/system edits use grouped undo commands. Decals push no
+undo command.
 
 Remaining work:
 
@@ -685,9 +701,11 @@ Do not describe collision/LOD/streaming generation as if it already exists.
 - [done] Convex brush records, plane intersection and derived topology.
 - [done] Plane clip/split and convex subtract kernel, tested headlessly.
 - Hybrid face/vertex + plane brush records with stable face IDs, material and UV data.
-- Primitive creation, brush picking/selection, solid preview, grid/vertex snapping.
+- [done] Primitive creation (Box/Cylinder/Stairs/Convex), brush selection and solid preview;
+  viewport picking and grid/vertex snapping remain.
 - Vertex/edge/face editing, extrude/inset, hollow as convex wall brushes.
-- CSG union/intersect with diagnostics (subtract landed); output sets of convex brushes.
+- [done] Clip/subtract UI, persisted visibility and recentred convex results; CSG
+  union/intersect kernel with diagnostics remains, returning sets of convex brushes.
 - Brush-to-mesh and convex-collision conversion through the cook API.
 
 ### Phase 4 — Splines
@@ -899,9 +917,17 @@ controls.
 - [done] Brush texture/material assignment through the persisted `texture` field.
 - [done] Duplicate brush(es) with fresh stable IDs, byte-for-byte geometry/material copy,
   selection of the copies and grouped add-many undo.
-- Clip and Subtract (`level_brush_clip`, `level_brush_subtract` exist, no UI).
-- Convex brush creation (`level_brush_add_convex`; `.Convex` is not in `LEVEL_BRUSH_TYPES`).
-- Brush visibility.
+- [done] Clip and Subtract: the Geometry section clips selected brushes by a world
+  axis/offset plane (keep negative, positive or both) and subtracts the other selected
+  brushes from the first-selected target into convex fragments (cutters stay untouched),
+  replacing the target under one undo command; Stairs are reported unsupported.
+- [done] Convex brush creation: `.Convex` is in `LEVEL_BRUSH_TYPES` and Add Brush creates
+  a default pyramid convex plane set.
+- [done] Brush visibility: `LEVEL_BRUSH.hidden` is toggled for selected brushes with undo,
+  persisted in `.blevel` section 9 (`BRUSH_FLAGS`) and skipped by wire/solid previews;
+  Convex brushes hide the unused size field.
+- CSG union and intersect.
+- Persisted face/vertex records with stable face IDs, material and UV data.
 
 ### 21.5 Inspector
 
