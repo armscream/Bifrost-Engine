@@ -1,7 +1,7 @@
 package UI
 
 UI_WIDGET_SERVICE_NAME    :: "BF_UI.Widgets"
-UI_WIDGET_SERVICE_VERSION :: u32(29)
+UI_WIDGET_SERVICE_VERSION :: u32(30)
 
 UI_ICON_NONE :: u32(0)
 
@@ -292,6 +292,14 @@ UI_Graph_Port_Policy :: struct {
 
 UI_Widget_Graph_Configure :: proc "c" (user: rawptr, graph: u64, node: UI_Graph_Node_ID)
 
+UI_Widget_Graph_Node_Preview :: proc "c" (
+	user: rawptr,
+	graph: u64,
+	node: UI_Graph_Node_ID,
+	x, y, w, h: f32,
+	zoom: f32,
+)
+
 UI_Graph_Node_Type_Desc :: struct {
 	name:          [^]u8,
 	name_len:      u32,
@@ -317,6 +325,8 @@ UI_Graph_Node_Type_Desc :: struct {
 	configure:     UI_Widget_Graph_Configure,
 	configure_user: rawptr,
 	preview_size:  [2]f32,
+	preview:       UI_Widget_Graph_Node_Preview,
+	preview_user:  rawptr,
 }
 
 UI_Graph_Kind_Desc :: struct {
@@ -385,6 +395,29 @@ UI_Graph_Opts :: struct {
 	snap:         bool,
 }
 
+UI_Graph_Style :: struct {
+	title_height:           f32,
+	port_spacing:           f32,
+	port_size:              f32,
+	pin_ring_width:         f32,
+	corner_radius:          f32,
+	title_font_size:        f32,
+	pin_font_size:          f32,
+	config_font_size:       f32,
+	wire_width:             f32,
+	wire_glow_width:        f32,
+	arrow_size:             f32,
+	badge_height:           f32,
+	badge_padding:          f32,
+	node_shadow:            f32,
+	shadow_opacity:         f32,
+	lod_full_zoom:          f32,
+	lod_compact_zoom:       f32,
+	region_header_height:   f32,
+	region_padding:         f32,
+	region_title_font_size: f32,
+}
+
 UI_Graph_Inspector_Opts :: struct {
 	graph:         u64,
 	show_header:   bool,
@@ -409,6 +442,29 @@ UI_Graph_Selection :: struct {
 	node_count:   i32,
 	wire_count:   i32,
 	region_count: i32,
+}
+
+UI_Widget_Graph_Inspector_Applies :: proc "c" (
+	user: rawptr,
+	summary: ^UI_Graph_Selection,
+) -> bool
+
+UI_Widget_Graph_Inspector_Invoke :: proc "c" (
+	user: rawptr,
+	graph: u64,
+	summary: ^UI_Graph_Selection,
+)
+
+UI_Graph_Inspector_Action_Desc :: struct {
+	name:            [^]u8,
+	name_len:        u32,
+	label:           [^]u8,
+	label_len:       u32,
+	description:     [^]u8,
+	description_len: u32,
+	applies:         UI_Widget_Graph_Inspector_Applies,
+	invoke:          UI_Widget_Graph_Inspector_Invoke,
+	user:            rawptr,
 }
 
 // Custom widget classes. Hooks receive the same opaque packed widget handle the
@@ -457,6 +513,205 @@ UI_Custom_Key_Event :: struct {
 	mods:   u32,
 	repeat: bool,
 }
+
+UI_Widget_Type :: enum u32 {
+	Panel,
+	Button,
+	Label,
+	Image,
+	TextBox,
+	ScrollArea,
+	Split,
+	Tabs,
+	VBox,
+	HBox,
+	GridContainer,
+	MarginContainer,
+	CenterContainer,
+	PanelContainer,
+	ScrollContainer,
+	ScrollBar,
+	FlowContainer,
+	AspectRatioContainer,
+	TabContainer,
+	ColorRect,
+	TextureRect,
+	NinePatchRect,
+	ReferenceRect,
+	RichTextLabel,
+	ItemList,
+	Tree,
+	TabBar,
+	HSeparator,
+	VSeparator,
+	MenuBar,
+	CheckBox,
+	OptionButton,
+	MenuButton,
+	LinkButton,
+	HSlider,
+	VSlider,
+	SpinBox,
+	ProgressBar,
+	PopupMenu,
+	PopupPanel,
+	AcceptDialog,
+	ConfirmationDialog,
+	FileDialog,
+	Toast,
+	CommandPalette,
+	Rating,
+	Segmented,
+	ToggleSwitch,
+	ComboBox,
+	VirtualList,
+	DataTable,
+	DatePicker,
+	TimePicker,
+	ColorPicker,
+	EmojiPicker,
+	Accordion,
+	ContextMenu,
+	ChatInput,
+	SearchField,
+	NumberInput,
+	Tooltip,
+	Chart,
+	NodeGraph,
+	NodeGraphInspector,
+	Canvas,
+	FileViewer,
+	RichTextEditor,
+	VectorDrawing,
+	AudioPlayer,
+	Gizmo,
+	Gizmo3D,
+	AssetGrid,
+	SplitButton,
+}
+
+UI_Access_Role :: enum u32 {
+	None,
+	Group,
+	Panel,
+	Label,
+	Heading,
+	Button,
+	Toggle_Button,
+	Check_Box,
+	Radio_Button,
+	Text_Input,
+	Password_Input,
+	Search_Input,
+	Number_Input,
+	Slider,
+	Spin_Box,
+	Progress_Bar,
+	Combo_Box,
+	List,
+	List_Item,
+	Tree,
+	Tree_Item,
+	Table,
+	Menu,
+	Menu_Bar,
+	Menu_Item,
+	Tab,
+	Tab_List,
+	Dialog,
+	Window,
+	Tooltip,
+	Status,
+	Image,
+	Link,
+	Separator,
+	Scroll_Bar,
+	Canvas,
+	Chart,
+	Custom,
+}
+
+UI_ACCESS_STATE_DISABLED :: u32(1 << 0)
+UI_ACCESS_STATE_HIDDEN :: u32(1 << 1)
+UI_ACCESS_STATE_FOCUSED :: u32(1 << 2)
+UI_ACCESS_STATE_SELECTED :: u32(1 << 3)
+UI_ACCESS_STATE_EXPANDED :: u32(1 << 4)
+UI_ACCESS_STATE_CHECKED :: u32(1 << 5)
+UI_ACCESS_STATE_PRESSED :: u32(1 << 6)
+UI_ACCESS_STATE_REQUIRED :: u32(1 << 7)
+UI_ACCESS_STATE_READ_ONLY :: u32(1 << 8)
+UI_ACCESS_STATE_MULTILINE :: u32(1 << 9)
+UI_ACCESS_STATE_HAS_POPUP :: u32(1 << 10)
+UI_ACCESS_STATE_EDITABLE :: u32(1 << 11)
+UI_ACCESS_STATE_BUSY :: u32(1 << 12)
+UI_ACCESS_STATE_INVALID :: u32(1 << 13)
+
+UI_Access_Value :: struct {
+	text:     [^]u8,
+	text_len: u32,
+	number:   f64,
+	min:      f64,
+	max:      f64,
+	step:     f64,
+	percent:  f32,
+}
+
+UI_Access_Info :: struct {
+	role:            UI_Access_Role,
+	name:            [^]u8,
+	name_len:        u32,
+	description:     [^]u8,
+	description_len: u32,
+	value:           UI_Access_Value,
+	states:          u32,
+	role_set:        bool,
+	name_set:        bool,
+	value_set:       bool,
+}
+
+UI_Custom_Signal_Value_Kind :: enum u32 {
+	None,
+	Bool,
+	Int,
+	Float,
+	Vec2,
+	Vec3,
+	Colour,
+	String,
+}
+
+UI_Custom_Signal_Value :: struct {
+	kind:        UI_Custom_Signal_Value_Kind,
+	bool_value:  bool,
+	int_value:   i32,
+	float_value: f32,
+	vec2:        [2]f32,
+	vec3:        [3]f32,
+	colour:      [4]f32,
+	text:        [^]u8,
+	text_len:    u32,
+}
+
+UI_Widget_Custom_Signal :: proc "c" (
+	user: rawptr,
+	widget: u64,
+	value: ^UI_Custom_Signal_Value,
+)
+
+UI_Widget_Custom_Access :: proc "c" (
+	user: rawptr,
+	widget: u64,
+	info: ^UI_Access_Info,
+)
+
+UI_Widget_Custom_Scene_Constructor :: proc "c" (
+	user: rawptr,
+	parent: u64,
+	name: [^]u8,
+	name_len: u32,
+	text: [^]u8,
+	text_len: u32,
+) -> u64
 
 UI_Widget_Custom_Construct :: proc "c" (user: rawptr, widget: u64)
 UI_Widget_Custom_Destroy :: proc "c" (user: rawptr, widget: u64)
@@ -508,6 +763,7 @@ UI_Custom_Widget_Hooks :: struct {
 	key:           UI_Widget_Custom_Key,
 	text_input:    UI_Widget_Custom_Text_Input,
 	hit_test:      UI_Widget_Custom_Hit_Test,
+	access:        UI_Widget_Custom_Access,
 }
 
 UI_Custom_Widget_Class_Desc :: struct {
@@ -519,6 +775,12 @@ UI_Custom_Widget_Class_Desc :: struct {
 	interactive:      bool,
 	focus_ring:       bool,
 	owns_children:    bool,
+	base_type:        UI_Widget_Type,
+	signals:          [^]UI_Widget_String,
+	signal_count:     u32,
+	access_role:      UI_Access_Role,
+	constructor:      UI_Widget_Custom_Scene_Constructor,
+	constructor_user: rawptr,
 }
 
 UI_TABLE_SORT_NONE       :: u32(0)
@@ -2590,6 +2852,24 @@ UI_Widget_Service :: struct {
 		name: [^]u8,
 		name_len: u32,
 	) -> bool,
+	node_graph_set_style: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		style: ^UI_Graph_Style,
+	),
+	node_graph_get_style: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		out: ^UI_Graph_Style,
+	) -> bool,
+	node_graph_register_inspector_action: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		desc: ^UI_Graph_Inspector_Action_Desc,
+	) -> bool,
 
 	register_custom_class: proc(
 		instance: rawptr,
@@ -2669,4 +2949,28 @@ UI_Widget_Service :: struct {
 		widget: u64,
 	) -> bool,
 	custom_release_pointer: proc(instance: rawptr, ctx_raw: rawptr),
+	custom_connect_signal: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		name: [^]u8,
+		name_len: u32,
+		callback: UI_Widget_Custom_Signal,
+		user: rawptr,
+	) -> bool,
+	custom_disconnect_signal: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		name: [^]u8,
+		name_len: u32,
+	),
+	custom_emit_signal: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		name: [^]u8,
+		name_len: u32,
+		value: ^UI_Custom_Signal_Value,
+	),
 }

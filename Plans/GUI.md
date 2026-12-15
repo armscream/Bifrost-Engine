@@ -707,6 +707,60 @@ the frame-buffer flushes now cover only the written range.
   callbacks/policy/inspector/serialization and custom widget construct, measure,
   click, key, text, content rect and destroy lifecycles.
 
+## Wave 14 — remaining facade surfaces
+
+### 44. Node graph previews, style overrides and inspector actions
+
+- `UI_Graph_Node_Type_Desc` carries a `preview` callback and `preview_user`
+  pointer; the facade routes previews through a per-graph, per-type binding and
+  passes the node handle, body rect and zoom. Re-registering a type with a nil
+  preview clears the binding.
+- `node_graph_set_style` / `node_graph_get_style` map `UI_Graph_Style` onto
+  CalcUI's per-graph metric overrides (zero fields keep the theme value).
+- `node_graph_register_inspector_action` takes a `UI_Graph_Inspector_Action_Desc`
+  with name/label/description, optional applies and invoke C callbacks and one
+  user pointer. CalcUI's `Graph_Inspector_Action` now carries `user_data` into
+  its `applies` and `invoke` callbacks, so built-in and facade actions share the
+  same path. The facade owns and replaces action strings per graph.
+
+### 45. Custom widget class extensions
+
+- `UI_Custom_Widget_Class_Desc` gains `base_type` (`UI_Widget_Type`),
+  `signals`/`signal_count`, `access_role` (`UI_Access_Role`), and a scene
+  constructor hook with a user pointer; `UI_Custom_Widget_Hooks` gains an
+  `access` metadata hook receiving a `UI_Access_Info` mirror.
+- CalcUI's `Widget_Class_Desc` supports a data-carrying `constructor_data` /
+  `constructor_user` pair; scene loading and saving use it like `constructor`.
+- `custom_connect_signal`, `custom_disconnect_signal` and `custom_emit_signal`
+  expose named class signals to C hooks. CalcUI's `Widget_Connect_User` binds a
+  user pointer to a signal callback; payloads marshal bool/int/float/vec2/vec3,
+  colour and string values. Bindings are freed on disconnect, widget destroy and
+  context destroy.
+- Tests: BF_UI's `tests_widgets` covers node previews, style round-trips and
+  custom inspector actions, plus class base types, signal connect/emit/
+  disconnect, accessibility role/metadata and a scene constructor round-trip.
+
+## Files touched (Wave 14)
+
+| File | Change |
+| --- | --- |
+| `Engine/src/Core/UI/ui_widgets.odin` | v30 facade ABI: node preview/style/action entries and custom widget class, signal, access and constructor entries |
+| `Engine/src/Modules/BF_UI/CalcUI/src/GUI/Core/class.odin` | data-carrying scene constructors and `Widget_Connect_User` |
+| `Engine/src/Modules/BF_UI/CalcUI/src/GUI/Widgets/scene.odin` | call `constructor_data` when present |
+| `Engine/src/Modules/BF_UI/CalcUI/src/GUI/Widgets/scene_save.odin` | recognise `constructor_data` as a class constructor |
+| `Engine/src/Modules/BF_UI/CalcUI/src/GUI/NodeGraph/api.odin` | inspector action `user_data` for applies/invoke |
+| `Engine/src/Modules/BF_UI/CalcUI/src/GUI/NodeGraph/widget.odin` | built-in inspector action signatures |
+| `Engine/src/Modules/BF_UI/CalcUI/src/GUI/api.odin` | re-export scene constructor data and user signal connection |
+| `Engine/src/Modules/BF_UI/CalcUI/src/GUI/Widgets/deps.odin` | re-export the new class/signal names |
+| `Engine/src/Modules/BF_UI/CalcUI/docs/extending.md` | document class type, access role, user signals and data-carrying constructors |
+| `Engine/src/Modules/BF_UI/CalcUI/docs/accessibility.md` | document class `access_role` |
+| `Engine/src/Modules/BF_UI/CalcUI/docs/node-graph.md` | document previews, graph style and action user data |
+| `Engine/src/Modules/BF_UI/CalcUI/docs/widgets.md` | document user signal connections and class signals |
+| `Engine/src/Modules/BF_UI/Context.odin` | preview/action/signal bindings and class constructor/access/signal ownership |
+| `Engine/src/Modules/BF_UI/Widgets.odin` | Wave 14 facade implementation and vtable entries |
+| `Engine/src/Modules/BF_UI/tests_widgets.odin` | Wave 14 node graph and custom widget tests |
+| `Engine/src/Modules/BF_UI/README.md` | Wave 14 facade coverage status |
+
 ## Files touched (Wave 13)
 
 | File | Change |
@@ -894,6 +948,14 @@ the frame-buffer flushes now cover only the written range.
 
 ## Validation
 
+- Wave 14: `odin check src/GUI -no-entry-point` and `odin check src/Tests
+  -no-entry-point` pass in CalcUI; `odin test src/Tests
+  -define:ODIN_TEST_THREADS=1` passes all 36 tests. `odin check
+  Engine/src/Modules/BF_UI -no-entry-point` passes and `odin test
+  Engine/src/Modules/BF_UI -define:ODIN_TEST_THREADS=1` passes all 18 tests,
+  including the Wave 14 preview, style, inspector action, custom signal,
+  accessibility and scene constructor cases with no leak or bad-free reports.
+  No interactive editor run or GPU draw was performed for these items.
 - Wave 13: `odin check Engine/src/Modules/BF_UI -no-entry-point` passes and
   `odin test Engine/src/Modules/BF_UI -define:ODIN_TEST_THREADS=1` passes all 17
   tests, including the new node graph and custom widget facade cases (no leak or
@@ -988,17 +1050,38 @@ the frame-buffer flushes now cover only the written range.
 
 ## Caveats from this wave
 
+- Wave 14 node previews are looked up by graph model and node type name; a
+  re-registered type with a nil preview clears the callback. `UI_Graph_Style`
+  exposes the override fields only, not CalcUI's resolved metrics, and a zero
+  field keeps the theme value. Custom inspector action callbacks receive the
+  selection kind and counts in `UI_Graph_Selection`, not the summary title and
+  node type; action bindings and strings live until context destroy (replacing
+  an action frees its previous strings), and destroying a graph widget leaves
+  its action bindings allocated until context destroy. `UI_Widget_Type`,
+  `UI_Access_Role` and access state bits mirror CalcUI's enum order and must be
+  updated if CalcUI changes them.
+- Wave 14 custom class signals are declared on the class and connected/emitted
+  through the facade; signal payload types outside bool/int/float/vec2/vec3,
+  colour and string arrive as `None`. Custom class access hooks borrow any name,
+  description or value text pointers the hook writes, and CalcUI relations are
+  not exposed through the ABI. A custom scene constructor callback returns the
+  packed widget handle and should allocate through the active host context; an
+  Odin `proc "c"` callback that calls facade methods must restore that context
+  itself. CalcUI classes still describe hooks and user pointers only for
+  facade-registered classes; the full CalcUI custom class surface remains
+  available directly.
 - Wave 13 NodeGraph callbacks (node/wire double-click, connect-failed), type
   configure hooks and connection-policy callbacks all carry a consumer user
   pointer and look up the facade context from the CalcUI GUI. Node-type previews,
   custom inspector action registration, custom scene constructors and graph
-  style overrides are still CalcUI-only. `node_graph_set_callbacks` clears any
-  callback not supplied in the current call.
-- Wave 13 custom widget classes expose the core hooks but not CalcUI's custom
-  signals, accessibility metadata hook, scene constructor or class type override;
-  custom widgets still default to the `.Panel` widget type. Hook callbacks draw
-  through the facade's `custom_draw_*` helpers, and a widget left alive at context
-  destroy has its destroy hook run before CalcUI shuts the tree down.
+  style overrides were still CalcUI-only until Wave 14. `node_graph_set_callbacks`
+  clears any callback not supplied in the current call.
+- Wave 13 custom widget classes exposed the core hooks before Wave 14 added
+  custom signals, the accessibility metadata hook, scene constructors and the
+  class type override; custom widgets still default to the `.Panel` widget type
+  unless `base_type` asks otherwise. Hook callbacks draw through the facade's
+  `custom_draw_*` helpers, and a widget left alive at context destroy has its
+  destroy hook run before CalcUI shuts the tree down.
 - Partial repaint still requires a visual-only change. Layout, arrangement,
   theme, hit-test and float changes invalidate the draw list, so those frames
   repaint the whole layer. Direct-path frames (glass, `BF_UI_LAYER=0`) always
@@ -1119,7 +1202,9 @@ the frame-buffer flushes now cover only the written range.
   image-rect open surface is closed by Waves 9-10, with the pickers, palette,
   chat and dialog surface closed by Wave 11, the remaining heavy widgets closed by
   Wave 12, and the NodeGraph package/inspector plus custom-widget classes closed
-  by Wave 13. The remaining CalcUI-only surfaces are NodeGraph node previews,
-  custom inspector action registration and custom widget signals/accessibility
-  hooks. `data_table_clear_rows` only clears the table's own rows; a table fed by
-  a custom `Table_Source` keeps its source data.
+  by Wave 13. Wave 14 closes the remaining CalcUI-only surfaces: NodeGraph
+  node previews, graph style overrides, custom inspector action registration,
+  and custom widget base types, named signals, accessibility metadata and scene
+  constructors. `data_table_clear_rows` only clears the table's own rows; a table
+  fed by a custom `Table_Source` keeps its source data, and hosts with a custom
+  `List_Source` still pass it through CalcUI directly.
