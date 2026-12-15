@@ -1,7 +1,16 @@
 package UI
 
 UI_WIDGET_SERVICE_NAME    :: "BF_UI.Widgets"
-UI_WIDGET_SERVICE_VERSION :: u32(24)
+UI_WIDGET_SERVICE_VERSION :: u32(25)
+
+UI_ICON_NONE :: u32(0)
+
+UI_Toast_Kind :: enum u32 {
+	Info,
+	Success,
+	Warning,
+	Error,
+}
 
 UI_Asset_Kind :: enum u32 {
 	File,
@@ -122,6 +131,7 @@ UI_Menu_Item :: struct {
 	text:     [^]u8,
 	text_len: u32,
 	flags:    u32,
+	icon:     u32, // UI_ICON_NONE, or a texture from create_texture
 }
 
 UI_Widget_Selected :: proc "c" (user: rawptr, widget: u64, index: i32)
@@ -628,6 +638,7 @@ UI_Widget_Service :: struct {
 		text: [^]u8,
 		text_len: u32,
 		flags: u32,
+		icon: u32,
 	),
 	context_menu_clear: proc(instance: rawptr, ctx_raw: rawptr, widget: u64),
 	context_menu_open: proc(
@@ -701,4 +712,182 @@ UI_Widget_Service :: struct {
 	menu_button_select: proc(instance: rawptr, ctx_raw: rawptr, widget: u64, index: i32),
 	menu_button_is_open: proc(instance: rawptr, ctx_raw: rawptr, widget: u64) -> bool,
 	menu_button_selected: proc(instance: rawptr, ctx_raw: rawptr, widget: u64) -> i32,
+
+	create_texture: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		pixels: [^]u8,
+		width, height: i32,
+	) -> u32,
+	destroy_texture: proc(instance: rawptr, ctx_raw: rawptr, texture: u32),
+
+	make_toggle_switch: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		parent: u64,
+		name: [^]u8,
+		name_len: u32,
+		offsets: [4]f32,
+		text: [^]u8,
+		text_len: u32,
+		style: ^UI_Widget_Style,
+		on: bool,
+	) -> u64,
+
+	make_progress_bar: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		parent: u64,
+		name: [^]u8,
+		name_len: u32,
+		offsets: [4]f32,
+		style: ^UI_Widget_Style,
+		value, max: f32,
+	) -> u64,
+	get_progress_bar: proc(instance: rawptr, ctx_raw: rawptr, widget: u64) -> f32,
+	set_progress_bar: proc(instance: rawptr, ctx_raw: rawptr, widget: u64, value: f32),
+
+	make_spin_box: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		parent: u64,
+		name: [^]u8,
+		name_len: u32,
+		offsets: [4]f32,
+		style: ^UI_Widget_Style,
+		value, min, max, step: f32,
+	) -> u64,
+	get_spin_box: proc(instance: rawptr, ctx_raw: rawptr, widget: u64) -> f32,
+	set_spin_box: proc(instance: rawptr, ctx_raw: rawptr, widget: u64, value: f32),
+
+	make_number_input: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		parent: u64,
+		name: [^]u8,
+		name_len: u32,
+		offsets: [4]f32,
+		style: ^UI_Widget_Style,
+		value, min, max, step: f32,
+	) -> u64,
+	get_number_input: proc(instance: rawptr, ctx_raw: rawptr, widget: u64) -> f32,
+	set_number_input: proc(instance: rawptr, ctx_raw: rawptr, widget: u64, value: f32),
+
+	make_rating: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		parent: u64,
+		name: [^]u8,
+		name_len: u32,
+		offsets: [4]f32,
+		style: ^UI_Widget_Style,
+		value, max: f32,
+		mark: [^]u8,
+		mark_len: u32,
+	) -> u64,
+	get_rating: proc(instance: rawptr, ctx_raw: rawptr, widget: u64) -> f32,
+	set_rating: proc(instance: rawptr, ctx_raw: rawptr, widget: u64, value: f32),
+
+	make_option_button: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		parent: u64,
+		name: [^]u8,
+		name_len: u32,
+		offsets: [4]f32,
+		style: ^UI_Widget_Style,
+		items: [^]UI_Widget_String,
+		item_count: u32,
+	) -> u64,
+	make_item_list: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		parent: u64,
+		name: [^]u8,
+		name_len: u32,
+		offsets: [4]f32,
+		style: ^UI_Widget_Style,
+		items: [^]UI_Widget_String,
+		item_count: u32,
+	) -> u64,
+	item_list_count: proc(instance: rawptr, ctx_raw: rawptr, widget: u64) -> i32,
+	item_list_text: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		index: i32,
+		out: [^]u8,
+		capacity: u32,
+	) -> u32,
+	item_list_add: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		text: [^]u8,
+		text_len: u32,
+	) -> i32,
+	item_list_remove: proc(instance: rawptr, ctx_raw: rawptr, widget: u64, index: i32),
+
+	make_segmented: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		parent: u64,
+		name: [^]u8,
+		name_len: u32,
+		offsets: [4]f32,
+		style: ^UI_Widget_Style,
+		items: [^]UI_Widget_String,
+		item_count: u32,
+	) -> u64,
+	segmented_count: proc(instance: rawptr, ctx_raw: rawptr, widget: u64) -> i32,
+
+	make_accordion: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		parent: u64,
+		name: [^]u8,
+		name_len: u32,
+		style: ^UI_Widget_Style,
+	) -> u64,
+	accordion_set_open: proc(instance: rawptr, ctx_raw: rawptr, widget: u64, index: i32),
+	accordion_open_section: proc(instance: rawptr, ctx_raw: rawptr, widget: u64) -> i32,
+
+	make_toast: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		parent: u64,
+		name: [^]u8,
+		name_len: u32,
+		style: ^UI_Widget_Style,
+		text: [^]u8,
+		text_len: u32,
+		kind: UI_Toast_Kind,
+		duration: f32,
+	) -> u64,
+	toast_show: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		text: [^]u8,
+		text_len: u32,
+		kind: UI_Toast_Kind,
+		duration: f32,
+	),
+	toast_is_visible: proc(instance: rawptr, ctx_raw: rawptr, widget: u64) -> bool,
+
+	make_link_button: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		parent: u64,
+		name: [^]u8,
+		name_len: u32,
+		offsets: [4]f32,
+		text: [^]u8,
+		text_len: u32,
+		link: [^]u8,
+		link_len: u32,
+		style: ^UI_Widget_Style,
+		on_activated: UI_Widget_Pressed,
+		user: rawptr,
+	) -> u64,
 }
