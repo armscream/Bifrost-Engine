@@ -1,7 +1,7 @@
 package UI
 
 UI_WIDGET_SERVICE_NAME    :: "BF_UI.Widgets"
-UI_WIDGET_SERVICE_VERSION :: u32(31)
+UI_WIDGET_SERVICE_VERSION :: u32(32)
 
 UI_ICON_NONE :: u32(0)
 
@@ -614,6 +614,39 @@ UI_Widget_Type :: enum u32 {
 	SplitButton,
 }
 
+UI_Mouse_Filter :: enum u32 {
+	Stop,
+	Pass,
+	Ignore,
+}
+
+UI_Focus_Mode :: enum u32 {
+	None,
+	Click,
+	All,
+}
+
+UI_Clip_Contents :: enum u32 {
+	Default,
+	On,
+	Off,
+}
+
+UI_Layout_Direction :: enum u32 {
+	Inherit,
+	Locale,
+	LTR,
+	RTL,
+}
+
+UI_Dirty_Kind :: enum u32 {
+	Measure,
+	Arrange,
+	Visual,
+	Hit,
+	Theme,
+}
+
 UI_Access_Role :: enum u32 {
 	None,
 	Group,
@@ -669,6 +702,19 @@ UI_ACCESS_STATE_HAS_POPUP :: u32(1 << 10)
 UI_ACCESS_STATE_EDITABLE :: u32(1 << 11)
 UI_ACCESS_STATE_BUSY :: u32(1 << 12)
 UI_ACCESS_STATE_INVALID :: u32(1 << 13)
+
+UI_Access_Relation :: enum u32 {
+	Labelled_By,
+	Described_By,
+	Controls,
+	Controlled_By,
+	Flow_To,
+	Flow_From,
+	Required_By,
+	Required_For,
+	Details,
+	Details_For,
+}
 
 UI_Access_Value :: struct {
 	text:     [^]u8,
@@ -820,6 +866,100 @@ UI_NINE_PATCH_CENTRE_DISABLED :: u32(2)
 
 UI_Slider_Opts :: struct {
 	min, max, value, step: f32
+}
+
+UI_Text_Rules :: struct {
+	max_length:  i32,
+	min_length:  i32,
+	allowed:     [^]u8,
+	allowed_len: u32,
+	pattern:     [^]u8,
+	pattern_len: u32,
+}
+
+UI_Animation_Property :: enum u32 {
+	None,
+	Background,
+	Border,
+	Shadow,
+	Shadow_Spread,
+	Shadow_Inset,
+	Opacity,
+	Width,
+	Height,
+	Position,
+}
+
+UI_Animation_Easing :: enum u32 {
+	Linear,
+	In_Quad,
+	Out_Quad,
+	In_Out_Quad,
+	In_Cubic,
+	Out_Cubic,
+	In_Out_Cubic,
+	In_Sine,
+	Out_Sine,
+	In_Out_Sine,
+	Smooth,
+}
+
+UI_Animation_State :: enum u32 {
+	Delayed,
+	Running,
+	Paused,
+	Completed,
+	Cancelled,
+}
+
+UI_Animation_Value_Kind :: enum u32 {
+	None,
+	Scalar,
+	Vector,
+	Colour,
+}
+
+UI_Animation_Value :: struct {
+	kind:   UI_Animation_Value_Kind,
+	scalar: f32,
+	vector: [2]f32,
+	colour: [4]f32,
+}
+
+UI_Animation_Complete :: proc "c" (
+	user: rawptr,
+	animation: u64,
+	widget: u64,
+	value: ^UI_Animation_Value,
+)
+
+UI_Animation_Desc :: struct {
+	target:      u64,
+	property:    UI_Animation_Property,
+	from:        UI_Animation_Value,
+	to:          UI_Animation_Value,
+	duration:    f32,
+	delay:       f32,
+	easing:      UI_Animation_Easing,
+	repeat:      i32,
+	ping_pong:   bool,
+	on_complete: UI_Animation_Complete,
+	user:        rawptr,
+}
+
+UI_Animation_Info :: struct {
+	target:     u64,
+	property:   UI_Animation_Property,
+	from:       UI_Animation_Value,
+	to:         UI_Animation_Value,
+	value:      UI_Animation_Value,
+	elapsed:    f32,
+	duration:   f32,
+	delay_left: f32,
+	easing:     UI_Animation_Easing,
+	state:      UI_Animation_State,
+	repeat:     i32,
+	ping_pong:  bool,
 }
 
 UI_MOD_SHIFT :: u32(1 << 0)
@@ -3072,4 +3212,182 @@ UI_Widget_Service :: struct {
 		widget: u64,
 		source: ^UI_List_Source,
 	),
+
+	// Wave 16: widget state, focus/pointer, accessibility and animations.
+	set_max_size: proc(instance: rawptr, ctx_raw: rawptr, widget: u64, w, h: f32),
+	set_anchors: proc(instance: rawptr, ctx_raw: rawptr, widget: u64, anchors: [4]f32),
+	set_absolute: proc(instance: rawptr, ctx_raw: rawptr, widget: u64, absolute: bool),
+	set_opacity: proc(instance: rawptr, ctx_raw: rawptr, widget: u64, opacity: f32),
+	set_z_index: proc(instance: rawptr, ctx_raw: rawptr, widget: u64, z_index: i32),
+	set_mouse_filter: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		filter: UI_Mouse_Filter,
+	),
+	set_focus_mode: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		mode: UI_Focus_Mode,
+	),
+	set_tab_index: proc(instance: rawptr, ctx_raw: rawptr, widget: u64, index: i32),
+	set_clip_contents: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		clip: UI_Clip_Contents,
+	),
+	set_draggable: proc(instance: rawptr, ctx_raw: rawptr, widget: u64, draggable: bool),
+	set_interactive: proc(instance: rawptr, ctx_raw: rawptr, widget: u64, interactive: bool),
+	set_variation: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		text: [^]u8,
+		text_len: u32,
+	),
+	set_use_theme: proc(instance: rawptr, ctx_raw: rawptr, widget: u64, use_theme: bool),
+	set_layout_direction: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		direction: UI_Layout_Direction,
+	),
+	set_separation: proc(instance: rawptr, ctx_raw: rawptr, widget: u64, separation: f32),
+	set_stretch_ratio: proc(instance: rawptr, ctx_raw: rawptr, widget: u64, ratio: f32),
+	set_shrink_weight: proc(instance: rawptr, ctx_raw: rawptr, widget: u64, weight: f32),
+	set_name: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		name: [^]u8,
+		name_len: u32,
+	),
+	set_parent: proc(instance: rawptr, ctx_raw: rawptr, widget: u64, parent: u64),
+	set_style: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		style: ^UI_Widget_Style,
+	),
+	set_text_rules: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		rules: ^UI_Text_Rules,
+	),
+
+	widget_free: proc(instance: rawptr, ctx_raw: rawptr, widget: u64) -> bool,
+	widget_alive: proc(instance: rawptr, ctx_raw: rawptr, widget: u64) -> bool,
+	widget_enabled: proc(instance: rawptr, ctx_raw: rawptr, widget: u64) -> bool,
+	widget_child_count: proc(instance: rawptr, ctx_raw: rawptr, widget: u64) -> i32,
+	widget_child: proc(instance: rawptr, ctx_raw: rawptr, widget: u64, index: i32) -> u64,
+	widget_rect: proc(instance: rawptr, ctx_raw: rawptr, widget: u64, out: [^]f32) -> bool,
+	widget_content_rect: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		out: [^]f32,
+	) -> bool,
+	widget_measure_at_width: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		width: f32,
+		out: ^[2]f32,
+	) -> bool,
+	widget_is_dirty: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		kind: UI_Dirty_Kind,
+	) -> bool,
+	widget_hit_test: proc(instance: rawptr, ctx_raw: rawptr, widget: u64, x, y: f32) -> u64,
+
+	set_focus: proc(instance: rawptr, ctx_raw: rawptr, widget: u64) -> bool,
+	clear_focus: proc(instance: rawptr, ctx_raw: rawptr),
+	widget_has_focus: proc(instance: rawptr, ctx_raw: rawptr, widget: u64) -> bool,
+	capture_pointer: proc(instance: rawptr, ctx_raw: rawptr, widget: u64) -> bool,
+	release_pointer: proc(instance: rawptr, ctx_raw: rawptr),
+	captured_pointer: proc(instance: rawptr, ctx_raw: rawptr) -> u64,
+	event_handled: proc(instance: rawptr, ctx_raw: rawptr),
+
+	set_access_role: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		role: UI_Access_Role,
+	),
+	set_access_name: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		name: [^]u8,
+		name_len: u32,
+	),
+	set_access_description: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		description: [^]u8,
+		description_len: u32,
+	),
+	set_access_value: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		value: ^UI_Access_Value,
+	),
+	set_access_state: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		state: u32,
+		on: bool,
+	),
+	set_access_relation: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		relation: UI_Access_Relation,
+		target: u64,
+	),
+	clear_access_relation: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		relation: UI_Access_Relation,
+		target: u64,
+	),
+
+	animation_start: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		desc: ^UI_Animation_Desc,
+	) -> u64,
+	animation_stop: proc(instance: rawptr, ctx_raw: rawptr, animation: u64) -> bool,
+	animation_cancel: proc(instance: rawptr, ctx_raw: rawptr, animation: u64) -> bool,
+	animation_stop_target: proc(instance: rawptr, ctx_raw: rawptr, widget: u64) -> i32,
+	animation_pause: proc(instance: rawptr, ctx_raw: rawptr, animation: u64) -> bool,
+	animation_resume: proc(instance: rawptr, ctx_raw: rawptr, animation: u64) -> bool,
+	animation_reverse: proc(instance: rawptr, ctx_raw: rawptr, animation: u64) -> bool,
+	animation_clear: proc(instance: rawptr, ctx_raw: rawptr),
+	animation_count: proc(instance: rawptr, ctx_raw: rawptr) -> i32,
+	animation_any_active: proc(instance: rawptr, ctx_raw: rawptr) -> bool,
+	animation_is_active: proc(instance: rawptr, ctx_raw: rawptr, animation: u64) -> bool,
+	animation_info: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		animation: u64,
+		out: ^UI_Animation_Info,
+	) -> bool,
+	animation_value: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		animation: u64,
+		out: ^UI_Animation_Value,
+	) -> bool,
+	animation_state: proc(instance: rawptr, ctx_raw: rawptr, animation: u64) -> i32,
+	animation_ease: proc(instance: rawptr, easing: UI_Animation_Easing, t: f32) -> f32,
 }

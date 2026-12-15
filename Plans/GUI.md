@@ -778,6 +778,65 @@ the frame-buffer flushes now cover only the written range.
   item list, tooltip lifecycle, chart label replacement and graph-action
   pruning; `tests_multi_window` checks `wants_pointer`.
 
+## Wave 16 — widget state, focus/pointer, accessibility and animation facade
+
+### 49. Widget properties and lifecycle
+
+- `UI_Widget_Service` (v32) exposes the remaining per-widget state controls:
+  `set_max_size`, `set_anchors`, `set_absolute`, `set_opacity`, `set_z_index`,
+  `set_mouse_filter`, `set_focus_mode`, `set_tab_index`, `set_clip_contents`,
+  `set_draggable`, `set_interactive`, `set_variation`, `set_use_theme`,
+  `set_layout_direction`, `set_separation`, `set_stretch_ratio`,
+  `set_shrink_weight`, `set_name`, `set_parent`, `set_style` and
+  `set_text_rules`. `UI_Mouse_Filter`, `UI_Focus_Mode`, `UI_Clip_Contents`,
+  `UI_Layout_Direction`, `UI_Dirty_Kind` and `UI_Text_Rules` mirror CalcUI's
+  enums and struct without exposing its core package.
+- `widget_free` releases the facade-owned text, item, source, callback and
+  graph bindings for the whole subtree before CalcUI destroys it; custom
+  widget destroy hooks still run through CalcUI. `widget_alive`,
+  `widget_enabled`, `widget_child_count`, `widget_child`, `widget_rect`,
+  `widget_content_rect`, `widget_measure_at_width`, `widget_is_dirty` and
+  `widget_hit_test` cover the matching lifecycle and geometry queries.
+
+### 50. Focus, pointer and event control
+
+- `set_focus`, `clear_focus` and `widget_has_focus` wrap CalcUI's focus API;
+  `capture_pointer`, `release_pointer`, `captured_pointer` and `event_handled`
+  expose pointer capture and event consumption to facade-only consumers.
+
+### 51. Accessibility widget setters
+
+- `set_access_role`, `set_access_name`, `set_access_description`,
+  `set_access_value`, `set_access_state`, `set_access_relation` and
+  `clear_access_relation` write the per-widget accessibility metadata that
+  Wave 14 previously only exposed through custom-class hooks.
+
+### 52. Animation facade
+
+- `UI_Animation_Property`, `UI_Animation_Easing`, `UI_Animation_State`,
+  `UI_Animation_Value`, `UI_Animation_Desc` and `UI_Animation_Info` mirror
+  CalcUI's tween system. `animation_start`, `_stop`, `_cancel`,
+  `_stop_target`, `_pause`, `_resume`, `_reverse`, `_clear`, `_count`,
+  `_any_active`, `_is_active`, `_info`, `_value`, `_state` and `_ease` cover
+  the animation surface.
+- Completion callbacks are routed through one binding per animation stored on
+  the context. A binding is freed when the animation completes, is stopped,
+  cleared, its target is freed, or when the per-frame prune sees it gone;
+  context destroy frees anything left.
+- Tests: BF_UI's `tests_widgets` adds widget-state/query/focus/pointer/
+  accessibility/free coverage and animation lifecycle/callback/easing
+  coverage.
+
+## Files touched (Wave 16)
+
+| File | Change |
+| --- | --- |
+| `Engine/src/Core/UI/ui_widgets.odin` | v32 facade ABI: widget state/queries/focus/pointer, accessibility setters and animation entries |
+| `Engine/src/Modules/BF_UI/Context.odin` | animation completion bindings and context cleanup |
+| `Engine/src/Modules/BF_UI/Widgets.odin` | Wave 16 implementation, animation trampoline and per-frame binding prune |
+| `Engine/src/Modules/BF_UI/tests_widgets.odin` | Wave 16 widget-state and animation tests |
+| `Engine/src/Modules/BF_UI/README.md` | Wave 16 facade coverage status |
+
 ## Files touched (Wave 15)
 
 | File | Change |
@@ -1006,6 +1065,13 @@ the frame-buffer flushes now cover only the written range.
 
 ## Validation
 
+- Wave 16: `odin check Engine/src/Core -no-entry-point`,
+  `odin check Engine/src/Modules/BF_UI -no-entry-point` and
+  `odin check Engine/src/Modules/BF_Editor -no-entry-point` pass (the editor
+  check reports only the existing schema warnings);
+  `odin test Engine/src/Modules/BF_UI -define:ODIN_TEST_THREADS=1` passes all
+  22 tests including the new widget-state and animation cases, with no leak
+  or bad-free reports. No interactive editor run or GPU draw was performed.
 - Wave 15: `odin check src/GUI -no-entry-point` and `odin check src/Tests
   -no-entry-point` pass in CalcUI; `odin test src/Tests
   -define:ODIN_TEST_THREADS=1` passes all 39 tests including the new source and
@@ -1119,6 +1185,20 @@ the frame-buffer flushes now cover only the written range.
 
 ## Caveats from this wave
 
+- Wave 16 string setters (`set_name`, `set_variation`, `set_text_rules`,
+  `set_access_name`, `set_access_description`, `set_access_value`) clone
+  their input into the context's `widget_names` arena; replacing a string
+  leaves the previous clone allocated until context destroy. `set_style`
+  maps `UI_Widget_Style`, not CalcUI's full `Style`, and replaces the
+  widget's local style as-is. `widget_free` cannot destroy the root and
+  releases facade-owned maps for the subtree; `widget_hit_test` uses window
+  coordinates and returns 0 for no hit.
+- Wave 16 animation values mirror scalar, vec2 and colour only; a mismatched
+  pair or `.None` returns 0. Completion callbacks receive the packed widget
+  and animation id; a stopped or completed animation is gone from CalcUI, so
+  `animation_info`/`_value`/`_state` return false/-1 afterwards. Easing is
+  context-free. `UI_Widget_Service` v32 is an ABI bump, so consumers must be
+  rebuilt.
 - Wave 15 source callbacks borrow their strings until the end of the frame;
   the facade copies only string headers into per-widget scratch storage and does
   not clone text. A custom source overrides the facade-owned rows; clearing it
@@ -1288,6 +1368,11 @@ the frame-buffer flushes now cover only the written range.
   constructors. Wave 15 closes the remaining facade gaps: Tabs, ScrollArea,
   PopupPanel and Tooltip constructors, custom `Table_Source`/`List_Source`
   callbacks, item-list clearing, chart-label and graph-action binding cleanup,
-  and the `UI_Service.wants_pointer` query. `data_table_clear_rows` still clears
-  only the table's own rows; a table fed by a custom `Table_Source` keeps its
-  source data until `data_table_clear_source` or `data_table_set_source`.
+  and the `UI_Service.wants_pointer` query. Wave 16 closes the remaining
+  per-widget state/property surface, focus/pointer/event controls,
+  accessibility widget setters and the animation facade. `data_table_clear_rows`
+  still clears only the table's own rows; a table fed by a custom `Table_Source`
+  keeps its source data until `data_table_clear_source` or
+  `data_table_set_source`. Theme authoring (`Theme_Make`/`Theme_Set_*`) and
+  scene-file load/save remain CalcUI-only, and no higher-level form helper is
+  exposed yet.
