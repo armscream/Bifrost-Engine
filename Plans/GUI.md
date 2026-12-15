@@ -152,7 +152,8 @@ the frame-buffer flushes now cover only the written range.
 **Developer**
 
 - Editors must hand-place widgets with `Offset`s; no higher-level form helper
-  is exposed.
+  is exposed. (Wave 17 adds `make_form` / `form_row` for rows of labelled
+  controls.)
 - No service-level widget API, so consumers link CalcUI types directly.
 - No query for "does the UI want this pointer/keyboard event".
 - No debug surface for frame stats.
@@ -827,6 +828,60 @@ the frame-buffer flushes now cover only the written range.
   accessibility/free coverage and animation lifecycle/callback/easing
   coverage.
 
+## Wave 17 — theme authoring, scene files and form helpers
+
+### 53. Theme authoring facade
+
+- `UI_Widget_Service` (v33) exposes the CalcUI theme surface without leaking
+  its core types: `theme_make`, `theme_set_size`, `theme_set_family`,
+  `theme_set_type`, `theme_set_state`, `theme_set_class`,
+  `theme_set_class_state`, `theme_set_color`, `theme_set_class_color`,
+  `theme_set_constant`, `theme_set_class_constant`, `theme_set_font_size`,
+  `theme_set_stylebox`, `theme_set_class_stylebox`, `theme_get_stylebox`,
+  `theme_get_constant`, `theme_add_variation`, `theme_set_variation_state`,
+  `theme_set_variation_color` and `theme_set_variation_constant`.
+- `UI_Theme_Style`, `UI_Theme_Text_Style` and `UI_Style_Box` mirror CalcUI's
+  paint style, text style and stylebox. `UI_STYLE_FIELD_*` and `UI_TEXT_FIELD_*`
+  masks select explicit fields; a zero mask infers fields from non-zero values
+  like CalcUI. `UI_Theme_State` mirrors CalcUI's style states.
+- Theme map keys are cloned onto the context's `widget_names` lifetime list,
+  because CalcUI's theme maps borrow their string keys. `theme_make` installs
+  a fresh empty `Theme_Make()` theme on the context.
+
+### 54. Scene-file facade
+
+- `scene_load`, `scene_load_file`, `scene_save`, `scene_save_file` and
+  `scene_find` expose CalcUI's scene loader, writer and path lookup. Scene
+  save takes a `dock_layout` flag and fills a caller buffer; the file variant
+  writes to a path.
+- The last load report is kept on the context as text, readable through
+  `scene_report`, with `scene_report_has_errors` for the error flag. A read
+  failure in `scene_load_file` is stored in the same report slot.
+- Scene parse/instantiate reuse and built-in constructor override
+  registration remain CalcUI-only; custom widget class scene constructors are
+  already exposed from Wave 14.
+
+### 55. Form helper
+
+- `make_form` creates a `VBox` with a configurable separation (default 6) and
+  returns its handle. `form_row` adds an `HBox` row under a form with a label
+  child (named `<row>Label`, optional label width and label style, default row
+  separation 8) and returns the row handle; callers create their control under
+  that row with zero offsets.
+- The helper is layout-only: it does not auto-create fields or choose control
+  styles, so existing make_* entries stay the single path for widget creation.
+
+## Files touched (Wave 17)
+
+| File | Change |
+| --- | --- |
+| `Engine/src/Core/UI/ui_widgets.odin` | v33 facade ABI: theme authoring, scene load/save/find/report and form helper entries |
+| `Engine/src/Modules/BF_UI/CalcUI/src/GUI/api.odin` | re-export theme constant, font-size and variation color/constant setters |
+| `Engine/src/Modules/BF_UI/Context.odin` | last scene report storage and cleanup |
+| `Engine/src/Modules/BF_UI/Widgets.odin` | Wave 17 theme, scene and form implementation |
+| `Engine/src/Modules/BF_UI/tests_widgets.odin` | Wave 17 theme-authoring, scene-file and form-helper tests |
+| `Engine/src/Modules/BF_UI/README.md` | Wave 17 facade coverage status |
+
 ## Files touched (Wave 16)
 
 | File | Change |
@@ -1065,6 +1120,13 @@ the frame-buffer flushes now cover only the written range.
 
 ## Validation
 
+- Wave 17: `odin check src/GUI -no-entry-point` passes in CalcUI;
+  `odin check Engine/src/Core -no-entry-point` and
+  `odin check Engine/src/Modules/BF_UI -no-entry-point` pass;
+  `odin test Engine/src/Modules/BF_UI -define:ODIN_TEST_THREADS=1` passes all
+  25 tests including the new theme-authoring, scene-file and form-helper cases,
+  with no leak or bad-free reports. No interactive editor run or GPU draw was
+  performed.
 - Wave 16: `odin check Engine/src/Core -no-entry-point`,
   `odin check Engine/src/Modules/BF_UI -no-entry-point` and
   `odin check Engine/src/Modules/BF_Editor -no-entry-point` pass (the editor
@@ -1185,6 +1247,27 @@ the frame-buffer flushes now cover only the written range.
 
 ## Caveats from this wave
 
+- Wave 17 theme authoring mutates the context's current theme; `theme_make`
+  installs a fresh empty `Theme_Make()` theme. Class, variation, color,
+  constant, font-size and stylebox names are cloned onto the context's
+  `widget_names` lifetime list until context destroy, so replacing a key leaves
+  the previous clone allocated. A zero `UI_Theme_Style.fields` or
+  `UI_Theme_Text_Style.fields` infers fields from non-zero values like CalcUI;
+  set explicit `UI_STYLE_FIELD_*` / `UI_TEXT_FIELD_*` bits to write a zero
+  value or select a zero enum value. `UI_Widget_Service` v33 is an ABI bump,
+  so consumers must be rebuilt.
+- Wave 17 scene loading uses CalcUI's loader, so scene-created widget names and
+  text live in the GUI arena rather than the facade's text maps;
+  `scene_save` writes CalcUI's supported properties and omits runtime content.
+  `scene_report` returns the last load's diagnostics text and
+  `scene_report_has_errors` its error flag; a failed `scene_load_file` stores a
+  read-error message in the same slot. Scene parse/instantiate reuse and
+  built-in constructor override registration remain CalcUI-only.
+- Wave 17 `make_form` / `form_row` are layout helpers only: the form is a VBox,
+  each row is an HBox containing a generated label named `<row>Label`, and the
+  caller creates the control under the returned row with zero offsets. They do
+  not choose control styles or auto-create fields, and `form_row` allocates its
+  temporary label name with the context allocator.
 - Wave 16 string setters (`set_name`, `set_variation`, `set_text_rules`,
   `set_access_name`, `set_access_description`, `set_access_value`) clone
   their input into the context's `widget_names` arena; replacing a string
@@ -1370,9 +1453,11 @@ the frame-buffer flushes now cover only the written range.
   callbacks, item-list clearing, chart-label and graph-action binding cleanup,
   and the `UI_Service.wants_pointer` query. Wave 16 closes the remaining
   per-widget state/property surface, focus/pointer/event controls,
-  accessibility widget setters and the animation facade. `data_table_clear_rows`
-  still clears only the table's own rows; a table fed by a custom `Table_Source`
-  keeps its source data until `data_table_clear_source` or
-  `data_table_set_source`. Theme authoring (`Theme_Make`/`Theme_Set_*`) and
-  scene-file load/save remain CalcUI-only, and no higher-level form helper is
-  exposed yet.
+  accessibility widget setters and the animation facade. Wave 17 closes the
+  last open facade items: theme authoring (`theme_make` / `theme_set_*`,
+  variations and queries), scene-file load/save/find/report access, and the
+  `make_form` / `form_row` form helper. `data_table_clear_rows` still clears
+  only the table's own rows; a table fed by a custom `Table_Source` keeps its
+  source data until `data_table_clear_source` or `data_table_set_source`.
+  CalcUI's scene parse/instantiate reuse and built-in constructor override
+  registration remain direct API only.

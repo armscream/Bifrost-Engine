@@ -1,7 +1,7 @@
 package UI
 
 UI_WIDGET_SERVICE_NAME    :: "BF_UI.Widgets"
-UI_WIDGET_SERVICE_VERSION :: u32(32)
+UI_WIDGET_SERVICE_VERSION :: u32(33)
 
 UI_ICON_NONE :: u32(0)
 
@@ -875,6 +875,101 @@ UI_Text_Rules :: struct {
 	allowed_len: u32,
 	pattern:     [^]u8,
 	pattern_len: u32,
+}
+
+UI_STYLE_FIELD_BG                 :: u32(1 << 0)
+UI_STYLE_FIELD_BORDER             :: u32(1 << 1)
+UI_STYLE_FIELD_BORDER_WIDTH       :: u32(1 << 2)
+UI_STYLE_FIELD_PADDING            :: u32(1 << 3)
+UI_STYLE_FIELD_CORNER_RADIUS      :: u32(1 << 4)
+UI_STYLE_FIELD_SHADOW             :: u32(1 << 5)
+UI_STYLE_FIELD_SHADOW_SPREAD      :: u32(1 << 6)
+UI_STYLE_FIELD_SHADOW_INSET       :: u32(1 << 7)
+UI_STYLE_FIELD_EXPAND_MARGIN      :: u32(1 << 8)
+UI_STYLE_FIELD_BACKDROP_BLUR      :: u32(1 << 9)
+UI_STYLE_FIELD_TEXT               :: u32(1 << 10)
+UI_STYLE_FIELD_TRANSITION         :: u32(1 << 11)
+UI_STYLE_FIELD_OPTICS_REFRACTION  :: u32(1 << 12)
+UI_STYLE_FIELD_OPTICS_DISPERSION  :: u32(1 << 13)
+UI_STYLE_FIELD_OPTICS_FRESNEL     :: u32(1 << 14)
+UI_STYLE_FIELD_OPTICS_SATURATION  :: u32(1 << 15)
+
+UI_TEXT_FIELD_FAMILY          :: u32(1 << 0)
+UI_TEXT_FIELD_SIZE            :: u32(1 << 1)
+UI_TEXT_FIELD_COLOUR          :: u32(1 << 2)
+UI_TEXT_FIELD_HOVER_COLOUR    :: u32(1 << 3)
+UI_TEXT_FIELD_PRESSED_COLOUR  :: u32(1 << 4)
+UI_TEXT_FIELD_DISABLED_COLOUR :: u32(1 << 5)
+UI_TEXT_FIELD_FOCUS_COLOUR    :: u32(1 << 6)
+UI_TEXT_FIELD_ALIGN           :: u32(1 << 7)
+UI_TEXT_FIELD_VALIGN          :: u32(1 << 8)
+UI_TEXT_FIELD_WRAP            :: u32(1 << 9)
+UI_TEXT_FIELD_SPACING         :: u32(1 << 10)
+UI_TEXT_FIELD_TRANSFORM       :: u32(1 << 11)
+UI_TEXT_FIELD_OVERRUN         :: u32(1 << 12)
+UI_TEXT_FIELD_CLIP            :: u32(1 << 13)
+UI_TEXT_FIELD_OUTLINE_COLOUR  :: u32(1 << 14)
+UI_TEXT_FIELD_OUTLINE_SIZE    :: u32(1 << 15)
+UI_TEXT_FIELD_SHADOW_COLOUR   :: u32(1 << 16)
+UI_TEXT_FIELD_SHADOW_OFFSET   :: u32(1 << 17)
+
+UI_Theme_State :: enum u32 {
+	Normal,
+	Hovered,
+	Pressed,
+	Disabled,
+	Focused,
+}
+
+UI_Style_Box :: struct {
+	bg:                [4]f32,
+	border:            [4][4]f32,
+	border_width:      [4]f32,
+	corner_radius:     [4]f32,
+	content_margin:    [4]f32,
+	expand_margin:     [4]f32,
+	shadow_colour:     [4]f32,
+	shadow_size:       f32,
+	shadow_spread:     f32,
+	shadow_offset:     [2]f32,
+	shadow_inset:      bool,
+	backdrop_blur:     f32,
+	optics_refraction: f32,
+	optics_dispersion: f32,
+	optics_fresnel:    f32,
+	optics_saturation: f32,
+	anti_aliasing:     bool,
+}
+
+UI_Theme_Text_Style :: struct {
+	fields:          u32,
+	family:          [^]u8,
+	family_len:      u32,
+	size:            f32,
+	colour:          [4]f32,
+	hover_colour:    [4]f32,
+	pressed_colour:  [4]f32,
+	disabled_colour: [4]f32,
+	focus_colour:    [4]f32,
+	align:           u32,
+	valign:          u32,
+	wrap:            u32,
+	spacing:         f32,
+	transform:       u32,
+	overrun:         u32,
+	clip:            bool,
+	outline_colour:  [4]f32,
+	outline_size:    f32,
+	shadow_colour:   [4]f32,
+	shadow_offset:   [2]f32,
+}
+
+UI_Theme_Style :: struct {
+	fields:              u32,
+	box:                 UI_Style_Box,
+	text:                UI_Theme_Text_Style,
+	transition_duration: f32,
+	transition_easing:   UI_Animation_Easing,
 }
 
 UI_Animation_Property :: enum u32 {
@@ -3390,4 +3485,219 @@ UI_Widget_Service :: struct {
 	) -> bool,
 	animation_state: proc(instance: rawptr, ctx_raw: rawptr, animation: u64) -> i32,
 	animation_ease: proc(instance: rawptr, easing: UI_Animation_Easing, t: f32) -> f32,
+
+	// Wave 17: theme authoring, scene files and form helpers.
+	theme_make: proc(instance: rawptr, ctx_raw: rawptr) -> bool,
+	theme_set_size: proc(instance: rawptr, ctx_raw: rawptr, size: f32) -> bool,
+	theme_set_family: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		name: [^]u8,
+		name_len: u32,
+	) -> bool,
+	theme_set_type: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget_type: UI_Widget_Type,
+		style: ^UI_Theme_Style,
+	) -> bool,
+	theme_set_state: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget_type: UI_Widget_Type,
+		state: UI_Theme_State,
+		style: ^UI_Theme_Style,
+	) -> bool,
+	theme_set_class: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		name: [^]u8,
+		name_len: u32,
+		style: ^UI_Theme_Style,
+	) -> bool,
+	theme_set_class_state: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		name: [^]u8,
+		name_len: u32,
+		state: UI_Theme_State,
+		style: ^UI_Theme_Style,
+	) -> bool,
+	theme_set_color: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget_type: UI_Widget_Type,
+		name: [^]u8,
+		name_len: u32,
+		colour: [4]f32,
+	) -> bool,
+	theme_set_class_color: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		class_name: [^]u8,
+		class_name_len: u32,
+		item_name: [^]u8,
+		item_name_len: u32,
+		colour: [4]f32,
+	) -> bool,
+	theme_set_constant: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget_type: UI_Widget_Type,
+		name: [^]u8,
+		name_len: u32,
+		value: f32,
+	) -> bool,
+	theme_set_class_constant: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		class_name: [^]u8,
+		class_name_len: u32,
+		item_name: [^]u8,
+		item_name_len: u32,
+		value: f32,
+	) -> bool,
+	theme_set_font_size: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget_type: UI_Widget_Type,
+		name: [^]u8,
+		name_len: u32,
+		size: f32,
+	) -> bool,
+	theme_set_stylebox: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget_type: UI_Widget_Type,
+		name: [^]u8,
+		name_len: u32,
+		box: ^UI_Style_Box,
+	) -> bool,
+	theme_set_class_stylebox: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		class_name: [^]u8,
+		class_name_len: u32,
+		item_name: [^]u8,
+		item_name_len: u32,
+		box: ^UI_Style_Box,
+	) -> bool,
+	theme_get_stylebox: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget_type: UI_Widget_Type,
+		name: [^]u8,
+		name_len: u32,
+		out: ^UI_Style_Box,
+	) -> bool,
+	theme_get_constant: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget_type: UI_Widget_Type,
+		name: [^]u8,
+		name_len: u32,
+		out: ^f32,
+	) -> bool,
+	theme_add_variation: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		name: [^]u8,
+		name_len: u32,
+		widget_type: UI_Widget_Type,
+		style: ^UI_Theme_Style,
+	) -> bool,
+	theme_set_variation_state: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		name: [^]u8,
+		name_len: u32,
+		widget_type: UI_Widget_Type,
+		state: UI_Theme_State,
+		style: ^UI_Theme_Style,
+	) -> bool,
+	theme_set_variation_color: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		name: [^]u8,
+		name_len: u32,
+		widget_type: UI_Widget_Type,
+		item: [^]u8,
+		item_len: u32,
+		colour: [4]f32,
+	) -> bool,
+	theme_set_variation_constant: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		name: [^]u8,
+		name_len: u32,
+		widget_type: UI_Widget_Type,
+		item: [^]u8,
+		item_len: u32,
+		value: f32,
+	) -> bool,
+
+	scene_load: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		text: [^]u8,
+		text_len: u32,
+	) -> u64,
+	scene_load_file: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		path: [^]u8,
+		path_len: u32,
+	) -> u64,
+	scene_save: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		root: u64,
+		dock_layout: bool,
+		out: [^]u8,
+		capacity: u32,
+	) -> u32,
+	scene_save_file: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		root: u64,
+		path: [^]u8,
+		path_len: u32,
+		dock_layout: bool,
+	) -> bool,
+	scene_find: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		root: u64,
+		path: [^]u8,
+		path_len: u32,
+	) -> u64,
+	scene_report: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		out: [^]u8,
+		capacity: u32,
+	) -> u32,
+	scene_report_has_errors: proc(instance: rawptr, ctx_raw: rawptr) -> bool,
+
+	make_form: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		parent: u64,
+		name: [^]u8,
+		name_len: u32,
+		style: ^UI_Widget_Style,
+		separation: f32,
+	) -> u64,
+	form_row: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		form: u64,
+		name: [^]u8,
+		name_len: u32,
+		label_text: [^]u8,
+		label_text_len: u32,
+		label_width: f32,
+		style: ^UI_Widget_Style,
+		label_style: ^UI_Widget_Style,
+	) -> u64,
 }
