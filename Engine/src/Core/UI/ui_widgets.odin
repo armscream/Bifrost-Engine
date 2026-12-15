@@ -1,7 +1,7 @@
 package UI
 
 UI_WIDGET_SERVICE_NAME    :: "BF_UI.Widgets"
-UI_WIDGET_SERVICE_VERSION :: u32(25)
+UI_WIDGET_SERVICE_VERSION :: u32(26)
 
 UI_ICON_NONE :: u32(0)
 
@@ -139,6 +139,13 @@ UI_Widget_Selected :: proc "c" (user: rawptr, widget: u64, index: i32)
 UI_TABLE_SORT_NONE       :: u32(0)
 UI_TABLE_SORT_ASCENDING  :: u32(1)
 UI_TABLE_SORT_DESCENDING :: u32(2)
+
+UI_NINE_PATCH_EDGE_STRETCH :: u32(0)
+UI_NINE_PATCH_EDGE_TILE    :: u32(1)
+
+UI_NINE_PATCH_CENTRE_STRETCH  :: u32(0)
+UI_NINE_PATCH_CENTRE_TILE     :: u32(1)
+UI_NINE_PATCH_CENTRE_DISABLED :: u32(2)
 
 UI_Slider_Opts :: struct {
 	min, max, value, step: f32
@@ -890,4 +897,137 @@ UI_Widget_Service :: struct {
 		on_activated: UI_Widget_Pressed,
 		user: rawptr,
 	) -> u64,
+
+	make_grid_container: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		parent: u64,
+		name: [^]u8,
+		name_len: u32,
+		offsets: [4]f32,
+		style: ^UI_Widget_Style,
+		columns: i32,
+		h_separation: f32,
+		v_separation: f32,
+		margin: [4]f32,
+		show_lines: bool,
+		line_colour: [4]f32,
+	) -> u64,
+	grid_set_columns: proc(instance: rawptr, ctx_raw: rawptr, widget: u64, columns: i32),
+	make_margin_container: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		parent: u64,
+		name: [^]u8,
+		name_len: u32,
+		offsets: [4]f32,
+		style: ^UI_Widget_Style,
+		margin: [4]f32,
+	) -> u64,
+	make_center_container: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		parent: u64,
+		name: [^]u8,
+		name_len: u32,
+		offsets: [4]f32,
+		style: ^UI_Widget_Style,
+	) -> u64,
+	make_panel_container: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		parent: u64,
+		name: [^]u8,
+		name_len: u32,
+		offsets: [4]f32,
+		style: ^UI_Widget_Style,
+	) -> u64,
+	make_flow_container: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		parent: u64,
+		name: [^]u8,
+		name_len: u32,
+		offsets: [4]f32,
+		style: ^UI_Widget_Style,
+	) -> u64,
+	make_aspect_container: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		parent: u64,
+		name: [^]u8,
+		name_len: u32,
+		offsets: [4]f32,
+		style: ^UI_Widget_Style,
+		ratio: f32,
+	) -> u64,
+	aspect_set_ratio: proc(instance: rawptr, ctx_raw: rawptr, widget: u64, ratio: f32),
+	make_reference_rect: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		parent: u64,
+		name: [^]u8,
+		name_len: u32,
+		offsets: [4]f32,
+		style: ^UI_Widget_Style,
+	) -> u64,
+	make_separator: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		parent: u64,
+		name: [^]u8,
+		name_len: u32,
+		offsets: [4]f32,
+		style: ^UI_Widget_Style,
+		vertical: bool,
+	) -> u64,
+	make_tab_bar: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		parent: u64,
+		name: [^]u8,
+		name_len: u32,
+		offsets: [4]f32,
+		style: ^UI_Widget_Style,
+	) -> u64,
+
+	make_texture_rect: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		parent: u64,
+		name: [^]u8,
+		name_len: u32,
+		offsets: [4]f32,
+		style: ^UI_Widget_Style,
+		texture: u32,
+	) -> u64,
+	texture_rect_set_texture: proc(instance: rawptr, ctx_raw: rawptr, widget: u64, texture: u32),
+	make_nine_patch_rect: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		parent: u64,
+		name: [^]u8,
+		name_len: u32,
+		offsets: [4]f32,
+		style: ^UI_Widget_Style,
+		texture: u32,
+		patch: [4]f32,
+		source: [4]f32,
+		tint: [4]f32,
+		horizontal_edge: u32,
+		vertical_edge: u32,
+		centre_mode: u32,
+	) -> u64,
+	nine_patch_set_texture: proc(instance: rawptr, ctx_raw: rawptr, widget: u64, texture: u32),
+	nine_patch_set_patch: proc(instance: rawptr, ctx_raw: rawptr, widget: u64, patch: [4]f32),
+	nine_patch_set_source: proc(instance: rawptr, ctx_raw: rawptr, widget: u64, source: [4]f32),
+	nine_patch_set_tint: proc(instance: rawptr, ctx_raw: rawptr, widget: u64, tint: [4]f32),
+	nine_patch_set_modes: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		horizontal_edge: u32,
+		vertical_edge: u32,
+		centre_mode: u32,
+	),
 }
