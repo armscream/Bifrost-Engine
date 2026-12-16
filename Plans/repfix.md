@@ -607,16 +607,17 @@ Likely areas: `Engine/src/Modules/BF_Editor/`, `Project/rbs/`.
     - Tests cover world cloning (BF_ECS), GPU world-switch reset and extraction
       cache invalidation (BF_GPU), and local-only session isolation/restoration
       (BF_REP). Current validation: BF_ECS 22, BF_GPU 194, Core 23, Engine 4,
-      BF_Editor 5, BF_REP 60/61 (the pre-existing
-      `chunk_lifecycle_selection_ownership_and_despawn` failure reproduces at the
-      previous HEAD and is unrelated to this work).
+      BF_Editor 5, BF_REP 61.
+    - Fixed the pre-existing `chunk_lifecycle_selection_ownership_and_despawn`
+      failure: clearing an entity's chunk membership on despawn still bumps the
+      chunk content version but no longer bumps the chunk epoch, so the
+      explicit despawn lifecycle record is emitted as a delta instead of being
+      discarded by a full baseline resync. Migration still bumps both chunks'
+      epochs. BF_REP is now 61/61 and BF_ECS is 22/22 (single-threaded).
 
 ### Next
 
 - Optional: in-process multi-window swapchains only if the per-process play
   model is no longer acceptable.
-- Investigate the pre-existing BF_REP
-  `chunk_lifecycle_selection_ownership_and_despawn` failure (despawn delta
-  missing) separately.
 - Live two-window LOCAL smoke test with the real GNS library present remains a
   manual check.
