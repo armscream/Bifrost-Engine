@@ -110,13 +110,7 @@ project_demo_write_movement :: proc(entity: Core.Entity_Handle) {
 
 	move := mth.Vec3{}
 	if fwd_input != 0 || strafe_input != 0 {
-		yaw := project_camera_look_yaw(entity)
-		forward := mth.Vec3 {
-			f32(math.sin(f64(yaw))),
-			0,
-			-f32(math.cos(f64(yaw))),
-		}
-		right := mth.Vec3{-forward[2], 0, forward[0]}
+		forward, right := project_camera_view_basis(project_camera_look_yaw(entity))
 		move = {
 			forward[0] * fwd_input + right[0] * strafe_input,
 			0,

@@ -1,6 +1,6 @@
 # Character Controller Demo (`CCdemo`) — Design and Implementation Plan
 
-**Status:** complete — stages 1-14 landed and verified; no remaining work
+**Status:** complete — stages 1-15 landed; no remaining work
 **Level:** `Project/import/maps/CCdemo.bmap` (built from cropped `terraintest` terrain + `human-character` instances/`entity-spawn` node)
 **Related plans:** `Plans/box3d-physics-architecture-outline.md`,
 `Plans/box3d-physics-integration-plan.md`, `Plans/editorplan.md`,
@@ -894,6 +894,8 @@ sections + generated system sections:
     Character_Mover Orient-to-Movement/Strafe, steep-slope ragdoll slide,
     compact main menu + Escape toolbar with Controls/Options/Graphics panels,
     Idle.fbx retargeted clip and speed-weighted Idle->Run blending.
+13. [DONE] Rendered-camera movement basis for WASD and third-person cursor
+    world look-at.
 
 ---
 
@@ -1237,4 +1239,16 @@ tool visibility, travel-busy hide) and Core/BF_DAG/BF_MapDB tests landed.
   shaders OK; `rune build DEBUG`, `odin check Project`, and Debug captures
   verified Ch36 standing Idle, walking Run, clean first-person head/neck
   hiding with head look-at, AI health bars and the compact main menu.
-- **Plan complete:** all stages 1-14 are landed and verified; no remaining work.
+- **Stage 15 — rendered-camera movement basis and third-person cursor look-at:
+  done.** `Project/game_camera.odin` now derives the camera-relative movement
+  forward/right basis from the active rendered camera view-projection matrix
+  (with the published intent yaw as fallback), so WASD follows the actual
+  on-screen camera view. Added `Project.MouseLookAt` (PreRender) which traces
+  the free third-person cursor through the active camera into the world with
+  unprojection and physics raycasting (skipping the controlled capsule) and
+  aims the procedural head look-at at that world point; first-person and
+  captured MMB orbit keep centered camera aim. Added pure movement/camera-ray
+  tests in `Project/tests_demo_movement.odin`. `odin check Project
+  -no-entry-point` and Project tests (11) pass; unrelated in-progress BF_ECS
+  working-tree edits were left untouched.
+- **Plan complete:** all stages 1-15 are landed; no remaining planned work.

@@ -52,6 +52,13 @@ on_init :: proc() {
 			log.warn("[Project] failed to register Project.PlayerInput")
 		}
 		if !Core.engine_register_system(
+			"Project.MouseLookAt",
+			project_camera_mouse_look_at_system,
+			Core.System_Info{stage = .PreRender, domain = .Game},
+		) {
+			log.warn("[Project] failed to register Project.MouseLookAt")
+		}
+		if !Core.engine_register_system(
 			"Project.DemoHUD",
 			project_demo_hud_system,
 			Core.System_Info{stage = .PreRender, domain = .Game},
@@ -87,6 +94,10 @@ project_demo_control_system :: proc(_raw: rawptr) {
 
 project_demo_animation_system :: proc(_raw: rawptr) {
 	project_demo_animation_tick()
+}
+
+project_camera_mouse_look_at_system :: proc(_raw: rawptr) {
+	project_camera_mouse_look_at_tick()
 }
 
 project_main_menu_system :: proc(_raw: rawptr) {
