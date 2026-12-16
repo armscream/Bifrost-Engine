@@ -38,6 +38,8 @@ enet_backend_available :: proc(backend: Net_Backend_Kind) -> bool {
 		return true
 	case .GNS:
 		return gns_library_available()
+	case .UDP:
+		return true
 	}
 	return false
 }

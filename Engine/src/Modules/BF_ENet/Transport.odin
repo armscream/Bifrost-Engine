@@ -238,6 +238,8 @@ net_transport_init_ex :: proc(
 			net_transport_cleanup_partial(transport)
 			return false
 		}
+	case .UDP:
+		backend_ok = udp_backend_create(&transport.settings, allocator, &transport.backend)
 	}
 	if !backend_ok {
 		net_transport_cleanup_partial(transport)

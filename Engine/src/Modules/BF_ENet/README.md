@@ -35,14 +35,17 @@ platform default name, and fails with a clear message when the `GNS` backend is
 requested without it. The build system copies the library from
 `BF_ENet/native/` (or `BF_GNS_LIBRARY`) next to the engine binary.
 
-## Loopback / simulated backend
+## Loopback / UDP / simulated backends
 
-Loopback keeps the deterministic custom BF_ENet wire protocol for unit tests
-and the LOCAL in-process path: X25519 handshake, SHA-256 KDF, optional
-pre-shared key, XChaCha20-Poly1305 AEAD, replay protection, reliable ordered
-retransmission/acknowledgements, unreliable sequenced/unsequenced channels and
-MTU-bounded fragmentation/reassembly. It also provides one-shot drop/corrupt/
-hold/duplicate hooks and persistent deterministic simulated-network scheduling.
+Loopback and UDP keep the explicit non-GNS custom BF_ENet wire protocol:
+X25519 handshake, SHA-256 KDF, optional pre-shared key, XChaCha20-Poly1305
+AEAD, replay protection, reliable ordered retransmission/acknowledgements,
+unreliable sequenced/unsequenced channels and MTU-bounded
+fragmentation/reassembly. Loopback is the in-memory deterministic test backend
+with one-shot drop/corrupt/hold/duplicate hooks. UDP carries the same protocol
+over real OS sockets for detached local/process play and tests when GNS is
+unavailable, including the simulated loss/lag/jitter/reorder/duplicate
+settings; it is not the production backend.
 
 ## LAN discovery and server browser
 
@@ -65,6 +68,8 @@ hold/duplicate hooks and persistent deterministic simulated-network scheduling.
 - `GNS_Backend.odin`: native GNS message backend (channels, backpressure,
   polling batching, info/ping/user-data).
 - `Loopback.odin`: in-memory datagram backend, fault hooks and simulation.
+- `UDP_Backend.odin`: real-socket datagram backend over the custom protocol
+  (local/dev fallback when GNS is unavailable, with simulation settings).
 - `Transport.odin`: facade, connection lifecycle, admission/query framing,
   loopback handshake/channels/reliability.
 - `Protocol.odin`: admission/query frame envelope and wire helpers.

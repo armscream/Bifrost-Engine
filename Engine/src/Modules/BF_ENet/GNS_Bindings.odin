@@ -9,6 +9,7 @@ package BF_ENet
 
 import "core:c/libc"
 import "core:dynlib"
+import "core:os"
 
 k_cchSteamNetworkingMaxConnectionCloseReason :: 128
 k_cchSteamNetworkingMaxConnectionDescription :: 128
@@ -377,7 +378,13 @@ gns_api_load :: proc(api: ^GNS_API, library_path: string) -> (library: dynlib.Li
 // mandatory symbols are present, without initializing GNS.
 gns_library_available :: proc(library_path := "") -> bool {
 	api: GNS_API
-	library, loaded := gns_api_load(&api, library_path)
+	resolved := library_path
+	if len(resolved) == 0 {
+		if env_path, has_env := os.lookup_env_alloc(GNS_LIBRARY_ENV, context.temp_allocator); has_env && len(env_path) > 0 {
+			resolved = env_path
+		}
+	}
+	library, loaded := gns_api_load(&api, resolved)
 	if !loaded do return false
 	_ = dynlib.unload_library(library)
 	return true

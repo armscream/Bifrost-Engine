@@ -1,6 +1,6 @@
 # BF_REP / BF_ENet Fix Plan
 
-Status: Phases 0–5 complete; in-editor PIE runs in an isolated cloned world and renders the replicated local client view, detached listen hosts render their local client view world, replication registers role-specific server/client systems, and interest updates use spatial chunk queries with O(1) membership lookups; in-process multi-window swapchains remain deferred.
+Status: Phases 0–5 complete; in-editor PIE runs in an isolated cloned world and renders the replicated local client view, detached listen hosts render their local client view world, replication registers role-specific server/client systems, interest updates use spatial chunk queries with O(1) membership lookups, and detached sessions fall back to the explicit non-GNS UDP backend when GNS is absent; in-process multi-window swapchains remain deferred.
 Scope: turn BF_REP into the replication **service** behind a first-class SDK `Replication` component, make BF_ENet/GNS a production-capable transport, and make editor `HEADLESS` / `LOCAL` multiplayer work with multiple windows talking over a simulated network.
 
 ---
@@ -657,10 +657,24 @@ Likely areas: `Engine/src/Modules/BF_Editor/`, `Project/rbs/`.
       entity cleanup after interest loss, and extended the PIE/local session
       test to cover renderer world switching and local view replication. BF_REP
       is now 65/65 (single-threaded).
+  - Explicit UDP local transport fallback and real-socket replication coverage:
+    - Added `Net_Backend_Kind.UDP` and `BF_ENet/UDP_Backend.odin`, carrying the
+      existing non-GNS custom BF_ENet protocol (X25519 handshake, XChaCha20-Poly1305,
+      channels, reliability, MTU fragmentation) over real OS UDP sockets with
+      loss/lag/jitter/reorder/duplicate simulation, connection info and user data.
+      `gns_library_available` now also honors `BF_GNS_LIBRARY`.
+    - BF_REP server and client session startup prefer `.GNS` when the native
+      library is available and otherwise fall back to `.UDP`, so detached
+      LOCAL/headless/client processes can connect without the optional library.
+    - Added BF_ENet real-socket handshake/messaging/simulation coverage and a
+      BF_REP real-socket session test for Transform + Dormant component deltas
+      and stale entity release on interest loss. BF_ENet is now 21/21 and
+      BF_REP 67/67 (single-threaded).
 
 ### Next
 
 - Optional: in-process multi-window swapchains only if the per-process play
   model is no longer acceptable.
 - Live two-window LOCAL smoke test with the real GNS library present remains a
-  manual check.
+  manual check; local process play also works without it through the explicit
+  `.UDP` transport fallback, covered by real-socket integration tests.

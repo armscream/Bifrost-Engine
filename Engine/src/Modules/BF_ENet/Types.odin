@@ -37,6 +37,9 @@ Net_Role :: enum u8 {
 Net_Backend_Kind :: enum u8 {
 	Loopback,
 	GNS,
+	// Explicit non-GNS socket backend carrying the custom BF_ENet protocol over
+	// UDP for detached local/dev play and tests when GNS is unavailable.
+	UDP,
 }
 
 Raw_Peer :: distinct u32

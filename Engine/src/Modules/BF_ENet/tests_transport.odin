@@ -608,6 +608,110 @@ enet_lan_discovery_udp_roundtrip :: proc(t: ^testing.T) {
 	}
 }
 
+@(private)
+enet_pick_free_udp_port :: proc() -> (port: u16, ok: bool) {
+	socket, err := net.make_bound_udp_socket(net.IP4_Loopback, 0)
+	if err != nil do return 0, false
+	defer net.close(socket)
+	endpoint, bound_err := net.bound_endpoint(socket)
+	if bound_err != nil || endpoint.port <= 0 || endpoint.port > 65535 do return 0, false
+	return u16(endpoint.port), true
+}
+
+@(test)
+enet_udp_transport_handshake_messaging_and_simulation :: proc(t: ^testing.T) {
+	port, port_ok := enet_pick_free_udp_port()
+	if !port_ok {
+		// Sandboxes without UDP sockets skip the real-socket backend test.
+		return
+	}
+	server_settings := NET_TRANSPORT_DEFAULT_SETTINGS
+	server_settings.backend = .UDP
+	server_settings.role = .Server
+	server_settings.admission.enabled = true
+	server_settings.admission.protocol_version = 7
+	server_settings.admission.schema_hash = 0x5150
+	server_settings.query.enabled = true
+	server_settings.query.metadata = Net_Server_Metadata{
+		protocol_version = 7,
+		schema_hash = 0x5150,
+		server_name = "UDP Test",
+		map_key = "Arena",
+		game_version = "1.0",
+		max_players = 4,
+		port = port,
+	}
+
+	client_settings := NET_TRANSPORT_DEFAULT_SETTINGS
+	client_settings.backend = .UDP
+	client_settings.role = .Client
+	client_settings.admission = server_settings.admission
+	client_settings.simulation = Net_Simulation_Settings{lag_ms = 20, reorder = 0.2}
+
+	server, client: Net_Transport
+	if !net_transport_init(&server, server_settings) do return
+	defer net_transport_destroy(&server)
+	if !net_transport_init(&client, client_settings) do return
+	defer net_transport_destroy(&client)
+
+	if net_transport_listen(&server, "127.0.0.1", port) != .None do return
+	if net_transport_connect(&client, "127.0.0.1", port) != .None {
+		testing.fail(t)
+		return
+	}
+
+	now := u64(0)
+	server_id, client_id: Net_Connection_ID
+	events: [dynamic]Net_Event
+	defer delete(events)
+	for step in 0 ..< 400 {
+		net_transport_update(&server, now)
+		net_transport_update(&client, now)
+		event: Net_Event
+		for net_transport_poll_event(&server, &event) {
+			if event.kind == .Connected do server_id = event.connection
+			net_event_destroy(&server, &event)
+		}
+		for net_transport_poll_event(&client, &event) {
+			if event.kind == .Connected do client_id = event.connection
+			net_event_destroy(&client, &event)
+		}
+		if server_id != NET_CONNECTION_INVALID && client_id != NET_CONNECTION_INVALID do break
+		now += 10
+	}
+	if server_id == NET_CONNECTION_INVALID || client_id == NET_CONNECTION_INVALID {
+		testing.fail(t)
+		return
+	}
+
+	payload := enet_make_frame_payload("udp reliable")
+	testing.expect_value(
+		t, net_transport_send(&client, client_id, .Reliable_Ordered, payload), Net_Error.None,
+	)
+	received := false
+	for step in 0 ..< 200 {
+		net_transport_update(&server, now)
+		net_transport_update(&client, now)
+		event: Net_Event
+		for net_transport_poll_event(&server, &event) {
+			if event.kind == .Message && string(event.payload) == "udp reliable" do received = true
+			net_event_destroy(&server, &event)
+		}
+		for net_transport_poll_event(&client, &event) {
+			net_event_destroy(&client, &event)
+		}
+		if received do break
+		now += 10
+	}
+	testing.expect(t, received)
+	info, info_ok := net_transport_connection_info(&server, server_id)
+	testing.expect(t, info_ok)
+	if info_ok {
+		testing.expect(t, info.state == .Connected)
+		testing.expect(t, info.remote_address_len > 0)
+	}
+}
+
 @(test)
 enet_gns_runtime_missing_library_reports_error :: proc(t: ^testing.T) {
 	error_buf: GNS_Runtime_Error
