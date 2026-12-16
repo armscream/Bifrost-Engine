@@ -15,6 +15,12 @@ import "./UI"
 engine_is_editor  :: proc() -> bool { return RUN_EDITOR }
 engine_is_running :: proc() -> bool { return ENGINE_RUNNING }
 
+// Request a graceful shutdown from game code; the engine loop exits on the
+// next frame boundary.
+engine_quit_request :: proc() {
+	ENGINE_RUNNING = false
+}
+
 // engine_sdk_bind_registry points this module's SDK helpers at the engine-owned
 // registry. A dynamically loaded module calls it once at registration, because
 // each DLL links its own Core and therefore stores its own zero-valued
@@ -42,7 +48,17 @@ service_abi :: proc(name: string, $T: typeid) -> ^T {
 	return cast(^T)raw
 }
 
+// GAME_UI_ACTIVE lets a game HUD menu (which has no CalcUI widgets) suppress
+// gameplay camera look/orbit and mouse capture while it is open.
+@(private)
+GAME_UI_ACTIVE: bool
+
+engine_ui_set_game_capture :: proc(active: bool) {
+	GAME_UI_ACTIVE = active
+}
+
 engine_ui_wants_keyboard :: proc() -> bool {
+	if GAME_UI_ACTIVE do return true
 	svc := service_abi(UI.UI_SERVICE_NAME, UI.UI_Service)
 	if svc == nil || svc.wants_keyboard == nil do return false
 	return svc.wants_keyboard(svc.instance)

@@ -75,6 +75,8 @@ Input_Service_ABI :: struct {
 	action_held_for:       proc(player_index: u32, action: string) -> f32,
 	mouse_wheel:           proc() -> (x, y: f32),
 	mouse_position:        proc() -> (x, y: f32),
+	// Latest raw keyboard scancode pressed this frame (0 when none).
+	latest_key_scancode:   proc() -> u32,
 }
 
 @(private)
@@ -129,4 +131,10 @@ engine_input_mouse_position :: proc() -> (x, y: f32) {
 	svc := input_service()
 	if svc == nil || svc.mouse_position == nil do return 0, 0
 	return svc.mouse_position()
+}
+
+engine_input_latest_key_scancode :: proc() -> u32 {
+	svc := input_service()
+	if svc == nil || svc.latest_key_scancode == nil do return 0
+	return svc.latest_key_scancode()
 }

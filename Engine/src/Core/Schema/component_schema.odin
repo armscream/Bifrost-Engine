@@ -213,6 +213,8 @@ component_schema_register_builtins :: proc(registry: ^Component_Schema_Registry)
 			Core.component_field_bool("inherit_socket_rotation", "Inherit Socket Rotation", false),
 			Core.component_field_bool("use_view_angles", "Use View Angles", false),
 			Core.component_field_string("spring_arm", "Spring Arm", .String, ""),
+			Core.component_field_enum("look_mode", "Look Mode", 0, []string{"Free-look", "Orient to Camera"}),
+			Core.component_field_string_list("hidden_bones", "Hidden Bones", nil),
 		},
 	})
 
@@ -253,6 +255,7 @@ component_schema_register_builtins :: proc(registry: ^Component_Schema_Registry)
 			Core.component_field_f32("step_height", "Step Height", 0.35, 0, 5, 0.01),
 			Core.component_field_f32("slope_limit", "Slope Limit", 0.785398, 0, 1.5707963, 0.01),
 			Core.component_field_f32("ground_snap", "Ground Snap", 0.2, 0, 5, 0.01),
+			Core.component_field_enum("orientation_mode", "Orientation Mode", 0, []string{"Orient to Movement", "Strafe"}),
 		},
 	})
 

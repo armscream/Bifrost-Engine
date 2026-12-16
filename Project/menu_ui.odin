@@ -1,0 +1,636 @@
+// Project/menu_ui.odin
+//
+// Shared HUD buttons and the Controls / Options / Graphics panels used by the
+// startup main menu and the in-game Escape toolbar.
+
+package Project
+
+import "core:fmt"
+import Core "../Engine/src/Core"
+
+Demo_UI_Panel :: enum u8 {
+	None,
+	Controls,
+	Options,
+	Graphics,
+}
+
+Demo_Menu_UI_State :: struct {
+	rebind_action: string,
+	graphics_page: int,
+}
+
+PROJECT_MENU_UI := Demo_Menu_UI_State{}
+
+Demo_Demo_Options :: struct {
+	show_controls_hint: bool,
+	show_health_bars:   bool,
+}
+
+PROJECT_DEMO_OPTIONS := Demo_Demo_Options{
+	show_controls_hint = true,
+	show_health_bars   = true,
+}
+
+project_ui_text_width :: proc(text: string, size: f32) -> f32 {
+	return f32(len(text)) * size * 0.6
+}
+
+project_ui_button_rect :: proc(
+	center_x, y: f32,
+	label: string,
+	size := f32(14),
+	pad_x := f32(12),
+	height := f32(28),
+) -> Demo_Menu_Rect {
+	width := project_ui_text_width(label, size) + pad_x * 2
+	return Demo_Menu_Rect{center_x - width * 0.5, y, width, height}
+}
+
+project_ui_overlay_panel_rect :: proc(vw, vh: f32) -> Demo_Menu_Rect {
+	width := min(f32(560), max(vw - 40, f32(300)))
+	height := min(f32(520), max(vh - 96, f32(300)))
+	return Demo_Menu_Rect{(vw - width) * 0.5, 56, width, height}
+}
+
+project_ui_panel_back_rect :: proc(panel: Demo_Menu_Rect) -> Demo_Menu_Rect {
+	return project_ui_button_rect(panel.x + panel.w * 0.5, panel.y + panel.h - 40, "BACK")
+}
+
+project_ui_rect :: proc(layer: Core.HUD_Layer_Handle, rect: Demo_Menu_Rect, colour: [4]f32) {
+	_ = Core.engine_hud_rect(Core.HUD_Rect_Desc{
+		anchor   = .Top_Left,
+		position = {rect.x, rect.y},
+		size     = {rect.w, rect.h},
+		colour   = colour,
+	}, layer)
+}
+
+@(private = "file")
+project_ui_outline :: proc(
+	layer: Core.HUD_Layer_Handle,
+	rect: Demo_Menu_Rect,
+	thickness: f32,
+	colour: [4]f32,
+) {
+	project_ui_rect(layer, Demo_Menu_Rect{rect.x, rect.y, rect.w, thickness}, colour)
+	project_ui_rect(layer, Demo_Menu_Rect{rect.x, rect.y + rect.h - thickness, rect.w, thickness}, colour)
+	project_ui_rect(layer, Demo_Menu_Rect{rect.x, rect.y, thickness, rect.h}, colour)
+	project_ui_rect(layer, Demo_Menu_Rect{rect.x + rect.w - thickness, rect.y, thickness, rect.h}, colour)
+}
+
+@(private = "file")
+project_ui_text :: proc(
+	layer: Core.HUD_Layer_Handle,
+	text: string,
+	x, y: f32,
+	size: f32,
+	colour: [4]f32,
+	anchor := Core.HUD_Anchor.Top_Left,
+) {
+	_ = Core.engine_hud_text(Core.HUD_Text_Desc{
+		text     = text,
+		anchor   = anchor,
+		position = {x, y},
+		size     = size,
+		colour   = colour,
+	}, layer)
+}
+
+project_ui_draw_button :: proc(
+	layer: Core.HUD_Layer_Handle,
+	rect: Demo_Menu_Rect,
+	label: string,
+	hovered, enabled: bool,
+	selected := false,
+	size := f32(14),
+) {
+	colour: [4]f32 = {0.12, 0.18, 0.27, 1.0}
+	if selected {
+		colour = hovered ? [4]f32{0.28, 0.58, 0.92, 1.0} : [4]f32{0.18, 0.42, 0.74, 1.0}
+	} else if !enabled {
+		colour = {0.08, 0.11, 0.16, 0.9}
+	} else if hovered {
+		colour = {0.20, 0.34, 0.52, 1.0}
+	}
+	project_ui_rect(layer, rect, colour)
+	if enabled || selected do project_ui_outline(layer, rect, 1, {0.32, 0.48, 0.70, 0.75})
+	text_colour := enabled || selected ? [4]f32{0.94, 0.97, 1.0, 1.0} : [4]f32{0.42, 0.48, 0.56, 1.0}
+	text_h := size * 1.2
+	center_y := rect.y + (rect.h - text_h) * 0.5
+	text_w := project_ui_text_width(label, size)
+	project_ui_text(layer, label, rect.x + (rect.w - text_w) * 0.5, center_y, size, text_colour)
+}
+
+project_menu_ui_cancel_rebind :: proc "contextless" () {
+	PROJECT_MENU_UI.rebind_action = ""
+}
+
+project_menu_ui_handle_key :: proc(key: u32) -> bool {
+	if len(PROJECT_MENU_UI.rebind_action) == 0 do return false
+	if key == 0 do return true
+	if key == u32(Core.Input_Key.Escape) {
+		project_menu_ui_cancel_rebind()
+		return true
+	}
+	_ = project_demo_input_rebind(PROJECT_MENU_UI.rebind_action, key)
+	project_menu_ui_cancel_rebind()
+	return true
+}
+
+@(private = "file")
+project_ui_draw_panel_frame :: proc(
+	layer: Core.HUD_Layer_Handle,
+	panel: Demo_Menu_Rect,
+	title: string,
+) {
+	project_ui_rect(layer, panel, {0.22, 0.42, 0.72, 0.95})
+	inner := Demo_Menu_Rect{panel.x + 2, panel.y + 2, panel.w - 4, panel.h - 4}
+	project_ui_rect(layer, inner, {0.06, 0.09, 0.14, 0.98})
+	project_ui_text(layer, title, 0, panel.y + 16, 22, {0.94, 0.97, 1.0, 1.0}, .Top_Center)
+}
+
+@(private = "file")
+project_ui_draw_controls_panel :: proc(
+	layer: Core.HUD_Layer_Handle,
+	panel: Demo_Menu_Rect,
+	mx, my: f32,
+	clicked: bool,
+) {
+	row_h := f32(30)
+	gap := f32(4)
+	y := panel.y + 56
+	row_w := panel.w - 40
+	for action in DEMO_INPUT_BINDABLE_ACTIONS {
+		if y + row_h > panel.y + panel.h - 84 do break
+		row := Demo_Menu_Rect{panel.x + 20, y, row_w, row_h}
+		hovered := project_main_menu_rect_contains(row, mx, my)
+		project_ui_rect(layer, row, hovered ? [4]f32{0.11, 0.17, 0.27, 1.0} : [4]f32{0.08, 0.12, 0.19, 1.0})
+		project_ui_text(layer, project_demo_input_action_label(action), row.x + 12, row.y + 6, 14, {0.90, 0.94, 0.98, 1.0})
+
+		key_rect := Demo_Menu_Rect{row.x + row.w - 156, row.y + 2, 144, row.h - 4}
+		capturing := PROJECT_MENU_UI.rebind_action == action
+		key_hover := project_main_menu_rect_contains(key_rect, mx, my)
+		key_colour: [4]f32 = {0.12, 0.20, 0.32, 1.0}
+		if capturing {
+			key_colour = {0.36, 0.30, 0.12, 1.0}
+		} else if key_hover {
+			key_colour = {0.22, 0.36, 0.54, 1.0}
+		}
+		project_ui_rect(layer, key_rect, key_colour)
+		project_ui_outline(layer, key_rect, 1, {0.34, 0.50, 0.72, 0.7})
+		key_text := "Press a key..."
+		if !capturing {
+			if scancode, ok := project_demo_input_binding(action); ok {
+				key_text = project_input_key_name(scancode)
+			}
+		}
+		key_w := project_ui_text_width(key_text, 13)
+		project_ui_text(layer, key_text, key_rect.x + (key_rect.w - key_w) * 0.5, key_rect.y + 6, 13, {0.94, 0.97, 1.0, 1.0})
+
+		if clicked && len(PROJECT_MENU_UI.rebind_action) == 0 && hovered {
+			PROJECT_MENU_UI.rebind_action = action
+		}
+		y += row_h + gap
+	}
+	project_ui_text(
+		layer,
+		"Click a binding, then press a key. Escape cancels.",
+		0,
+		panel.y + panel.h - 72,
+		12,
+		{0.62, 0.68, 0.76, 1.0},
+		.Top_Center,
+	)
+}
+
+@(private = "file")
+project_ui_toggle_row :: proc(
+	layer: Core.HUD_Layer_Handle,
+	row: Demo_Menu_Rect,
+	label: string,
+	value: bool,
+	mx, my: f32,
+	clicked: bool,
+) -> bool {
+	hovered := project_main_menu_rect_contains(row, mx, my)
+	project_ui_rect(layer, row, hovered ? [4]f32{0.11, 0.17, 0.27, 1.0} : [4]f32{0.08, 0.12, 0.19, 1.0})
+	project_ui_text(layer, label, row.x + 12, row.y + 7, 15, {0.90, 0.94, 0.98, 1.0})
+	label_text := value ? "ON" : "OFF"
+	label_w := project_ui_text_width(label_text, 15)
+	project_ui_text(layer, label_text, row.x + row.w - 16 - label_w, row.y + 7, 15, value ? [4]f32{0.42, 0.86, 0.48, 1.0} : [4]f32{0.62, 0.68, 0.76, 1.0})
+	return clicked && hovered
+}
+
+@(private = "file")
+project_ui_draw_options_panel :: proc(
+	layer: Core.HUD_Layer_Handle,
+	panel: Demo_Menu_Rect,
+	mx, my: f32,
+	clicked: bool,
+) {
+	row_h := f32(32)
+	y := panel.y + 64
+	row_w := panel.w - 48
+	row := Demo_Menu_Rect{panel.x + 24, y, row_w, row_h}
+	if project_ui_toggle_row(layer, row, "Controls Hint", PROJECT_DEMO_OPTIONS.show_controls_hint, mx, my, clicked) {
+		PROJECT_DEMO_OPTIONS.show_controls_hint = !PROJECT_DEMO_OPTIONS.show_controls_hint
+	}
+	y += row_h + 8
+	row = Demo_Menu_Rect{panel.x + 24, y, row_w, row_h}
+	if project_ui_toggle_row(layer, row, "Health Bars", PROJECT_DEMO_OPTIONS.show_health_bars, mx, my, clicked) {
+		PROJECT_DEMO_OPTIONS.show_health_bars = !PROJECT_DEMO_OPTIONS.show_health_bars
+	}
+}
+
+// -- Graphics settings panel -------------------------------------------------
+
+Demo_Graphics_Field :: enum u32 {
+	Resolution_Scale,
+	Vsync_Mode,
+	Frame_Limit,
+	Anti_Aliasing,
+	Cmaa2_Extra_Sharpness,
+	Cmaa2_Geometry_Edges,
+	Cmaa2_Geometry_Threshold,
+	Cmaa2_Edge_Threshold,
+	Upscaling,
+	Lod_Bias,
+	Lod_Count,
+	Depth_Prepass,
+	Specular_Antialiasing,
+	Shadow_Quality,
+	Static_Shadow_Cache,
+	Shadow_Max_Distance,
+	Shadow_Light_Angular_Deg,
+	Shadow_Softness,
+	Shadow_Blend_Band,
+	Gtao_Slices,
+	Gtao_Steps,
+	Particles_Enabled,
+	Particle_Budget,
+	Particle_Quality,
+	Hiz_Occlusion,
+	Frustum_Culling,
+	Cone_Culling,
+	Morton_Clustering,
+	Light_Tiles,
+	Async_Compute_Cull,
+	Descriptor_Backend,
+	Terrain_Quality,
+	Terrain_View_Distance,
+	Terrain_Lod_Subdivide,
+	Terrain_Lod_Bias,
+	Terrain_Chunk_Cells,
+	Count,
+}
+
+DEMO_GRAPHICS_PAGE_ROWS :: 10
+
+project_graphics_row_label :: proc(field: Demo_Graphics_Field) -> string {
+	switch field {
+	case .Resolution_Scale: return "Resolution Scale"
+	case .Vsync_Mode: return "V-Sync"
+	case .Frame_Limit: return "Frame Limit"
+	case .Anti_Aliasing: return "Anti-Aliasing"
+	case .Cmaa2_Extra_Sharpness: return "CMAA2 Extra Sharpness"
+	case .Cmaa2_Geometry_Edges: return "CMAA2 Geometry Edges"
+	case .Cmaa2_Geometry_Threshold: return "CMAA2 Geometry Threshold"
+	case .Cmaa2_Edge_Threshold: return "CMAA2 Edge Threshold"
+	case .Upscaling: return "Upscaling"
+	case .Lod_Bias: return "LOD Bias"
+	case .Lod_Count: return "LOD Count"
+	case .Depth_Prepass: return "Depth Prepass"
+	case .Specular_Antialiasing: return "Specular Antialiasing"
+	case .Shadow_Quality: return "Shadow Quality"
+	case .Static_Shadow_Cache: return "Static Shadow Cache"
+	case .Shadow_Max_Distance: return "Shadow Max Distance"
+	case .Shadow_Light_Angular_Deg: return "Shadow Light Angular (deg)"
+	case .Shadow_Softness: return "Shadow Softness"
+	case .Shadow_Blend_Band: return "Shadow Blend Band"
+	case .Gtao_Slices: return "GTAO Slices"
+	case .Gtao_Steps: return "GTAO Steps"
+	case .Particles_Enabled: return "Particles Enabled"
+	case .Particle_Budget: return "Particle Budget"
+	case .Particle_Quality: return "Particle Quality"
+	case .Hiz_Occlusion: return "Hi-Z Occlusion"
+	case .Frustum_Culling: return "Frustum Culling"
+	case .Cone_Culling: return "Cone Culling"
+	case .Morton_Clustering: return "Morton Clustering"
+	case .Light_Tiles: return "Light Tiles"
+	case .Async_Compute_Cull: return "Async Compute Cull (restart)"
+	case .Descriptor_Backend: return "Descriptor Backend"
+	case .Terrain_Quality: return "Terrain Quality"
+	case .Terrain_View_Distance: return "Terrain View Distance"
+	case .Terrain_Lod_Subdivide: return "Terrain LOD Subdivide"
+	case .Terrain_Lod_Bias: return "Terrain LOD Bias"
+	case .Terrain_Chunk_Cells: return "Terrain Chunk Cells"
+	case .Count:
+	}
+	return ""
+}
+
+project_graphics_row_readonly :: proc(field: Demo_Graphics_Field) -> bool {
+	return field == .Descriptor_Backend || field == .Upscaling
+}
+
+@(private = "file")
+project_graphics_aa_name :: proc(aa: Core.Anti_Aliasing_Mode) -> string {
+	switch aa {
+	case .Off: return "Off"
+	case .Fxaa: return "FXAA"
+	case .Msaa2x: return "MSAA 2x"
+	case .Msaa4x: return "MSAA 4x"
+	case .Smaa: return "SMAA"
+	case .SmaaDepth: return "SMAA Depth"
+	case .Cmaa2: return "CMAA2"
+	}
+	return "?"
+}
+
+project_graphics_row_value :: proc(settings: ^Core.Graphics_Settings, field: Demo_Graphics_Field) -> string {
+	switch field {
+	case .Resolution_Scale: return fmt.tprintf("%.2f", settings.resolution_scale)
+	case .Vsync_Mode:
+		switch settings.vsync_mode {
+		case .Off: return "Off"
+		case .Mailbox: return "Mailbox"
+		case .Fifo: return "FIFO"
+		}
+	case .Frame_Limit: return settings.frame_limit == 0 ? "Uncapped" : fmt.tprintf("%d", settings.frame_limit)
+	case .Anti_Aliasing: return project_graphics_aa_name(settings.aa)
+	case .Cmaa2_Extra_Sharpness: return settings.cmaa2_extra_sharpness ? "On" : "Off"
+	case .Cmaa2_Geometry_Edges: return settings.cmaa2_geometry_edges ? "On" : "Off"
+	case .Cmaa2_Geometry_Threshold: return fmt.tprintf("%.2f", settings.cmaa2_geometry_threshold)
+	case .Cmaa2_Edge_Threshold: return fmt.tprintf("%.2f", settings.cmaa2_edge_threshold)
+	case .Upscaling:
+		switch settings.upscaling {
+		case .Off: return "Off"
+		case .Fsr1: return "FSR1"
+		case .Dlss: return "DLSS"
+		}
+	case .Lod_Bias: return fmt.tprintf("%.2f", settings.lod_bias)
+	case .Lod_Count: return fmt.tprintf("%d", settings.lod_count)
+	case .Depth_Prepass: return settings.depth_prepass ? "On" : "Off"
+	case .Specular_Antialiasing: return settings.specular_antialiasing ? "On" : "Off"
+	case .Shadow_Quality:
+		switch Core.graphics_settings_shadow_quality(settings) {
+		case .Off: return "Off"
+		case .Low: return "Low"
+		case .Medium: return "Medium"
+		case .High: return "High"
+		}
+	case .Static_Shadow_Cache: return settings.static_shadow_cache ? "On" : "Off"
+	case .Shadow_Max_Distance: return fmt.tprintf("%.0f m", settings.shadow_max_distance)
+	case .Shadow_Light_Angular_Deg: return fmt.tprintf("%.2f", settings.shadow_light_angular_deg)
+	case .Shadow_Softness: return fmt.tprintf("%.2f", settings.shadow_softness)
+	case .Shadow_Blend_Band: return fmt.tprintf("%.2f", settings.shadow_blend_band)
+	case .Gtao_Slices: return fmt.tprintf("%d", settings.gtao_slices)
+	case .Gtao_Steps: return fmt.tprintf("%d", settings.gtao_steps)
+	case .Particles_Enabled: return settings.particles_enabled ? "On" : "Off"
+	case .Particle_Budget: return fmt.tprintf("%d", settings.particle_budget)
+	case .Particle_Quality:
+		switch settings.particle_quality {
+		case 0: return "Low"
+		case 1: return "Medium"
+		case: return "High"
+		}
+	case .Hiz_Occlusion: return settings.hiz_occlusion ? "On" : "Off"
+	case .Frustum_Culling: return settings.frustum_culling ? "On" : "Off"
+	case .Cone_Culling: return settings.cone_culling ? "On" : "Off"
+	case .Morton_Clustering: return settings.morton_clustering ? "On" : "Off"
+	case .Light_Tiles: return settings.light_tiles ? "On" : "Off"
+	case .Async_Compute_Cull: return settings.async_compute_cull ? "On" : "Off"
+	case .Descriptor_Backend: return settings.descriptor_backend == 1 ? "Descriptor Buffer" : "Descriptor Sets"
+	case .Terrain_Quality:
+		switch settings.terrain_quality {
+		case .Inherit: return "Inherit"
+		case .Off: return "Off"
+		case .Low: return "Low"
+		case .Medium: return "Medium"
+		case .High: return "High"
+		case .Custom: return "Custom"
+		}
+	case .Terrain_View_Distance: return fmt.tprintf("%.0f m", settings.terrain_view_distance)
+	case .Terrain_Lod_Subdivide: return fmt.tprintf("%.2f", settings.terrain_lod_subdivide)
+	case .Terrain_Lod_Bias: return fmt.tprintf("%.2f", settings.terrain_lod_bias)
+	case .Terrain_Chunk_Cells: return fmt.tprintf("%.0f", settings.terrain_chunk_cells)
+	case .Count:
+	}
+	return ""
+}
+
+@(private = "file")
+project_graphics_step_f32 :: proc(value: ^f32, direction: int, step: f32, lo, hi: f32) {
+	value^ = clamp(value^ + f32(direction) * step, lo, hi)
+}
+
+@(private = "file")
+project_graphics_cycle_i32 :: proc(value: ^i32, direction: int, lo, hi: i32) {
+	span := hi - lo + 1
+	if span <= 0 do return
+	v := (value^ - lo + i32(direction)) % span
+	if v < 0 do v += span
+	value^ = lo + v
+}
+
+@(private = "file")
+project_graphics_cycle_u32 :: proc(value: ^u32, direction: int, lo, hi: u32) {
+	span := i32(hi - lo + 1)
+	if span <= 0 do return
+	v := (i32(value^) - i32(lo) + i32(direction)) % span
+	if v < 0 do v += span
+	value^ = lo + u32(v)
+}
+
+@(private = "file")
+project_graphics_cycle_u8 :: proc(value: ^u8, direction: int, lo, hi: u8) {
+	span := i32(hi - lo + 1)
+	if span <= 0 do return
+	v := (i32(value^) - i32(lo) + i32(direction)) % span
+	if v < 0 do v += span
+	value^ = lo + u8(v)
+}
+
+project_graphics_adjust :: proc(
+	settings: ^Core.Graphics_Settings,
+	field: Demo_Graphics_Field,
+	direction: int,
+) -> bool {
+	if settings == nil || project_graphics_row_readonly(field) do return false
+	switch field {
+	case .Resolution_Scale:
+		project_graphics_step_f32(&settings.resolution_scale, direction, 0.05, 0.25, 1.0)
+	case .Vsync_Mode: project_graphics_cycle_u8(cast(^u8)&settings.vsync_mode, direction, 0, 2)
+	case .Frame_Limit:
+		limits := [6]u32{0, 30, 60, 120, 144, 240}
+		idx := 0
+		for limit, i in limits do if limit == settings.frame_limit do idx = i
+		idx = (idx + direction + len(limits)) % len(limits)
+		settings.frame_limit = limits[idx]
+	case .Anti_Aliasing: project_graphics_cycle_u8(cast(^u8)&settings.aa, direction, 0, u8(Core.Anti_Aliasing_Mode.Cmaa2))
+	case .Cmaa2_Extra_Sharpness: settings.cmaa2_extra_sharpness = !settings.cmaa2_extra_sharpness
+	case .Cmaa2_Geometry_Edges: settings.cmaa2_geometry_edges = !settings.cmaa2_geometry_edges
+	case .Cmaa2_Geometry_Threshold: project_graphics_step_f32(&settings.cmaa2_geometry_threshold, direction, 0.05, 0.0, 2.0)
+	case .Cmaa2_Edge_Threshold: project_graphics_step_f32(&settings.cmaa2_edge_threshold, direction, 0.05, 0.0, 2.0)
+	case .Upscaling: return false
+	case .Lod_Bias: project_graphics_step_f32(&settings.lod_bias, direction, 0.25, -8.0, 8.0)
+	case .Lod_Count:
+		if direction > 0 {
+			if settings.lod_count < 8 do settings.lod_count += 1
+		} else if settings.lod_count > 1 {
+			settings.lod_count -= 1
+		}
+	case .Depth_Prepass: settings.depth_prepass = !settings.depth_prepass
+	case .Specular_Antialiasing: settings.specular_antialiasing = !settings.specular_antialiasing
+	case .Shadow_Quality:
+		q := i32(Core.graphics_settings_shadow_quality(settings))
+		project_graphics_cycle_i32(&q, direction, 0, 3)
+		Core.graphics_settings_set_shadow_quality(settings, Core.Shadow_Quality(q))
+	case .Static_Shadow_Cache: settings.static_shadow_cache = !settings.static_shadow_cache
+	case .Shadow_Max_Distance: project_graphics_step_f32(&settings.shadow_max_distance, direction, 5.0, 0.0, 2000.0)
+	case .Shadow_Light_Angular_Deg: project_graphics_step_f32(&settings.shadow_light_angular_deg, direction, 0.05, 0.01, 10.0)
+	case .Shadow_Softness: project_graphics_step_f32(&settings.shadow_softness, direction, 0.05, 0.0, 4.0)
+	case .Shadow_Blend_Band: project_graphics_step_f32(&settings.shadow_blend_band, direction, 0.05, 0.0, 1.0)
+	case .Gtao_Slices:
+		project_graphics_cycle_u32(&settings.gtao_slices, direction, 1, 8)
+	case .Gtao_Steps:
+		project_graphics_cycle_u32(&settings.gtao_steps, direction, 1, 16)
+	case .Particles_Enabled: settings.particles_enabled = !settings.particles_enabled
+	case .Particle_Budget:
+		if direction > 0 {
+			settings.particle_budget = min(settings.particle_budget + 1000, u32(1000000))
+		} else {
+			settings.particle_budget = settings.particle_budget > 1000 ? settings.particle_budget - 1000 : 0
+		}
+	case .Particle_Quality: project_graphics_cycle_u32(&settings.particle_quality, direction, 0, 2)
+	case .Hiz_Occlusion: settings.hiz_occlusion = !settings.hiz_occlusion
+	case .Frustum_Culling: settings.frustum_culling = !settings.frustum_culling
+	case .Cone_Culling: settings.cone_culling = !settings.cone_culling
+	case .Morton_Clustering: settings.morton_clustering = !settings.morton_clustering
+	case .Light_Tiles: settings.light_tiles = !settings.light_tiles
+	case .Async_Compute_Cull: settings.async_compute_cull = !settings.async_compute_cull
+	case .Descriptor_Backend: return false
+	case .Terrain_Quality:
+		q := i32(Core.graphics_settings_terrain_quality(settings))
+		// Cycle through the user-facing presets only (skip the debug Off).
+		presets := [5]i32{0, 2, 3, 4, 5}
+		idx := 0
+		for preset, i in presets do if preset == q do idx = i
+		idx = (idx + direction + len(presets)) % len(presets)
+		Core.graphics_settings_set_terrain_quality(settings, Core.Terrain_Quality(presets[idx]))
+	case .Terrain_View_Distance: project_graphics_step_f32(&settings.terrain_view_distance, direction, 10.0, 0.0, 10000.0)
+	case .Terrain_Lod_Subdivide: project_graphics_step_f32(&settings.terrain_lod_subdivide, direction, 0.1, 0.1, 4.0)
+	case .Terrain_Lod_Bias: project_graphics_step_f32(&settings.terrain_lod_bias, direction, 0.25, -8.0, 0.0)
+	case .Terrain_Chunk_Cells: project_graphics_step_f32(&settings.terrain_chunk_cells, direction, 4.0, 0.0, 512.0)
+	case .Count: return false
+	}
+	return true
+}
+
+@(private = "file")
+project_ui_draw_graphics_panel :: proc(
+	layer: Core.HUD_Layer_Handle,
+	panel: Demo_Menu_Rect,
+	mx, my: f32,
+	clicked: bool,
+) {
+	settings: Core.Graphics_Settings
+	available := Core.engine_renderer_graphics_settings(&settings)
+	row_count := int(Demo_Graphics_Field.Count)
+	page_count := max((row_count + DEMO_GRAPHICS_PAGE_ROWS - 1) / DEMO_GRAPHICS_PAGE_ROWS, 1)
+	page := clamp(PROJECT_MENU_UI.graphics_page, 0, page_count - 1)
+	PROJECT_MENU_UI.graphics_page = page
+
+	if !available {
+		project_ui_text(layer, "Graphics settings unavailable.", 0, panel.y + 72, 14, {0.76, 0.60, 0.60, 1.0}, .Top_Center)
+		return
+	}
+
+	first_row := page * DEMO_GRAPHICS_PAGE_ROWS
+	row_h := f32(30)
+	y := panel.y + 58
+	for row_i in 0 ..< DEMO_GRAPHICS_PAGE_ROWS {
+		idx := first_row + row_i
+		if idx >= row_count do break
+		field := Demo_Graphics_Field(idx)
+		row := Demo_Menu_Rect{panel.x + 20, y, panel.w - 40, row_h}
+		hovered := project_main_menu_rect_contains(row, mx, my)
+		project_ui_rect(layer, row, hovered ? [4]f32{0.11, 0.17, 0.27, 1.0} : [4]f32{0.08, 0.12, 0.19, 1.0})
+		project_ui_text(layer, project_graphics_row_label(field), row.x + 10, row.y + 6, 13, {0.90, 0.94, 0.98, 1.0})
+		value_colour := project_graphics_row_readonly(field) ? [4]f32{0.62, 0.68, 0.76, 1.0} : [4]f32{0.56, 0.82, 1.0, 1.0}
+		value_text := project_graphics_row_value(&settings, field)
+		value_w := project_ui_text_width(value_text, 13)
+		project_ui_text(layer, value_text, row.x + row.w - 82 - value_w, row.y + 6, 13, value_colour)
+
+		if !project_graphics_row_readonly(field) {
+			minus_rect := Demo_Menu_Rect{row.x + row.w - 74, row.y + 4, 22, row.h - 8}
+			plus_rect := Demo_Menu_Rect{row.x + row.w - 46, row.y + 4, 22, row.h - 8}
+			minus_hover := project_main_menu_rect_contains(minus_rect, mx, my)
+			plus_hover := project_main_menu_rect_contains(plus_rect, mx, my)
+			project_ui_draw_button(layer, minus_rect, "-", minus_hover, true)
+			project_ui_draw_button(layer, plus_rect, "+", plus_hover, true)
+			if clicked {
+				adjusted := false
+				if minus_hover {
+					adjusted = project_graphics_adjust(&settings, field, -1)
+				} else if plus_hover {
+					adjusted = project_graphics_adjust(&settings, field, 1)
+				}
+				if adjusted {
+					_ = Core.engine_renderer_set_graphics_settings(&settings)
+					_ = Core.engine_renderer_graphics_settings(&settings)
+				}
+			}
+		}
+		y += row_h + 2
+	}
+
+	prev_rect := project_ui_button_rect(panel.x + 60, panel.y + panel.h - 72, "<")
+	next_rect := project_ui_button_rect(panel.x + panel.w - 60, panel.y + panel.h - 72, ">")
+	project_ui_draw_button(layer, prev_rect, "<", project_main_menu_rect_contains(prev_rect, mx, my), page > 0)
+	project_ui_draw_button(layer, next_rect, ">", project_main_menu_rect_contains(next_rect, mx, my), page + 1 < page_count)
+	page_text := fmt.tprintf("Page %d / %d", page + 1, page_count)
+	project_ui_text(layer, page_text, 0, panel.y + panel.h - 65, 13, {0.80, 0.86, 0.94, 1.0}, .Top_Center)
+	if clicked {
+		if project_main_menu_rect_contains(prev_rect, mx, my) && page > 0 {
+			PROJECT_MENU_UI.graphics_page = page - 1
+		} else if project_main_menu_rect_contains(next_rect, mx, my) && page + 1 < page_count {
+			PROJECT_MENU_UI.graphics_page = page + 1
+		}
+	}
+}
+
+// Draws one shared menu panel and returns true when its BACK button was clicked.
+project_menu_ui_draw_panel :: proc(
+	layer: Core.HUD_Layer_Handle,
+	panel: Demo_Menu_Rect,
+	kind: Demo_UI_Panel,
+	vw, vh: f32,
+	mx, my: f32,
+	clicked: bool,
+) -> (back_clicked: bool) {
+	_ = vw
+	_ = vh
+	switch kind {
+	case .Controls:
+		project_ui_draw_panel_frame(layer, panel, "CONTROLS")
+		project_ui_draw_controls_panel(layer, panel, mx, my, clicked)
+	case .Options:
+		project_ui_draw_panel_frame(layer, panel, "OPTIONS")
+		project_ui_draw_options_panel(layer, panel, mx, my, clicked)
+	case .Graphics:
+		project_ui_draw_panel_frame(layer, panel, "GRAPHICS")
+		project_ui_draw_graphics_panel(layer, panel, mx, my, clicked)
+	case .None:
+		return false
+	}
+	back_rect := project_ui_panel_back_rect(panel)
+	back_hover := project_main_menu_rect_contains(back_rect, mx, my)
+	project_ui_draw_button(layer, back_rect, "BACK", back_hover, true)
+	if clicked && back_hover {
+		project_menu_ui_cancel_rebind()
+		return true
+	}
+	return false
+}

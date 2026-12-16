@@ -24,6 +24,16 @@ demo_animation_speed_uses_horizontal_motion_and_dt :: proc(t: ^testing.T) {
 }
 
 @(test)
+demo_animation_run_weight_blends_from_idle_to_run :: proc(t: ^testing.T) {
+	testing.expect_value(t, project_demo_animation_run_weight(0), f32(0))
+	testing.expect_value(t, project_demo_animation_run_weight(DEMO_ANIM_MOVE_SPEED), f32(0))
+	testing.expect(t, project_demo_animation_run_weight(1.0) > 0)
+	testing.expect(t, project_demo_animation_run_weight(1.0) < 1)
+	testing.expect_value(t, project_demo_animation_run_weight(DEMO_ANIM_BLEND_SPEED), f32(1))
+	testing.expect_value(t, project_demo_animation_run_weight(10), f32(1))
+}
+
+@(test)
 demo_animation_run_rate_tracks_speed_within_limits :: proc(t: ^testing.T) {
 	testing.expect_value(t, project_demo_animation_rate_for_clip(.Idle, 10), f32(1))
 	testing.expect_value(

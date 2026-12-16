@@ -1,9 +1,10 @@
 // Project/demo_animation.odin
 //
-// Chooses the Ch36 locomotion clip for every human-character from its
-// horizontal speed since the previous rendered frame. The character movement
-// system writes the transform in Update; this system runs in PreRender before the
-// renderer extracts the pose.
+// Chooses and blends the Ch36 locomotion clips for every human-character from
+// its horizontal speed since the previous rendered frame. Idle is the baked
+// Idle.fbx clip; movement ramps the blend weight toward the Run clip. The
+// character movement system writes the transform in Update; this system runs in
+// PreRender before the renderer extracts the pose.
 
 package Project
 
@@ -12,10 +13,8 @@ import Core "../Engine/src/Core"
 
 DEMO_ANIM_IDLE_CLIP :: "Idle"
 DEMO_ANIM_RUN_CLIP  :: "Run"
-// The cooked Idle clip is a static rest/T-pose, so idle holds the Run clip's
-// first frame instead of switching to Idle.
-DEMO_ANIM_IDLE_POSE_CLIP :: DEMO_ANIM_RUN_CLIP
 DEMO_ANIM_MOVE_SPEED :: f32(0.15)
+DEMO_ANIM_BLEND_SPEED :: f32(2.0)
 DEMO_ANIM_REFERENCE_SPEED :: f32(5.0)
 DEMO_ANIM_MIN_RUN_RATE :: f32(0.5)
 DEMO_ANIM_MAX_RUN_RATE :: f32(2.0)
@@ -24,14 +23,16 @@ Demo_Anim_Clip :: enum u8 {
 	Unknown,
 	Idle,
 	Run,
+	Blend,
 }
 
 Demo_Anim_Entity_State :: struct {
-	last_pos: [3]f32,
-	has_pos:  bool,
-	clip:     Demo_Anim_Clip,
-	applied:  bool,
-	rate:     f32,
+	last_pos:   [3]f32,
+	has_pos:    bool,
+	clip:       Demo_Anim_Clip,
+	applied:    bool,
+	rate:       f32,
+	run_weight: f32,
 }
 
 Demo_Animation_State :: struct {
@@ -53,6 +54,17 @@ project_demo_animation_speed :: proc(last_pos, pos: [3]f32, dt: f32) -> f32 {
 }
 
 @(private)
+project_demo_animation_run_weight :: proc(speed: f32) -> f32 {
+	if speed <= DEMO_ANIM_MOVE_SPEED do return 0
+	if speed >= DEMO_ANIM_BLEND_SPEED do return 1
+	return clamp(
+		(speed - DEMO_ANIM_MOVE_SPEED) / (DEMO_ANIM_BLEND_SPEED - DEMO_ANIM_MOVE_SPEED),
+		0,
+		1,
+	)
+}
+
+@(private)
 project_demo_animation_clip_for_speed :: proc(speed: f32) -> Demo_Anim_Clip {
 	if speed > DEMO_ANIM_MOVE_SPEED do return .Run
 	return .Idle
@@ -60,7 +72,7 @@ project_demo_animation_clip_for_speed :: proc(speed: f32) -> Demo_Anim_Clip {
 
 @(private)
 project_demo_animation_rate_for_clip :: proc(clip: Demo_Anim_Clip, speed: f32) -> f32 {
-	if clip != .Run do return 1
+	if clip != .Run && clip != .Blend do return 1
 	return clamp(
 		speed / DEMO_ANIM_REFERENCE_SPEED,
 		DEMO_ANIM_MIN_RUN_RATE,
@@ -129,25 +141,57 @@ project_demo_animation_tick :: proc() {
 		state.last_pos = pos
 		state.has_pos = true
 
-		desired := project_demo_animation_clip_for_speed(speed)
-		rate := project_demo_animation_rate_for_clip(desired, speed)
-		if !state.applied || state.clip != desired {
-			desc := Core.Animation_Playback_Desc {
-				clip  = desired == .Run ? DEMO_ANIM_RUN_CLIP : DEMO_ANIM_IDLE_POSE_CLIP,
-				loop  = true,
-				speed = desired == .Run ? rate : 1,
-			}
-			if Core.engine_anim_play_clip(entity, &desc) {
-				if desired == .Idle {
-					_ = Core.engine_anim_set_time(entity, 0)
-					_ = Core.engine_anim_pause(entity, true)
+		run_weight := project_demo_animation_run_weight(speed)
+		rate := project_demo_animation_rate_for_clip(.Blend, speed)
+		if run_weight <= 0 {
+			if !state.applied || state.clip != .Idle {
+				desc := Core.Animation_Playback_Desc {
+					clip  = DEMO_ANIM_IDLE_CLIP,
+					loop  = true,
+					speed = 1,
 				}
-				state.clip = desired
-				state.applied = true
-				state.rate = rate
+				if Core.engine_anim_play_clip(entity, &desc) {
+					state.clip = .Idle
+					state.applied = true
+					state.rate = 1
+					state.run_weight = 0
+				}
 			}
-		} else if desired == .Run && abs(state.rate - rate) > 0.02 {
-			if Core.engine_anim_set_speed(entity, rate) do state.rate = rate
+		} else if run_weight >= 1 {
+			if !state.applied || state.clip != .Run {
+				desc := Core.Animation_Playback_Desc {
+					clip  = DEMO_ANIM_RUN_CLIP,
+					loop  = true,
+					speed = rate,
+				}
+				if Core.engine_anim_play_clip(entity, &desc) {
+					state.clip = .Run
+					state.applied = true
+					state.rate = rate
+					state.run_weight = 1
+				}
+			} else if abs(state.rate - rate) > 0.02 {
+				if Core.engine_anim_set_speed(entity, rate) {
+					state.rate = rate
+				}
+			}
+		} else {
+			needs_update := !state.applied ||
+				state.clip != .Blend ||
+				abs(state.run_weight - run_weight) > 0.005 ||
+				abs(state.rate - rate) > 0.02
+			if needs_update {
+				samples := [2]Core.Animation_Clip_Sample {
+					{clip = DEMO_ANIM_IDLE_CLIP, weight = 1 - run_weight},
+					{clip = DEMO_ANIM_RUN_CLIP, weight = run_weight},
+				}
+				if Core.engine_anim_blend_clips(entity, samples[:], rate) {
+					state.clip = .Blend
+					state.applied = true
+					state.rate = rate
+					state.run_weight = run_weight
+				}
+			}
 		}
 		st.states[entity] = state
 	}

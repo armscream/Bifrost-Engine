@@ -404,6 +404,7 @@ archetype_register_human_character :: proc(registry: ^Archetype_Registry) {
 		fv("step_height", Core.component_value_f32(0.35)),
 		fv("slope_limit", Core.component_value_f32(0.785398)),
 		fv("ground_snap", Core.component_value_f32(0.2)),
+		fv("orientation_mode", Core.component_value_i32(0)),
 	}
 	arm_fields := []Core.Component_Field_Value {
 		fv("socket", Core.Component_Value{type = .Socket, string_value = "mixamorig1:Head"}),
@@ -435,6 +436,8 @@ archetype_register_human_character :: proc(registry: ^Archetype_Registry) {
 		fv("inherit_socket_rotation", Core.component_value_bool(false)),
 		fv("use_view_angles", Core.component_value_bool(false)),
 		fv("spring_arm", Core.Component_Value{type = .String, string_value = "ThirdPersonArm"}),
+		fv("look_mode", Core.component_value_i32(0)),
+		fv("hidden_bones", Core.component_value_string_list({})),
 	}
 	first_fields := []Core.Component_Field_Value {
 		fv("enabled", Core.component_value_bool(true)),
@@ -451,6 +454,8 @@ archetype_register_human_character :: proc(registry: ^Archetype_Registry) {
 		fv("inherit_socket_rotation", Core.component_value_bool(false)),
 		fv("use_view_angles", Core.component_value_bool(true)),
 		fv("spring_arm", Core.Component_Value{type = .String, string_value = ""}),
+		fv("look_mode", Core.component_value_i32(1)),
+		fv("hidden_bones", Core.component_value_string_list({"mixamorig1:Head", "mixamorig1:HeadTop_End"})),
 	}
 	intent_fields := []Core.Component_Field_Value {
 		fv("move_dir", Core.component_value_vec3({0, 0, 0})),

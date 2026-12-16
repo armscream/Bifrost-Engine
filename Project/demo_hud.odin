@@ -73,6 +73,7 @@ project_demo_hud_world_to_screen :: proc(
 
 @(private = "file")
 project_demo_hud_draw_health_bars :: proc(layer: Core.HUD_Layer_Handle, vw, vh: f32) {
+	if !PROJECT_DEMO_OPTIONS.show_health_bars do return
 	view_proj_arr: [16]f32
 	if !Core.engine_renderer_view_projection(&view_proj_arr) do return
 	view_proj := mth.Mat4(view_proj_arr)
@@ -122,6 +123,7 @@ project_demo_hud_system :: proc(_raw: rawptr) {
 	Core.engine_hud_clear(st.layer)
 	if !Core.engine_map_is_active("CCdemo") do return
 	if PROJECT_MAIN_MENU.active do return
+	if PROJECT_GAME_MENU.active do return
 
 	stats: Core.Renderer_Stats
 	vw, vh := f32(800), f32(600)
@@ -132,6 +134,7 @@ project_demo_hud_system :: proc(_raw: rawptr) {
 	project_demo_hud_draw_health_bars(st.layer, vw, vh)
 
 	if !project_demo_controls_allowed() do return
+	if !PROJECT_DEMO_OPTIONS.show_controls_hint do return
 	_ = Core.engine_hud_text(Core.HUD_Text_Desc{
 		text     = DEMO_HUD_HINT,
 		anchor   = .Bottom_Center,

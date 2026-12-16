@@ -11,6 +11,10 @@ import mth "../Engine/src/Core/BF_Math"
 
 DEMO_MAP_NAME :: "CCdemo"
 
+// Latest raw keyboard scancode seen by the PreUpdate player system this frame.
+// The HUD menus read it in PreRender for Escape handling and key rebinding.
+PROJECT_FRAME_KEY: u32
+
 Demo_Control_State :: struct {
 	possessed: Core.Entity_Handle,
 }
@@ -21,15 +25,26 @@ PROJECT_DEMO_CONTROL := Demo_Control_State{
 
 project_demo_controls_allowed :: proc() -> bool {
 	if PROJECT_MAIN_MENU.active do return false
+	if PROJECT_GAME_MENU.active do return false
 	if PROJECT_DEMO_MAP.travel_in_flight do return false
 	if !Core.engine_map_is_active(DEMO_MAP_NAME) do return false
 	return PROJECT_DEMO_CONTROL.possessed != Core.ENTITY_HANDLE_INVALID
+}
+
+project_demo_clear_movement_intent :: proc(entity: Core.Entity_Handle) {
+	if entity == Core.ENTITY_HANDLE_INVALID do return
+	if !Core.engine_ecs_entity_is_alive(entity) do return
+	fields := [1]Core.Component_Field_Value {
+		{name = "move_dir", value = Core.component_value_vec3({0, 0, 0})},
+	}
+	_ = Core.engine_ecs_component_set(entity, "character_move_intent", "", fields[:])
 }
 
 project_demo_release_possession :: proc() {
 	st := &PROJECT_DEMO_CONTROL
 	controller := Core.engine_controller_local()
 	if st.possessed != Core.ENTITY_HANDLE_INVALID {
+		project_demo_clear_movement_intent(st.possessed)
 		_ = Core.engine_controller_release(controller)
 		st.possessed = Core.ENTITY_HANDLE_INVALID
 	}
@@ -63,6 +78,7 @@ project_demo_select_entity :: proc() -> Core.Entity_Handle {
 @(private = "file")
 project_demo_try_acquire :: proc() -> bool {
 	if PROJECT_MAIN_MENU.active do return false
+	if PROJECT_GAME_MENU.active do return false
 	if PROJECT_DEMO_MAP.travel_in_flight do return false
 	if !Core.engine_map_is_active(DEMO_MAP_NAME) do return false
 	st := &PROJECT_DEMO_CONTROL
@@ -120,16 +136,25 @@ project_demo_write_movement :: proc(entity: Core.Entity_Handle) {
 project_demo_control_tick :: proc() {
 	st := &PROJECT_DEMO_CONTROL
 	controller := Core.engine_controller_local()
+	PROJECT_FRAME_KEY = Core.engine_input_latest_key_scancode()
+	project_game_menu_tick_input()
 
 	if PROJECT_MAIN_MENU.active {
 		if st.possessed != Core.ENTITY_HANDLE_INVALID do project_demo_release_possession()
 		project_demo_input_deactivate()
+		Core.engine_ui_set_game_capture(true)
 		return
 	}
 
 	if PROJECT_DEMO_MAP.map_swapped {
 		PROJECT_DEMO_MAP.map_swapped = false
 		project_demo_release_possession()
+	}
+
+	if PROJECT_GAME_MENU.active {
+		if st.possessed != Core.ENTITY_HANDLE_INVALID do project_demo_clear_movement_intent(st.possessed)
+		project_demo_input_deactivate()
+		return
 	}
 
 	if st.possessed != Core.ENTITY_HANDLE_INVALID {
@@ -155,6 +180,7 @@ project_demo_control_tick :: proc() {
 
 	if !project_demo_controls_allowed() {
 		project_demo_input_deactivate()
+		if st.possessed != Core.ENTITY_HANDLE_INVALID do project_demo_clear_movement_intent(st.possessed)
 		return
 	}
 	project_demo_input_activate()

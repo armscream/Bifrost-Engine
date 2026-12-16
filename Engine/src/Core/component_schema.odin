@@ -15,19 +15,21 @@ Component_Field_Type :: enum u8 {
 	Asset,
 	Socket,
 	Enum,
+	String_List,
 }
 
 Component_Value :: struct {
 	type:         Component_Field_Type,
-	bool_value:   bool,
-	i32_value:    i32,
-	f32_value:    f32,
-	vec3:         mth.Vec3,
-	quat:         quaternion128,
-	string_value: string,
-	asset_id:     Asset_ID,
-	asset_type:   Asset_Type,
-}
+		bool_value:   bool,
+		i32_value:    i32,
+		f32_value:    f32,
+		vec3:         mth.Vec3,
+		quat:         quaternion128,
+		string_value: string,
+		asset_id:     Asset_ID,
+		asset_type:   Asset_Type,
+		string_list:  []string,
+	}
 
 Component_Field_Value :: struct {
 	name:  string,
@@ -77,6 +79,10 @@ component_value_quat :: proc(v: quaternion128) -> Component_Value {
 
 component_value_string :: proc(v: string) -> Component_Value {
 	return Component_Value{type = .String, string_value = v}
+}
+
+component_value_string_list :: proc(values: []string) -> Component_Value {
+	return Component_Value{type = .String_List, string_list = values}
 }
 
 component_value_asset :: proc(source: string, type := Asset_Type.Model) -> Component_Value {
@@ -153,6 +159,15 @@ component_field_enum :: proc(name, display: string, default: i32, labels: []stri
 	}
 }
 
+component_field_string_list :: proc(name, display: string, default: []string) -> Component_Field_Desc {
+	return Component_Field_Desc{
+		name = name,
+		display_name = display,
+		type = .String_List,
+		default_value = component_value_string_list(default),
+	}
+}
+
 component_field_asset :: proc(
 	name, display: string,
 	default := "",
@@ -169,6 +184,11 @@ component_field_asset :: proc(
 component_value_clone :: proc(v: Component_Value, allocator := context.allocator) -> Component_Value {
 	out := v
 	if len(v.string_value) > 0 do out.string_value = strings.clone(v.string_value, allocator)
+	if len(v.string_list) > 0 {
+		values := make([]string, len(v.string_list), allocator)
+		for s, i in v.string_list do values[i] = strings.clone(s, allocator)
+		out.string_list = values
+	}
 	return out
 }
 
@@ -177,6 +197,11 @@ component_value_destroy :: proc(v: ^Component_Value, allocator: runtime.Allocato
 	if len(v.string_value) > 0 {
 		delete(v.string_value, allocator)
 		v.string_value = ""
+	}
+	if len(v.string_list) > 0 {
+		for s in v.string_list do delete(s, allocator)
+		delete(v.string_list, allocator)
+		v.string_list = nil
 	}
 }
 

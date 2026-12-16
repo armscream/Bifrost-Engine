@@ -890,6 +890,10 @@ sections + generated system sections:
     switching (Idle/Run), verified in the Ccdemo runtime.
 11. [DONE] Single-player offline default and speed-aware Ch36 walk playback
     verification in `CCdemo`.
+12. [DONE] Camera hidden-bone group arrays + FP Free-look/Orient-to-Camera,
+    Character_Mover Orient-to-Movement/Strafe, steep-slope ragdoll slide,
+    compact main menu + Escape toolbar with Controls/Options/Graphics panels,
+    Idle.fbx retargeted clip and speed-weighted Idle->Run blending.
 
 ---
 
@@ -937,12 +941,29 @@ sections + generated system sections:
     world, not an empty listen-server local client world.
   - `CCdemo` boots, terrain collides, multiple Ch36 characters stream/spawn
     as ECS entities.
-  - Ch36 characters hold the `Run` clip's frame 0 paused while stationary
-    (the cooked `Idle.bANIM` is a static T-pose rest pose) and play the `Run`
-    (walk) clip while moving (horizontal speed threshold ignores settling
-    jitter; the clip playback rate scales with horizontal speed within the
-    configured limits). Stationary characters do not inherit horizontal drift
-    from ground-snap sliding on sloped terrain.
+  - Ch36 characters play the retargeted `Idle.bANIM` (baked from
+    `Project/assets/Idle.fbx`) while stationary and blend into the `Run` (walk)
+    clip with horizontal movement (speed threshold ignores settling jitter; the
+    `Run` playback rate scales with horizontal speed within the configured
+    limits). Stationary characters do not inherit horizontal drift from
+    ground-snap sliding on walkable slopes; slopes steeper than the configured
+    mover `slope_limit` (default 45 degrees) enter a ragdoll slide (control
+    disabled, downhill gravity slide) until reaching walkable ground.
+  - First-person cameras hide configured `hidden_bones` groups from the
+    attached skinned mesh (default Head + HeadTop_End) and expose the group list
+    in the editor Inspector; no head/hand mesh clips the near plane.
+  - Character_Mover `Orient to Movement` keeps turning the character toward
+    movement; `Strafe` moves camera-relative without changing facing. First
+    person camera `Orient to Camera` follows camera yaw only (not pitch) while
+    `Free-look` rotates independently within a character-relative yaw
+    constraint.
+  - Escape opens the in-game toolbar (MAIN MENU / CONTROLS | OPTIONS | GRAPHICS
+    / QUIT); MAIN MENU returns to an empty startup menu, QUIT closes the app.
+    Controls rebinds listed actions by pressing a key; Graphics exposes all
+    `Graphics_Settings` fields (paged, with +/-); Options toggles HUD hints and
+    health bars. The startup menu is a compact vertical PLAY / CONTROLS /
+    OPTIONS / GRAPHICS / EXIT column; PLAY opens the map list and selecting a
+    map row outlines it, with OPEN loading the selected Ccdemo map.
   - client can take control of a character; controls do nothing when not
     possessed.
   - WASD moves the possessed character on terrain, character rotates to
@@ -1160,4 +1181,32 @@ tool visibility, travel-busy hide) and Core/BF_DAG/BF_MapDB tests landed.
   unchanged. Added BF_Input focus-loss and BF_ECS slope regression tests; BF_Input
   (10), BF_ECS (23), Project (6) tests, BF_GPU/Project checks, and Debug capture
   pass. Fixes the lingering movement / always-running-animation failure.
-- **Next:** none — stage 12 revision verified.
+- **Stage 13 — camera hidden bones, modes, slope ragdoll, menus and Idle:
+  done.** Core added `.String_List` component fields (cloning/MapDB
+  persistence and Inspector text editing), camera `hidden_bones` array,
+  `look_mode` (Free-look/Orient to Camera) and Character_Mover
+  `orientation_mode` (Orient to Movement/Strafe); extended the animation ABI
+  with multi-bone `set_hidden_bones`; BF_GPU serializes up to eight hidden
+  joints in playback/instances and the vertex shader hides vertices weighted to
+  any of them (head/head-top hidden in first person). Camera rig now applies
+  the hidden-bone list whenever a first-person socket view is active, turns the
+  character yaw in Orient-to-Camera mode, and clamps free-look yaw relative to
+  the body. Character movement skips facing turns in Strafe mode and detects
+  ground slopes beyond `slope_limit` (including >60 degree wall-contact slopes)
+  to enter a control-disabled ragdoll gravity slide until walkable ground.
+  Project added the deterministic last-key scancode input service query,
+  `engine_quit_request`, HUD game-capture suppression, compact vertical main
+  menu (PLAY/CONTROLS/OPTIONS/GRAPHICS/EXIT + map list selection), Escape
+  toolbar (MAIN MENU / CONTROLS|OPTIONS|GRAPHICS / QUIT), controls key
+  rebinding, options toggles, paged all-field graphics panel, and Idle/Run
+  speed-weighted animation blending. The converted `Idle.fbx` clip was retargeted
+  from its 53-joint source onto the 66-joint `ch36.bSK` skeleton (translation
+  scale 100x, Hips root-axis correction) and written as `Idle.bANIM`; runtime
+  loads `Idle` and `Run` and shows Ch36 in the Idle stance (no T-pose) in the
+  Debug capture. Tests: BF_GPU hidden-bone/blend subset (2), BF_Input (10),
+  BF_ECS (25 incl. strafe + steep-slope ragdoll), BF_MapDB (43 incl.
+  String_List round-trip), Core (24), Project (9); Project checks (game and
+  RUN_EDITOR) and `rune build DEBUG` pass. Main-menu capture verified the
+  compact vertical column; gameplay capture verified Idle pose and skin clips
+  `Idle`/`Run`.
+- **Next:** none — stage 13 verified.

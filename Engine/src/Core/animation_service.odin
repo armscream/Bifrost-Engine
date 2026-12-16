@@ -83,6 +83,12 @@ Animation_Service_ABI :: struct {
 		entity: Entity_Handle,
 		bone: string,
 	) -> bool,
+	set_hidden_bones: proc(
+		instance: rawptr,
+		entity: Entity_Handle,
+		bones: [^]string,
+		count: u32,
+	) -> bool,
 }
 
 @(private)
@@ -187,6 +193,20 @@ engine_anim_set_hidden_bone :: proc(entity: Entity_Handle, bone: string) -> bool
 
 engine_anim_clear_hidden_bone :: proc(entity: Entity_Handle) -> bool {
 	return engine_anim_set_hidden_bone(entity, "")
+}
+
+engine_anim_set_hidden_bones :: proc(entity: Entity_Handle, bones: []string) -> bool {
+	svc := animation_service()
+	if entity == ENTITY_HANDLE_INVALID || svc == nil do return false
+	if svc.set_hidden_bones != nil {
+		return svc.set_hidden_bones(svc.instance, entity, raw_data(bones), u32(len(bones)))
+	}
+	if len(bones) == 0 do return engine_anim_clear_hidden_bone(entity)
+	return engine_anim_set_hidden_bone(entity, bones[0])
+}
+
+engine_anim_clear_hidden_bones :: proc(entity: Entity_Handle) -> bool {
+	return engine_anim_set_hidden_bones(entity, nil)
 }
 
 engine_anim_bone_local :: proc(
