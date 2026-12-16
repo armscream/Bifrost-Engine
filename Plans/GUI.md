@@ -1043,6 +1043,56 @@ the frame-buffer flushes now cover only the written range.
   (all and applicable), and the creation-menu helpers' pending state and
   filtered/unfiltered command counts.
 
+## Wave 22 — node graph model, identity and enumeration facade
+
+### 67. Node graph model, enumeration and identity
+
+- `UI_Widget_Service` (v38) exposes `node_graph_model_info`
+  (`UI_Graph_Model_Info`) with the revision, node/wire/region/type counts,
+  zoom limits, pan, grid and snap settings.
+- `node_graph_node_at_index`, `node_graph_wire_at_index` and
+  `node_graph_region_at_index` enumerate live entities by their alive-only
+  ordinal, matching the existing counts and index-based `node_graph_port_at`.
+  `node_graph_node_exists`, `_port_exists`, `_wire_exists` and `_region_exists`
+  expose CalcUI's `node_graph_*_of` identity checks without leaking model
+  pointers.
+- `node_graph_type_count`, `node_graph_type_name` and
+  `node_graph_create_node_by_type_index` expose the registered type table and
+  indexed node creation; `node_graph_inspector_graph` maps an inspector widget
+  back to its packed graph handle (0 when unbound or invalid).
+
+### 68. Node, port, wire and region model queries
+
+- Node queries add `node_graph_node_kind`
+  (`UI_Graph_Node_Kind`: normal, reroute dot, reroute convert), selected,
+  collapsed/collapsible/resizable flags, size and size limits, colour and
+  short title.
+- Port queries add direction, kind, capacity, default value, tooltip, visible,
+  connection count, component parent/channel, component expansion and
+  `node_graph_set_port_components_expanded` (committed as an undo step like the
+  toggle). `node_graph_wire_from` / `_to` expose endpoints, and
+  `node_graph_wire_selected` / `node_graph_region_selected` expose selection
+  flags.
+
+### 69. Component-type registration facade
+
+- `node_graph_register_type_components` and `node_graph_set_component_colours`
+  expose CalcUI's vector type splitting and channel colours; component names
+  use `UI_Widget_String` entries borrowed for the call.
+- Tests: BF_UI's `tests_widgets` covers model info, indexed enumeration,
+  existence checks, registered type names and indexed creation, node/port/wire/
+  region queries, component registration with channel pins and colours,
+  expansion setting and inspector-to-graph lookup.
+
+## Files touched (Wave 22)
+
+| File | Change |
+| --- | --- |
+| `Engine/src/Core/UI/ui_widgets.odin` | v38 facade ABI: model info, enumeration/identity, entity queries, component registration and inspector graph |
+| `Engine/src/Modules/BF_UI/Widgets.odin` | Wave 22 NodeGraph model, identity and enumeration implementation |
+| `Engine/src/Modules/BF_UI/tests_widgets.odin` | Wave 22 model, enumeration, identity and query tests |
+| `Engine/src/Modules/BF_UI/README.md` | Wave 22 facade coverage status |
+
 ## Files touched (Wave 21)
 
 | File | Change |
@@ -1343,6 +1393,14 @@ the frame-buffer flushes now cover only the written range.
 
 ## Validation
 
+- Wave 22: `odin check Engine/src/Core -no-entry-point`,
+  `odin check Engine/src/Modules/BF_UI -no-entry-point`,
+  `odin check Engine/src/Modules/BF_Editor -no-entry-point` and
+  `odin check Engine/src/Modules/BF_UI/CalcUI/src/GUI -no-entry-point` pass;
+  `odin test Engine/src/Modules/BF_UI -define:ODIN_TEST_THREADS=1` passes all 29
+  tests including the new model-info, enumeration, identity, entity-query and
+  component-type cases, with no leak or bad-free reports. No interactive editor
+  run or GPU draw was performed.
 - Wave 21: `odin check src/GUI -no-entry-point` passes in CalcUI;
   `odin check Engine/src/Core -no-entry-point`,
   `odin check Engine/src/Modules/BF_UI -no-entry-point` and
@@ -1497,6 +1555,18 @@ the frame-buffer flushes now cover only the written range.
 
 ## Caveats from this wave
 
+- Wave 22 queries read the live model; no `^Node_Graph` pointer is exposed, so
+  graph evaluators that traverse wires/ports directly still use CalcUI. Indexed
+  enumeration is alive-only and matches `node_graph_node_count` /
+  `node_graph_wire_count` / `node_graph_region_count`; `node_graph_port_at`
+  remains the index-based port lookup while `node_graph_port_at_position`
+  hit-tests. Ports created through typed facade descriptors carry the
+  descriptor's zero/default value, so `node_graph_port_default_value` usually
+  returns true (Bool false for an omitted descriptor value) unless a port was
+  created without a descriptor default. `node_graph_set_component_colours`
+  affects channel pins created afterwards, matching CalcUI, and
+  `node_graph_create_node_by_type_index` follows the order of
+  `node_graph_type_name`.
 - Wave 21 inspector descriptions are snapshots: `node_graph_inspector_desc`
   rebuilds the description on every call, so later graph edits are not
   reflected in an existing handle. Strings, string values, tooltips, options
@@ -1760,8 +1830,12 @@ the frame-buffer flushes now cover only the written range.
   controls and generic queries. Wave 20 closes the extra CalcUI NodeGraph
   reroute, dynamic-port, geometry and colour query helpers. Wave 21 closes the
   NodeGraph inspector description/action enumeration and creation-menu helpers,
-  leaving only CalcUI's model/identity queries (such as `node_graph_model`,
-  `node_graph_*_of` and `node_graph_inspector_graph`) as direct CalcUI access.
+  and Wave 22 closes the model/identity/enumeration surface: model info, indexed
+  node/wire/region lookup, existence checks, entity field queries,
+  component-type registration/colours and `node_graph_inspector_graph`.
+  Consumers that evaluate a graph directly still need CalcUI's `^Node_Graph`
+  for free-form traversal; the facade exposes the model values and identities
+  it can mirror.
   `data_table_clear_rows` still clears only the table's own rows; a table fed
   by a custom `Table_Source` keeps its source data until
   `data_table_clear_source` or `data_table_set_source`.
