@@ -1084,6 +1084,48 @@ the frame-buffer flushes now cover only the written range.
   region queries, component registration with channel pins and colours,
   expansion setting and inspector-to-graph lookup.
 
+## Wave 23 — remaining widget operations and panel lifecycle facade
+
+### 70. Text editing, menus and rich text operations
+
+- `UI_Widget_Service` (v39) adds `UI_Undo_Kind`, mirroring CalcUI's text
+  undo kinds, and exposes `search_field_type`, `chat_input_type`,
+  `rich_text_editor_insert` and `color_picker_type` with an explicit kind.
+- The remaining public read/write helpers are on the facade:
+  `command_palette_text` / `_set_text`, `search_field_text`,
+  `chat_input_text`, `rich_text_editor_text`, `rich_text_label_text` /
+  `_set_text`, `combo_box_text` and `popup_menu_add_item` (rich items with
+  separator/disabled/checked/icon flags, with owned label storage).
+  Generic `get_text` now also returns a combo box's selected item text.
+  `rich_text_label_set_text` mirrors CalcUI's text-changed signal while
+  keeping its text clone on the context allocator.
+
+### 71. Picker, number-input and table queries
+
+- `color_picker_begin_edit` and `_type` drive the hex-code edit flow that
+  `color_picker_is_editing` / `_edit_text` inspect. `number_input_is_editing`
+  reports the number field's edit state.
+- `data_table_column_width` returns the displayed layout width of a column
+  after the table's own layout pass.
+
+### 72. Panel lifecycle
+
+- `float_raise` raises a torn-out panel and `widget_close_panel` unfloats
+  and hides a panel while leaving the widget alive, matching CalcUI.
+- Tests: BF_UI's `tests_widgets` covers command-palette/search/chat text
+  and typing, rich-text label/editor text, combo text, colour-picker
+  editing, popup-menu append flags, table column width, number-input edit
+  state and float raise/close.
+
+## Files touched (Wave 23)
+
+| File | Change |
+| --- | --- |
+| `Engine/src/Core/UI/ui_widgets.odin` | v39 facade ABI: undo kind, remaining text/menu/query/panel entries |
+| `Engine/src/Modules/BF_UI/Widgets.odin` | Wave 23 widget operation, query and panel lifecycle implementation |
+| `Engine/src/Modules/BF_UI/tests_widgets.odin` | Wave 23 text, menu, query and panel tests |
+| `Engine/src/Modules/BF_UI/README.md` | Wave 23 facade coverage status |
+
 ## Files touched (Wave 22)
 
 | File | Change |
@@ -1393,6 +1435,15 @@ the frame-buffer flushes now cover only the written range.
 
 ## Validation
 
+- Wave 23: `odin check Engine/src/Core -no-entry-point`,
+  `odin check Engine/src/Modules/BF_UI -no-entry-point` and
+  `odin check Engine/src/Modules/BF_Editor -no-entry-point` pass (the editor
+  check reports only the existing schema warnings);
+  `odin check src/GUI -no-entry-point` passes in CalcUI;
+  `odin test Engine/src/Modules/BF_UI -define:ODIN_TEST_THREADS=1` passes all 30
+  tests including the new text, menu, picker, table and panel cases, with no
+  leak or bad-free reports. No interactive editor run or GPU draw was
+  performed.
 - Wave 22: `odin check Engine/src/Core -no-entry-point`,
   `odin check Engine/src/Modules/BF_UI -no-entry-point`,
   `odin check Engine/src/Modules/BF_Editor -no-entry-point` and
@@ -1555,6 +1606,17 @@ the frame-buffer flushes now cover only the written range.
 
 ## Caveats from this wave
 
+- Wave 23 `rich_text_label_set_text` keeps the clone on the context's
+  `widget_text` arena and skips unchanged text, while the other text setters
+  (`command_palette_set_text`, `search_field_type`, `chat_input_type`,
+  `rich_text_editor_insert`, `color_picker_type`) let CalcUI clone their
+  input. `popup_menu_add_item` clones non-separator labels into the same
+  per-widget item storage as `popup_menu_set_items`, so the two can be mixed
+  and context destroy frees everything. `data_table_column_width` runs the
+  table's layout for its current content rect and returns 0 for an invalid
+  table or column. `widget_close_panel` hides the widget after unfloating it;
+  it remains alive for later reuse. `UI_Widget_Service` v39 is an ABI bump,
+  so consumers must be rebuilt.
 - Wave 22 queries read the live model; no `^Node_Graph` pointer is exposed, so
   graph evaluators that traverse wires/ports directly still use CalcUI. Indexed
   enumeration is alive-only and matches `node_graph_node_count` /
@@ -1836,6 +1898,9 @@ the frame-buffer flushes now cover only the written range.
   Consumers that evaluate a graph directly still need CalcUI's `^Node_Graph`
   for free-form traversal; the facade exposes the model values and identities
   it can mirror.
-  `data_table_clear_rows` still clears only the table's own rows; a table fed
-  by a custom `Table_Source` keeps its source data until
-  `data_table_clear_source` or `data_table_set_source`.
+  Wave 23 closes the remaining public widget operations: command-palette and
+  rich-text text access/typing, search/chat typing, colour-picker hex editing,
+  combo-box and column-width queries, popup-menu append, number-input editing
+  state and floating-panel raise/close. `data_table_clear_rows` still clears
+  only the table's own rows; a table fed by a custom `Table_Source` keeps its
+  source data until `data_table_clear_source` or `data_table_set_source`.

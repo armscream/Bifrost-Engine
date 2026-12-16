@@ -1,7 +1,7 @@
 package UI
 
 UI_WIDGET_SERVICE_NAME    :: "BF_UI.Widgets"
-UI_WIDGET_SERVICE_VERSION :: u32(38)
+UI_WIDGET_SERVICE_VERSION :: u32(39)
 
 UI_ICON_NONE :: u32(0)
 
@@ -1298,6 +1298,15 @@ UI_Grid_Placement :: struct {
 	column:      i32,
 	row_span:    i32,
 	column_span: i32,
+}
+
+UI_Undo_Kind :: enum u32 {
+	Programmatic,
+	Typing,
+	Backspace,
+	Delete,
+	Replace,
+	Paste,
 }
 
 UI_Table_Column :: struct {
@@ -4855,4 +4864,118 @@ UI_Widget_Service :: struct {
 		out: [^]u8,
 		capacity: u32,
 	) -> u32,
+
+	// Wave 23: remaining public widget operations, queries and panel lifecycle.
+	command_palette_set_text: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		text: [^]u8,
+		text_len: u32,
+	),
+	command_palette_text: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		out: [^]u8,
+		capacity: u32,
+	) -> u32,
+	search_field_text: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		out: [^]u8,
+		capacity: u32,
+	) -> u32,
+	search_field_type: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		text: [^]u8,
+		text_len: u32,
+		kind: UI_Undo_Kind,
+	),
+	chat_input_text: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		out: [^]u8,
+		capacity: u32,
+	) -> u32,
+	chat_input_type: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		text: [^]u8,
+		text_len: u32,
+		kind: UI_Undo_Kind,
+	),
+	rich_text_editor_insert: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		text: [^]u8,
+		text_len: u32,
+		kind: UI_Undo_Kind,
+	),
+	rich_text_editor_text: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		out: [^]u8,
+		capacity: u32,
+	) -> u32,
+	rich_text_label_set_text: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		text: [^]u8,
+		text_len: u32,
+	),
+	rich_text_label_text: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		out: [^]u8,
+		capacity: u32,
+	) -> u32,
+	color_picker_begin_edit: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		caret: i32,
+	),
+	color_picker_type: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		text: [^]u8,
+		text_len: u32,
+		kind: UI_Undo_Kind,
+	),
+	combo_box_text: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		out: [^]u8,
+		capacity: u32,
+	) -> u32,
+	popup_menu_add_item: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		text: [^]u8,
+		text_len: u32,
+		flags: u32,
+		icon: u32,
+	),
+	data_table_column_width: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		index: i32,
+	) -> f32,
+	number_input_is_editing: proc(instance: rawptr, ctx_raw: rawptr, widget: u64) -> bool,
+	float_raise: proc(instance: rawptr, ctx_raw: rawptr, widget: u64) -> bool,
+	widget_close_panel: proc(instance: rawptr, ctx_raw: rawptr, widget: u64) -> bool,
 }
