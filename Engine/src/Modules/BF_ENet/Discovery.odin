@@ -130,6 +130,22 @@ lan_discovery_server_destroy :: proc(server: ^Lan_Discovery_Server) {
 	server^ = {}
 }
 
+// lan_discovery_server_set_metadata replaces the metadata returned to probes.
+// Used by the owning server to keep player counts and settings current.
+lan_discovery_server_set_metadata :: proc(
+	server: ^Lan_Discovery_Server,
+	metadata: Net_Server_Metadata,
+) -> bool {
+	if server == nil || !server.socket_open do return false
+	cloned, ok := net_server_metadata_clone(metadata, server.allocator)
+	if !ok do return false
+	if cloned.port == 0 do cloned.port = server.metadata.port
+	old := server.metadata
+	server.metadata = cloned
+	net_server_metadata_destroy(&old, server.allocator)
+	return true
+}
+
 lan_discovery_server_update :: proc(server: ^Lan_Discovery_Server, now_ms: u64) -> int {
 	if server == nil || !server.socket_open do return 0
 	handled := 0

@@ -585,6 +585,10 @@ enet_lan_discovery_udp_roundtrip :: proc(t: ^testing.T) {
 		return
 	}
 	defer lan_discovery_server_destroy(&server)
+	updated := meta
+	updated.player_count = 2
+	testing.expect(t, lan_discovery_server_set_metadata(&server, updated))
+	testing.expect_value(t, server.metadata.player_count, u32(2))
 	browser: Lan_Browser
 	if !lan_browser_init(&browser, port) do return
 	defer lan_browser_destroy(&browser)
@@ -605,6 +609,7 @@ enet_lan_discovery_udp_roundtrip :: proc(t: ^testing.T) {
 	testing.expect_value(t, lan_browser_count(&browser), 1)
 	if len(browser.entries) > 0 {
 		testing.expect_value(t, browser.entries[0].metadata.server_name, "UDP Realm")
+		testing.expect_value(t, browser.entries[0].metadata.player_count, u32(2))
 	}
 }
 

@@ -1,6 +1,6 @@
 # BF_REP / BF_ENet Fix Plan
 
-Status: Phases 0–5 complete; in-editor PIE runs in an isolated cloned world and renders the replicated local client view, detached listen hosts render their local client view world, replication registers role-specific server/client systems, interest updates use spatial chunk queries with O(1) membership lookups, and detached sessions fall back to the explicit non-GNS UDP backend when GNS is absent; in-process multi-window swapchains remain deferred.
+Status: Phases 0–5 complete; in-editor PIE runs in an isolated cloned world and renders the replicated local client view, detached listen hosts render their local client view world, replication registers role-specific server/client systems, interest updates use spatial chunk queries with O(1) membership lookups, detached sessions fall back to the explicit non-GNS UDP backend when GNS is absent, and replication servers publish admission/query/LAN metadata; in-process multi-window swapchains remain deferred.
 Scope: turn BF_REP into the replication **service** behind a first-class SDK `Replication` component, make BF_ENet/GNS a production-capable transport, and make editor `HEADLESS` / `LOCAL` multiplayer work with multiple windows talking over a simulated network.
 
 ---
@@ -670,11 +670,27 @@ Likely areas: `Engine/src/Modules/BF_Editor/`, `Project/rbs/`.
       BF_REP real-socket session test for Transform + Dormant component deltas
       and stale entity release on interest loss. BF_ENet is now 21/21 and
       BF_REP 67/67 (single-threaded).
+  - Replication servers now wire into the BF_ENet admission, query and LAN
+    discovery surfaces:
+    - Listen/dedicated sessions configure transport admission with protocol,
+      schema hash, game version and the configured password; client sessions
+      use the matching policy so protocol/schema/password mismatches are
+      rejected before gameplay connectivity.
+    - Servers publish query metadata (server name, map, version, schema,
+      current/max players, password flag, port) and start a LAN discovery
+      responder for non-local sessions. Metadata refreshes as remote or local
+      clients join and leave, and `lan_discovery_server_set_metadata` keeps
+      discovery responses current.
+    - Added tests for matching/mismatched admission passwords, live query player
+      counts, Session transport settings wiring, LAN discovery metadata updates
+      and a real-GNS BF_REP session test gated on library availability. BF_REP
+      is now 71/71 and BF_ENet 21/21 (single-threaded).
 
 ### Next
 
 - Optional: in-process multi-window swapchains only if the per-process play
   model is no longer acceptable.
 - Live two-window LOCAL smoke test with the real GNS library present remains a
-  manual check; local process play also works without it through the explicit
-  `.UDP` transport fallback, covered by real-socket integration tests.
+  manual check; the GNS BF_REP session path is covered automatically when the
+  library is available, and local process play also works without it through
+  the explicit `.UDP` transport fallback.
