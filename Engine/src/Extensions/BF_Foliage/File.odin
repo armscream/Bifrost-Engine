@@ -25,6 +25,7 @@ FOLIAGE_SECTION_ANIMATION :: u32(8)
 FOLIAGE_SECTION_COLLISION :: u32(9)
 FOLIAGE_SECTION_LIMITS    :: u32(10)
 FOLIAGE_SECTION_MATERIALS :: u32(11)
+FOLIAGE_SECTION_PARTS     :: u32(12)
 
 FOLIAGE_FILE_MAX_STRING :: u32(1 << 20)
 FOLIAGE_FILE_MAX_LODS :: u32(4)
@@ -261,6 +262,15 @@ foliage_species_save :: proc(
 	}
 	{
 		w: FOLIAGE_WRITER
+		foliage_writer_bool(&w, species.parts.separate_trunk_branches)
+		foliage_writer_u8(&w, u8(species.parts.trunk_reuse.kind))
+		foliage_writer_string(&w, species.parts.trunk_reuse.source)
+		foliage_writer_u8(&w, u8(species.parts.branch_reuse.kind))
+		foliage_writer_string(&w, species.parts.branch_reuse.source)
+		foliage_writer_section(&sections, FOLIAGE_SECTION_PARTS, &w)
+	}
+	{
+		w: FOLIAGE_WRITER
 		foliage_writer_bool(&w, species.collision.enabled)
 		foliage_writer_f32(&w, species.collision.capsule_radius)
 		foliage_writer_f32(&w, species.collision.capsule_height)
@@ -442,6 +452,27 @@ foliage_species_load :: proc(
 		species.limits.max_leaves = foliage_reader_u32(&r)
 		species.limits.max_vertices = foliage_reader_u32(&r)
 		species.limits.max_triangles = foliage_reader_u32(&r)
+		if !r.ok do parse_failed = true
+	}
+	if r := foliage_reader_section(&container, FOLIAGE_SECTION_PARTS); r.ok {
+		species.parts.separate_trunk_branches = foliage_reader_bool(&r)
+		trunk_kind := foliage_reader_u8(&r)
+		trunk_source := foliage_reader_string(&r, allocator)
+		branch_kind := foliage_reader_u8(&r)
+		branch_source := foliage_reader_string(&r, allocator)
+		if trunk_kind > u8(Foliage_Asset_Kind.Texture) ||
+		   branch_kind > u8(Foliage_Asset_Kind.Texture) {
+			if len(trunk_source) > 0 do delete(trunk_source, allocator)
+			if len(branch_source) > 0 do delete(branch_source, allocator)
+			parse_failed = true
+		} else {
+			species.parts.trunk_reuse = Foliage_Asset_Ref {
+				kind = Foliage_Asset_Kind(trunk_kind), source = trunk_source,
+			}
+			species.parts.branch_reuse = Foliage_Asset_Ref {
+				kind = Foliage_Asset_Kind(branch_kind), source = branch_source,
+			}
+		}
 		if !r.ok do parse_failed = true
 	}
 	if r := foliage_reader_section(&container, FOLIAGE_SECTION_MATERIALS); r.ok {

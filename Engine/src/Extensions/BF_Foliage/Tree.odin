@@ -12,6 +12,18 @@ Foliage_Segment_Kind :: enum u8 {
 	Root,
 }
 
+// Trunk/roots and branches draw from independent seed streams so regenerating
+// one part does not reshuffle the other part's stable IDs or growth jitter.
+FOLIAGE_SEED_STREAM_TRUNK  :: u64(0x7472_756E_6B00_0001)
+FOLIAGE_SEED_STREAM_BRANCH :: u64(0x6272_616E_6368_0002)
+
+foliage_part_seed :: proc(species: ^Foliage_Species, kind: Foliage_Segment_Kind) -> u64 {
+	if species == nil do return 0
+	stream := FOLIAGE_SEED_STREAM_TRUNK
+	if kind == .Branch do stream = FOLIAGE_SEED_STREAM_BRANCH
+	return foliage_hash_combine(species.seed, stream)
+}
+
 Foliage_Segment :: struct {
 	id:          u64,
 	parent_id:   u64,
@@ -129,6 +141,7 @@ foliage_build_segment_chain :: proc(
 	depth: u32,
 	order: u32,
 	stream: u64,
+	seed: u64,
 	parent_id: u64,
 	seed_phase: f32,
 	curl: f32,
@@ -172,7 +185,7 @@ foliage_build_segment_chain :: proc(
 		normal := foliage_vec_perp(dir)
 		binormal := foliage_vec_norm(foliage_vec_cross(dir, normal))
 		id := foliage_stable_id(
-			state.species.seed, state.species.generator_version, stream, parent, u32(i),
+			seed, state.species.generator_version, stream, parent, u32(i),
 		)
 		seg := Foliage_Segment {
 			id          = id,
@@ -239,6 +252,7 @@ foliage_spawn_branches :: proc(
 ) {
 	species := state.species
 	if depth > state.max_depth || spawn_count == 0 do return
+	branch_seed := foliage_part_seed(species, .Branch)
 	if len(parent_ids) == 0 || len(parent_points) < 2 do return
 
 	effective := spawn_count
@@ -274,7 +288,7 @@ foliage_spawn_branches :: proc(
 		if foliage_vec_len(parent_dir) <= 1e-5 do parent_dir = {0, 1, 0}
 
 		rng := foliage_rng_init(
-			species.seed, species.generator_version,
+			branch_seed, species.generator_version,
 			parent_stream_base + u64(depth) * 0x100 + u64(branch_index), parent_id,
 		)
 		angle_jitter := foliage_rng_signed(&rng) * species.branches.angle_variation * 25
@@ -319,7 +333,7 @@ foliage_spawn_branches :: proc(
 		if !foliage_build_segment_chain(
 			state, start, dir, length, base_radius, tip_radius,
 			species.branches.segments, .Branch, depth, order,
-			stream, parent_id, foliage_rng_unit(&rng) * 6.283,
+			stream, branch_seed, parent_id, foliage_rng_unit(&rng) * 6.283,
 			species.branches.curl, 0.15 * f32(depth),
 			&ids, &points,
 		) {
@@ -356,8 +370,9 @@ foliage_build_leaves :: proc(state: ^Foliage_Build_State) {
 		if segment.kind == .Root do continue
 		if segment.depth < species.foliage.start_depth do continue
 		expected := segment.length * species.foliage.density
+		anchor_seed := foliage_part_seed(species, segment.kind)
 		rng := foliage_rng_init(
-			species.seed, species.generator_version, 0x5000 + u64(segment.depth), segment.id,
+			anchor_seed, species.generator_version, 0x5000 + u64(segment.depth), segment.id,
 		)
 		count := int(expected)
 		frac := expected - f32(count)
@@ -391,7 +406,7 @@ foliage_build_leaves :: proc(state: ^Foliage_Build_State) {
 				),
 			)
 			id := foliage_stable_id(
-				species.seed, species.generator_version,
+				anchor_seed, species.generator_version,
 				0x6000 + u64(segment.depth), segment.id, u32(j),
 			)
 			append(&state.skeleton.anchors, Foliage_Leaf_Anchor {
@@ -443,10 +458,11 @@ foliage_build_skeleton :: proc(
 	all_trunk_points: [dynamic][3]f32
 	defer delete(all_trunk_ids)
 	defer delete(all_trunk_points)
+	trunk_seed := foliage_part_seed(species, .Trunk)
 
 	for stem_index in 0 ..< stem_count {
 		stem_rng := foliage_rng_init(
-			species.seed, species.generator_version, 0x1000 + u64(stem_index), 0,
+			trunk_seed, species.generator_version, 0x1000 + u64(stem_index), 0,
 		)
 		angle := f32(stem_index) * 2 * math.PI / f32(max(stem_count, 1)) +
 			foliage_rng_signed(&stem_rng) * 0.35
@@ -479,7 +495,7 @@ foliage_build_skeleton :: proc(
 		tip_radius := max(species.trunk.radius * (1.0 - species.trunk.taper), 0.001)
 		foliage_build_segment_chain(
 			&state, base, initial, stem_height, base_radius, tip_radius,
-			trunk_segments, .Trunk, 0, 0, stream, 0,
+			trunk_segments, .Trunk, 0, 0, stream, trunk_seed, 0,
 			foliage_rng_unit(&stem_rng) * 6.283, 0, 0,
 			&ids, &points,
 		)
@@ -499,7 +515,7 @@ foliage_build_skeleton :: proc(
 		root_count := min(species.roots.count, state.max_branches + 1)
 		for i in 0 ..< root_count {
 			rng := foliage_rng_init(
-				species.seed, species.generator_version, 0x3000 + u64(i), 0,
+				trunk_seed, species.generator_version, 0x3000 + u64(i), 0,
 			)
 			angle := f32(i) * 2 * math.PI / f32(max(root_count, 1)) +
 				foliage_rng_signed(&rng) * 0.4
@@ -522,7 +538,7 @@ foliage_build_skeleton :: proc(
 			if foliage_build_segment_chain(
 				&state, start, initial, length, base_r, base_r * 0.2,
 				max(species.roots.segments, u32(2)), .Root, 0, 0,
-				0x3500 + u64(i), 0, foliage_rng_unit(&rng) * 6.283,
+				0x3500 + u64(i), trunk_seed, 0, foliage_rng_unit(&rng) * 6.283,
 				0.2, 0.4, &ids, &points,
 			) {
 				state.skeleton.root_count += 1

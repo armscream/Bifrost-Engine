@@ -6,7 +6,7 @@ import UI "../UI"
 import Core ".."
 
 EDITOR_EXTENSION_POINT_SERVICE_NAME :: "BF_Editor.ExtensionPoint"
-EDITOR_EXTENSION_POINT_VERSION      :: u32(21)
+EDITOR_EXTENSION_POINT_VERSION      :: u32(22)
 
 @(private)
 editor_extension_point :: proc() -> ^Editor_Extension_Point {
@@ -281,5 +281,12 @@ Editor_Extension_Point :: struct {
 		instance: rawptr,
 		user: rawptr,
 		handler: Editor_Asset_Drop_Handler,
+	) -> bool,
+
+	// get_camera_pose reports the viewport camera position and target so a tool
+	// that temporarily reframes a dedicated preview can restore the level view.
+	get_camera_pose: proc "c" (
+		instance: rawptr,
+		out_position, out_target: ^[3]f32,
 	) -> bool,
 }

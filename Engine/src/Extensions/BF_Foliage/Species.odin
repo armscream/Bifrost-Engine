@@ -131,6 +131,12 @@ Foliage_Asset_Ref :: struct {
 	source: string, // owned, relative to the asset root
 }
 
+Foliage_Parts :: struct {
+	separate_trunk_branches: bool,
+	trunk_reuse:             Foliage_Asset_Ref, // baked trunk asset used instead of regenerating
+	branch_reuse:            Foliage_Asset_Ref, // baked branch asset used instead of regenerating
+}
+
 Foliage_Output :: struct {
 	kind:            Foliage_Output_Kind,
 	name:            string, // owned model stem
@@ -179,6 +185,7 @@ Foliage_Species :: struct {
 	roots:             Foliage_Roots,
 	branches:          Foliage_Branches,
 	foliage:           Foliage_Leaves,
+	parts:             Foliage_Parts,
 	materials:         []Foliage_Asset_Ref,
 	output:            Foliage_Output,
 	lod:               Foliage_LOD,
@@ -281,6 +288,11 @@ foliage_species_default :: proc(
 			start_depth       = 1,
 			droop             = 0.25,
 			color             = {0.24, 0.42, 0.16},
+		},
+		parts = Foliage_Parts {
+			separate_trunk_branches = false,
+			trunk_reuse = Foliage_Asset_Ref{kind = .Model},
+			branch_reuse = Foliage_Asset_Ref{kind = .Model},
 		},
 		output = foliage_default_output(profile, allocator),
 		lod = Foliage_LOD {
@@ -450,6 +462,8 @@ foliage_species_free :: proc(species: ^Foliage_Species, allocator: mem.Allocator
 	if len(species.name) > 0 do delete(species.name, allocator)
 	if len(species.output.name) > 0 do delete(species.output.name, allocator)
 	if len(species.output.material_source) > 0 do delete(species.output.material_source, allocator)
+	if len(species.parts.trunk_reuse.source) > 0 do delete(species.parts.trunk_reuse.source, allocator)
+	if len(species.parts.branch_reuse.source) > 0 do delete(species.parts.branch_reuse.source, allocator)
 	for &ref in species.materials {
 		if len(ref.source) > 0 do delete(ref.source, allocator)
 	}
@@ -467,11 +481,19 @@ foliage_species_clone :: proc(
 	out.name = ""
 	out.output.name = ""
 	out.output.material_source = ""
+	out.parts.trunk_reuse.source = ""
+	out.parts.branch_reuse.source = ""
 	out.materials = nil
 	if len(src.name) > 0 do out.name = strings.clone(src.name, allocator)
 	if len(src.output.name) > 0 do out.output.name = strings.clone(src.output.name, allocator)
 	if len(src.output.material_source) > 0 {
 		out.output.material_source = strings.clone(src.output.material_source, allocator)
+	}
+	if len(src.parts.trunk_reuse.source) > 0 {
+		out.parts.trunk_reuse.source = strings.clone(src.parts.trunk_reuse.source, allocator)
+	}
+	if len(src.parts.branch_reuse.source) > 0 {
+		out.parts.branch_reuse.source = strings.clone(src.parts.branch_reuse.source, allocator)
 	}
 	if len(src.materials) > 0 {
 		refs := make([]Foliage_Asset_Ref, len(src.materials), allocator)
@@ -608,6 +630,26 @@ foliage_species_validate :: proc(
 				fmt.tprintf("material reference %d has an empty source", i), allocator,
 			)
 		}
+	}
+	has_part_reuse := len(species.parts.trunk_reuse.source) > 0 || len(species.parts.branch_reuse.source) > 0
+	if !species.parts.separate_trunk_branches && has_part_reuse {
+		foliage_validation_add(
+			&validation, .Warning,
+			"trunk/branch reuse is ignored unless separate trunk/branch meshes is enabled", allocator,
+		)
+	}
+	if species.parts.separate_trunk_branches && species.output.kind == .Skeletal && has_part_reuse {
+		foliage_validation_add(
+			&validation, .Warning,
+			"reused split parts must share the species skeleton; regenerate the part if the rig changed",
+			allocator,
+		)
+	}
+	if len(species.parts.trunk_reuse.source) > 0 && species.parts.trunk_reuse.kind != .Model {
+		foliage_validation_add(&validation, .Warning, "trunk reuse should reference a model asset", allocator)
+	}
+	if len(species.parts.branch_reuse.source) > 0 && species.parts.branch_reuse.kind != .Model {
+		foliage_validation_add(&validation, .Warning, "branch reuse should reference a model asset", allocator)
 	}
 	return validation
 }

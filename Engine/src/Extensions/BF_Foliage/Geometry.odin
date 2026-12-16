@@ -13,6 +13,12 @@ Foliage_Material :: enum u8 {
 
 FOLIAGE_MATERIAL_COUNT :: 2
 
+Foliage_Part :: enum u8 {
+	Combined,
+	Trunk,
+	Branch,
+}
+
 foliage_material_name :: proc(material: Foliage_Material) -> string {
 	switch material {
 	case .Bark: return "bark"
@@ -168,6 +174,16 @@ foliage_lod_segment_included :: proc(seg: ^Foliage_Segment, lod: u32, depth_limi
 	if seg.kind == .Root do return lod <= 1
 	if seg.kind == .Trunk do return true
 	return seg.depth <= depth_limit
+}
+
+@(private)
+foliage_part_includes_segment :: proc(part: Foliage_Part, kind: Foliage_Segment_Kind) -> bool {
+	switch part {
+	case .Combined: return true
+	case .Trunk: return kind != .Branch
+	case .Branch: return kind == .Branch
+	}
+	return true
 }
 
 @(private)
@@ -412,6 +428,26 @@ foliage_generate :: proc(
 	species: ^Foliage_Species,
 	allocator: mem.Allocator = context.allocator,
 ) -> Foliage_Generation {
+	return foliage_generate_filtered(species, .Combined, allocator)
+}
+
+// foliage_generate_part builds the shared skeleton but keeps geometry for only
+// the trunk/roots side or the branch/leaf side. Split baking uses this so a
+// reused part does not need its geometry regenerated.
+foliage_generate_part :: proc(
+	species: ^Foliage_Species,
+	part: Foliage_Part,
+	allocator: mem.Allocator = context.allocator,
+) -> Foliage_Generation {
+	return foliage_generate_filtered(species, part, allocator)
+}
+
+@(private)
+foliage_generate_filtered :: proc(
+	species: ^Foliage_Species,
+	part: Foliage_Part,
+	allocator: mem.Allocator = context.allocator,
+) -> Foliage_Generation {
 	generation: Foliage_Generation
 	if species == nil do return generation
 
@@ -423,6 +459,13 @@ foliage_generate :: proc(
 	generation.stats.branches = generation.skeleton.branch_count
 	generation.stats.roots = generation.skeleton.root_count
 	generation.stats.anchors = len(generation.skeleton.anchors)
+
+	segment_kinds: map[u64]Foliage_Segment_Kind
+	if part != .Combined {
+		segment_kinds = make(map[u64]Foliage_Segment_Kind, len(generation.skeleton.segments), allocator)
+		for &seg in generation.skeleton.segments do segment_kinds[seg.id] = seg.kind
+	}
+	defer if segment_kinds != nil do delete(segment_kinds)
 
 	lod_count := clamp(species.lod.count, 1, FOLIAGE_MAX_LODS)
 	generation.lods = make([dynamic]Foliage_Lod_Geometry, 0, int(lod_count), allocator)
@@ -447,6 +490,7 @@ foliage_generate :: proc(
 		}
 		depth_limit := foliage_lod_depth_limit(species, &generation.skeleton, lod_index)
 		for &seg in generation.skeleton.segments {
+			if !foliage_part_includes_segment(part, seg.kind) do continue
 			if !foliage_lod_segment_included(&seg, lod_index, depth_limit) do continue
 			base_sides := 5
 			switch seg.kind {
@@ -461,6 +505,10 @@ foliage_generate :: proc(
 		anchor_scale := foliage_lod_anchor_scale(lod_index)
 		for &anchor in generation.skeleton.anchors {
 			if anchor.depth > depth_limit do continue
+			if part != .Combined {
+				kind, found := segment_kinds[anchor.segment_id]
+				if !found || !foliage_part_includes_segment(part, kind) do continue
+			}
 			if lod_index > 0 {
 				keep := f32(anchor.id & 0xFFFF) / 65535.0
 				if keep >= anchor_scale do continue

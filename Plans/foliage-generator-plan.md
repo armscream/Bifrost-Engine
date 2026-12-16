@@ -4,9 +4,35 @@
 **Primary language:** Odin
 **Owner:** new `Engine/src/Extensions/BF_Foliage` extension
 **Consumes:** `BF_Editor`, `BF_UI`/CalcUI, `BF_GPU`, BF_DAG external jobs
-**Status:** revised against the current repository.
-**Landed (2026-12-07):** nothing yet. `Engine/src/Extensions/BF_Foliage` is not
-scaffolded; this plan is still the implementation target.
+**Status:** current as of 2026-12-16. Phases 0–6 core path plus the dedicated foliage
+editor viewport and split trunk/branch output are landed; remaining work is listed below.
+**Revised (2026-12-16):** SpeedTree Modeler-style UX: a dedicated foliage editor viewport mode (close-up framing, ground plane, restores the previous level view on exit) and a toggle for separate trunk/branch meshes that variations can reuse.
+**Landed (2026-12-16):** dedicated foliage editor viewport mode and split trunk/branch
+output in `BF_Foliage`.
+- Viewport mode saves the prior preview state and level camera pose through the new
+  `Editor_Extension_Point.get_camera_pose` (host API v22), enters map-free preview, draws
+  the species on a ground plane in foliage mesh layer 3, frames it close up with
+  `frame_bounds` (plus a Reframe Camera action), and restores the saved camera and preview
+  state when the tool/viewport deactivates.
+- `Foliage_Parts` (`separate_trunk_branches`, `trunk_reuse`, `branch_reuse`) is stored in
+  `.bspecies` as additive section 12. `foliage_generate_part` filters the shared skeleton
+  into trunk/roots and branch/leaf geometry, and trunk/roots vs branches use independent
+  seed streams. `foliage_cook_bake_split` writes separate `<stem>_trunk` and `<stem>_branch`
+  `.bmesh`/`.bmodel` assets; a non-empty reuse reference skips cooking that part and
+  regenerates only the other part. The output panel exposes the split toggle and reuse
+  slots. Headless tests cover split geometry, seed independence, split bake and reuse.
+**Landed (2026-12-15):** `Engine/src/Extensions/BF_Foliage` scaffolded with species presets
+and `.bspecies` serialization, deterministic skeleton/geometry/LOD generation, static and
+skeletal cook output, map-free layer-3 preview, generator panel and headless tests; wired
+into project config, test runner and headless skip.
+**Landed (2026-12-14):** the shared prerequisites are in place: the public glTF-independent
+cook API in `Engine/src/Tools/asset_cook` (`cook_write_bmesh`/`bmodel`/`bsk`/`banim`,
+`Cook_Submesh`/`Cook_Model_Node`, quantization/optimization/LOD/meshlets), the shared
+container writer in `Shared/Asset_Formats/container.odin`, map-free preview mode
+(`set_preview_mode` / `preview_mode`), non-debug layered preview meshes (0–7), `Asset_ID`
+plus source on MapDB entities (`ENTITY_ASSETS`), the `Core/editor_job.odin` external-node
+job helper, and runtime named-socket attachment/resolution.
+**Landed (2026-12-07):** none; only the shared Phase 0–1 foundation existed.
 
 ## 1. Purpose and scope
 
@@ -24,16 +50,18 @@ extension; its generator core is an internal package, not a runtime module.
 
 | Area | Current state | Consequence |
 | --- | --- | --- |
-| Editor extensions | `Core/editor_extension.odin` (v11) provides panels, dialogs, log, viewport rect/pointer/active, one external gizmo, one pick provider, MapDB entity helpers, a level-sidecar IO handler and an external undo-command bridge. | A new foliage extension is possible. It does not need world picking or asset drag/drop; it does need a map-free preview-mode hook, layered preview meshes and Build registration. |
-| UI | `BF_UI` facade + CalcUI. The `Core.UI_Widget_Service` facade already wraps `make_tree`, `make_search_field`, `make_asset_grid`, `make_scroll`, `make_combo_box`, `make_slider`, `make_check_box` and `make_text_box`; `Graph.odin` reaches CalcUI through `UI_Service.get_gui` for anything unwrapped. | Use the facade first; reach CalcUI directly only for missing widgets (e.g. `Make_Virtual_List`). The private `level_*` helpers are not callable from another extension. |
-| 3D preview | No 3D viewport widget. Main viewport is owned by `BF_Editor`. Line overlays are layered (0–7), but the triangle slot is terrain-specific, terrain-material-aware and `ODIN_DEBUG`-only. | The locked path is a map-free preview mode plus a non-debug layered preview mesh. Do not use the terrain triangle slot. |
-| Mesh formats | `.bmesh` reader in `Shared/Asset_Formats/bmesh.odin`. Writers are private in `Tools/asset_converter` and coupled to glTF conversion types. | Generating and saving a mesh requires a glTF-independent cooked-mesh API, not just moving the writer. |
-| Model format | `.bmodel` groups `.bmesh` + `.bmat` slots. Writer is private and takes package-private model-mesh inputs. | Same blocker for saving a species model; expose a cooked model manifest input. |
-| Skeletal formats | `.bsk` and `.banim` writers are private and glTF-coupled; `BF_GPU` has skinning/animation runtime support. | Skeletal output is in v1 scope, after the glTF-independent cook API. |
-| Asset DB | `Core/asset_db.odin` types: Model, Mesh, Material, Texture, Shader, Skeleton, Animation, Particle, Audio, Physics_Shape, World. MapDB entity placement still carries a model source, not an `Asset_ID`. | Species are tool-local and are not an asset type. Generated vegetation assets are ordinary models/meshes; placement should carry `Asset_ID` plus source once the MapDB boundary supports it. `BF_Editor` browser only recognizes `.bmodel/.bmesh/.btex/.bmat/.gltf/.glb/.lua`. |
+| Editor extensions | `Core/editor_extension.odin` is v22: `add_tool`, dialog routing, log, viewport rect/pointer/active and per-index `viewport_count`/`viewport_info`, one external gizmo, one pick provider, entity select/add/delete/duplicate, a level-sidecar IO handler, an external undo-command bridge, `add_hotkey`/`remove_hotkey`, `set_preview_mode`/`preview_mode`, `frame_bounds`, `set_camera_pose`, `get_camera_pose`, `refresh_asset_browser`, and `focus_inspector_component`/`focus_inspector_system`. | A new foliage extension is possible. It does not need world picking or asset drag/drop; the map-free preview-mode hook and layered preview meshes it needs are landed. There is no level/asset build pipeline to register with. |
+| UI | `BF_UI` facade + CalcUI. `Core.UI_Widget_Service` is v22 and wraps `make_tree`, `make_search_field`, `make_asset_grid`, `make_scroll`, `make_combo_box`, `make_slider`, `make_check_box` and `make_text_box`, plus `set_tooltip` and `tree_expanded`; `Graph.odin` reaches CalcUI through `UI_Service.get_gui` for anything unwrapped. | Use the facade first; reach CalcUI directly only for missing widgets (e.g. `Make_Virtual_List`). The private `level_*` helpers are not callable from another extension. |
+| 3D preview | No panel-local 3D viewport widget. Main viewport is owned by `BF_Editor`. Map-free preview mode (`set_preview_mode`/`preview_mode`) skips every MapDB entity while cameras, lights, the post chain and overlay layers keep running. Layered line and mesh overlays (`overlay_layer_lines_set/clear`, `overlay_layer_mesh_set/clear`, 0–7) work outside `ODIN_DEBUG`; terrain uses mesh layer 0 and brushes layer 1. | Entering foliage editor mode switches the main viewport into a dedicated foliage editor viewport: map-free preview, a species on a ground plane, camera framed close via `frame_bounds`/`set_camera_pose`, and a dedicated foliage mesh layer (layer 3; PCG uses layer 2) plus a line layer for skeleton overlays. Restore the previous level view and camera on exit. Do not add a panel-local 3D widget or use the old terrain triangle slot. |
+| Mesh formats | `.bmesh` reader in `Shared/Asset_Formats/bmesh.odin`. The public `Engine/src/Tools/asset_cook` package provides `cook_write_bmesh` with cooked `Cook_Submesh` inputs, quantization, optimization and LOD helpers. | Foliage writes `.bmesh` directly through `cook_write_bmesh`; no glTF document or private converter writer is needed. |
+| Model format | `.bmodel` groups `.bmesh` + `.bmat` slots. `cook_write_bmodel` / `cook_write_bmodel_groups` in `Engine/src/Tools/asset_cook` take `Cook_Model_Mesh` / `Cook_Model_Node` manifests; `Cook_Model_Node` emits named nodes for runtime sockets. | Foliage can write `.bmodel` directly with named nodes; the private model-mesh input blocker is gone. |
+| Skeletal formats | `.bsk` and `.banim` writers are public as `cook_write_bsk` and `cook_write_banim` in `Engine/src/Tools/asset_cook`, taking `Cook_Skeleton` / `Cook_Animation` inputs; `BF_GPU` has skinning/animation runtime support. | Skeletal output can save through the cook API; no glTF coupling. |
+| Asset DB | `Core/asset_db.odin` types: Model, Mesh, Material, Texture, Shader, Skeleton, Animation, Particle, Audio, Physics_Shape, World. `Map_DB_Entity_Desc` / `Info` carry `asset_id` + `asset_source`; `.bmap` has the additive `ENTITY_ASSETS` section and prefab unpack/browser placement preserve it. | Species are tool-local and are not an asset type. Generated vegetation assets are ordinary models/meshes; manual or PCG placement references `Asset_ID` plus source. `BF_Editor` browser recognizes `.bmodel/.bmesh/.btex/.bmat/.gltf/.glb/.lua` and can refresh to pick up exported `.bmodel`. |
+| Sockets | Runtime named-socket attachment/resolution landed: `Core/socket.odin` (`engine_entity_attach_to_socket` / detach / query / world transform), `Core/SDK.odin` renderer socket hooks, `BF_GPU/Socket.odin`, `.bmodel` named nodes (`Cook_Model_Node`) and `Core/tests_socket.odin`. There is no socket authoring data model, catalog, compatibility rules or editor UI. | Generated `.bmodel` can expose named nodes for runtime sockets; modular trunk/branch/leaf assets still wait for the socket authoring model. |
+| Jobs | `BF_DAG` exposes `parallel_for`, external job/sync nodes and pre-frame hooks; the shared `Core/editor_job.odin` external-node job helper has landed. | Long generation runs through an `Editor_Job` gated system; do not block UI callbacks or submit work into the frame DAG itself. |
 | Wind | No wind shader or wind system found in `BF_GPU` or project shaders. | Wind is new renderer/material work; do not list it as an existing integration. |
-| LOD | `meshoptimizer` is vendored and used by `Tools/asset_converter`. | Reuse it through a shared cook library, not by importing tool-private code. |
-| PCG | PCG and the level editor live in `BF_Editor_Level`. | PCG distributes baked foliage assets. The foliage tool does not touch PCG. |
+| LOD | `meshoptimizer` is vendored and used by the public `Tools/asset_cook` optimization/LOD/meshlet helpers (`mesh_optimize.odin`, `meshlet_limits_from_settings`). | Call the cook package helpers directly; do not import converter-private code. |
+| PCG | PCG is unimplemented (`PCG_*.odin`, the `PCG` graph kind and `EDITOR_ACCESS_LEVEL_PCG` do not exist yet) and will live in `BF_Editor_Level`. | PCG distributes baked foliage assets. The foliage tool does not touch PCG. |
 
 ## 3. Architectural ownership
 
@@ -48,6 +76,7 @@ Owns:
 - Leaf cards/clusters and hybrid output selection.
 - Static/skeletal output construction, both in v1 scope.
 - LOD construction and validation.
+- Dedicated foliage editor viewport mode: switches the main viewport, frames the species close up on a ground plane, and restores the previous level view and camera on exit.
 - Species preview and diagnostics.
 - Species preset library management.
 - Save/generate actions.
@@ -82,22 +111,22 @@ Add `Engine/src/Extensions/BF_Foliage` with:
 - `BF_Foliage` in `HEADLESS_SKIP_EXTENSIONS` (or an equivalent editor-only skip).
 - The submodule/`.gitmodules` entry if it is a separate repository.
 
-### Shared cooking library (required prerequisite)
+### Shared cooking library (landed)
 
-Extract the private writers in `Tools/asset_converter` into a reusable package with a
-glTF-independent API:
+The glTF-independent cook library landed at `Engine/src/Tools/asset_cook`. It provides:
 
-- cooked mesh input (`Cook_Submesh`: positions, normals, tangents, UVs, indices, skin
-  weights/indices, LODs, material source, bounds),
-- `cook_write_bmesh` (`bmesh_writer.odin`, `bmesh_write_sections.odin`),
-- `cook_write_bmodel` with a cooked model-mesh manifest (`bmodel_writer.odin`),
-- `cook_write_bsk` (`bsk_writer.odin`),
-- `cook_write_banim` (`banim_writer.odin`),
-- shared settings/quantization/optimization,
-- a shared container writer for `.blevel`, `.bprefab` and cook output.
+- cooked inputs (`Cook_Submesh`, `Cook_Model_Mesh`, `Cook_Model_Node`, `Cook_Skeleton`,
+  `Cook_Animation`),
+- `cook_write_bmesh`, `cook_write_bmodel` / `cook_write_bmodel_groups`, `cook_write_bsk`
+  and `cook_write_banim`,
+- quantization, mesh optimization, LOD and meshlet helpers driven by
+  `Core.Asset_Pipeline_Settings`,
+- named model nodes (`Cook_Model_Node`) for runtime sockets,
+- the shared container envelope helpers in `Shared/Asset_Formats/container.odin` (also
+  used by `.blevel` and `.bprefab`).
 
-Moving the existing glTF-coupled functions is not enough; foliage generates meshes
-directly and must not construct a fake glTF document.
+`Engine/src/Tools/asset_converter` imports this package for glTF import; foliage imports it
+directly and never constructs a fake glTF document.
 
 ## 4. Species preset model
 
@@ -121,6 +150,7 @@ Foliage_Species :: struct {
     roots:          Foliage_Roots,
     branches:       Foliage_Branches,
     foliage:        Foliage_Leaves,
+    parts:          Foliage_Parts,
     materials:      []Foliage_Asset_Ref,
     output:         Foliage_Output,
     lod:            Foliage_LOD,
@@ -142,6 +172,22 @@ Profiles:
 - Root/fallen-log growth
 - Generic branching plant
 
+`Foliage_Parts` carries the trunk/branch mesh split toggle and optional reuse references:
+
+- `separate_trunk_branches = false` (default): one combined mesh for the species.
+- `separate_trunk_branches = true`: the trunk (including roots) and the branches
+  (including attached leaves/fronds) cook as separate reusable assets. Leaves can remain
+  a separate material/submesh inside the branch asset per the foliage representation.
+- `trunk_reuse` / `branch_reuse`: optional references to previously baked trunk/branch
+  assets. A variation reuses the referenced part and regenerates only the other part; an
+  empty reference generates that part procedurally.
+
+Landed behavior: split baking writes `<stem>_trunk` and `<stem>_branch` `.bmesh`/`.bmodel`
+assets (sharing the species skeleton/animation when skeletal). Reuse references are
+ownered asset-root-relative model sources; a non-empty reference skips writing that part.
+Skeletal reuse assumes the referenced asset shares the current species skeleton (validation
+warns when the rig may have changed).
+
 Keep profiles as data + algorithm selection. Do not add species inheritance in v1.
 
 ### What leaves the tool
@@ -149,12 +195,14 @@ Keep profiles as data + algorithm selection. Do not add species inheritance in v
 Only generated assets:
 
 - `.bmesh` + `.bmodel` for static output,
+- separate trunk and/or branch `.bmesh`/`.bmodel` assets when the split toggle is enabled,
 - `.bsk` + animation data for skeletal output,
 - material references used by those assets.
 
 The generated model is what PCG or manual placement uses. The species preset stays in the
-tool. Generated assets are ordinary model assets; placement should reference `Asset_ID`
-plus the persistent source once the MapDB entity boundary carries it.
+tool. Generated assets are ordinary model assets; placement references `Asset_ID` plus the
+persistent source (the MapDB entity boundary now carries both and `.bmap` persists them in
+`ENTITY_ASSETS`).
 
 ## 5. Determinism and stable identity
 
@@ -163,6 +211,8 @@ plus the persistent source once the MapDB entity boundary carries it.
 - Do not use a single sequential RNG across the whole tree.
 - Add stable IDs for branches, segments, leaf clusters and sockets.
 - Changing an unrelated parameter must not reshuffle all IDs.
+- Trunk and branch generation use independent seed streams so a reused trunk or branch
+  asset stays valid when the other part's parameters or seed change.
 - Store resolved parameters and generator version with generated output provenance.
 
 ## 6. Tree and branching generation
@@ -237,9 +287,11 @@ foliage tool is considered complete.
 ### Static output
 
 - Generate static trunk/branch/leaf meshes.
+- Output either one combined mesh or separate trunk and branch meshes through the `parts.separate_trunk_branches` toggle. Split mode cooks each part as its own reusable asset.
+- Variations can reference a baked trunk or branch asset in split mode instead of regenerating that part.
 - Cards are instanced or merged into the mesh depending on the chosen representation.
 - No per-branch deformation.
-- Wind is not available yet; do not promise material wind until a wind path exists in
+- Wind is not available yet; do not promise material wind until a wind path exists in `BF_GPU`.
   `BF_GPU`.
 
 ### Skeletal output
@@ -253,6 +305,7 @@ foliage tool is considered complete.
 - skin weights from branch hierarchy and distance to segments,
 - bind pose, inverse bind transforms, per-bone stiffness metadata,
 - LOD-specific reduced skeletons and bone remapping.
+- The trunk/branch split toggle also applies here; a reused part is valid only when its skeleton/provenance matches the rest of the species.
 
 Do not put a bone on every leaf. Do not write a second animation runtime.
 
@@ -268,10 +321,16 @@ Do not put a bone on every leaf. Do not write a second animation runtime.
 
 ## 9. Modular meshes and sockets
 
-There is no socket system. Defer modular trunk/branch/leaf assets.
+Separate trunk and branch output (§4, §8) is a generator-owned asset split and does
+not require sockets or a modular socket catalog: the generator owns both parts, writes
+them as separate assets, and a variation can reuse a baked part by asset reference.
 
-When sockets exist, use the general socket model. Generate a procedural fallback so a
-missing modular asset never invalidates a species.
+Runtime named-socket attachment/resolution has landed (see §2), but there is no socket
+authoring data model, socket catalog, compatibility/connection rules or editor UI, so
+socket-driven attachment of arbitrary modular trunk/branch/leaf assets is still
+deferred. Generated `.bmodel` assets may expose named nodes for runtime sockets through
+`Cook_Model_Node`; use them once the authoring model lands. Generate a procedural
+fallback so a missing modular asset never invalidates a species.
 
 ## 10. LOD generation
 
@@ -286,10 +345,16 @@ Use hierarchy-aware LODs, not only triangle decimation:
 Per-species thresholds and per-LOD representation. For skeletal output, generate reduced
 skeletons and valid bone remapping.
 
-`meshoptimizer` is available through the vendored dependency, but its current use is
-inside `Tools/asset_converter`. Reuse it through the shared cooking library.
+`meshoptimizer` is available through the vendored dependency and is used by the public
+`Tools/asset_cook` optimization/LOD/meshlet helpers. Call those helpers through the shared
+cooking library (`mesh_optimize.odin`, `meshlet_limits_from_settings`).
 
 ## 11. Foliage Generator editor workflow
+
+Target UX is a full SpeedTree Modeler-style copy: the viewport is the dominant surface,
+the species sits on a ground plane in a close-up isolated view, docked panels drive
+generation properties, presets and diagnostics, and parameter changes update the
+preview live.
 
 ### Panels
 
@@ -304,35 +369,59 @@ Use the editor extension tool API and CalcUI widgets:
 - Material/asset selection: the host Asset Browser has no extension-facing selection API.
   For v1, use a file dialog or a tool-local path field/list; add an extension asset picker
   to `Editor_Extension_Point` only when both foliage and PCG need it.
+- Output panel: combined vs separate trunk/branch mesh toggle, trunk/branch reuse slots,
+  static/skeletal toggle and bake/export actions.
 - Generation diagnostics: label/terminal output.
 - Variant/seed comparison: combo + buttons + preview.
 - Output/LOD settings: combo/check/slider rows.
 - Socket/modular view: future.
 - Animation/wind preview: future; no wind path exists.
 
-### 3D preview
+### Dedicated foliage editor viewport
 
-There is no panel-local 3D viewport widget. While `BF_Foliage` is active, the main
-editor viewport switches to a **map-free preview mode**:
+There is no panel-local 3D viewport widget. Entering foliage editor mode switches the main
+viewport itself into a dedicated foliage editor viewport and leaves the current level view
+behind until the mode is exited. The host exposes map-free preview mode
+(`Editor_Extension_Point.set_preview_mode` / `preview_mode`, forwarding to
+`Renderer_Service_ABI.set_preview_mode`), which extracts an empty MapDB entity set while
+cameras, lights, the post chain and overlay layers keep running. Layered preview meshes
+(`overlay_layer_mesh_set/clear`, layers 0–7) also work outside `ODIN_DEBUG`; terrain owns
+mesh layer 0 and brushes layer 1, leaving layers 2 and 3 for PCG and foliage (foliage uses
+layer 3).
 
-- Hide the MapDB scene, terrain surface and level tool overlays.
-- Keep the editor camera and viewport controls.
-- Draw skeleton/branch lines in the foliage overlay line layer.
-- Draw the preview triangle mesh through the locked non-debug layered preview mesh
-  (`overlay_layer_mesh_set`), not the terrain triangle slot.
-- Return to the normal map view when the tool is closed or deactivated.
+On entering/activating the foliage editor:
 
-That requires a small `BF_Editor` preview-mode hook that hides the MapDB scene plus the
-layered preview mesh. It does not require a new CalcUI viewport widget.
+- Save the current editor camera pose and preview state, then call `set_preview_mode(true)`
+  so the viewport shows only the foliage workspace.
+- Load/create the species and place it on a ground plane at the origin (tree base at the
+  plane's origin). The ground plane and generation diagnostics live in the foliage preview
+  layers.
+- Frame the camera close up on the object using `frame_bounds` (or the corresponding camera
+  pose), with the same close 3/4 inspection view SpeedTree opens on. Provide a reframe/reset
+  camera action.
+- Use the editor camera and viewport controls retargeted to the isolated species (orbit,
+  pan, zoom; free-fly/turntable details remain open).
+- On every parameter change, regenerate or update the preview in place, keeping the camera
+  focused on the object and the object grounded on the plane.
+- Draw skeleton/branch lines in the foliage overlay line layer and preview geometry in the
+  foliage mesh layer, not the old terrain triangle slot.
+
+On closing/deactivating the tool: clear the foliage overlay layers, restore the saved
+camera pose and prior preview state, call `set_preview_mode(false)`, and return to the
+level view.
+The viewport must not remain stuck on the level while foliage editor mode is active, and
+must not remain stuck on the foliage preview after exit.
 
 ### Essential interactions
 
-- Create species from a profile.
-- Adjust parameters with explicit or live preview.
-- Randomize seed and compare variants.
-- Lock selected parameters while generating variants.
-- Inspect branch hierarchy and skeleton.
-- Select/highlight branches and leaf clusters.
+- Enter foliage editor mode and get the dedicated viewport with the object framed on a
+  ground plane; exit restores the previous level view and camera.
+- Create species from a profile; inspect it immediately in the dedicated viewport.
+- Adjust parameters with live/SpeedTree-style preview and an explicit regenerate action.
+- Randomize seed and compare variants; lock selected parameters while generating variants.
+- Toggle combined vs separate trunk/branch meshes; bind/reuse baked trunk and branch assets
+  for variations and regenerate only the other part.
+- Inspect branch hierarchy and skeleton; select/highlight branches and leaf clusters.
 - Toggle full/cards/hybrid.
 - Toggle static/skeletal output.
 - Inspect LODs.
@@ -352,7 +441,8 @@ Species presets never leave `BF_Foliage`. The only handoff is the generated asse
 
 - `BF_Foliage` saves a `.bmodel` (+ `.bmesh`) or a skeletal asset (`.bsk`/`.banim`).
 - PCG (or manual placement) refers to that asset by `Asset_ID` plus persistent source,
-  like any other model.
+  like any other model (landed on `Map_DB_Entity_Desc` / `Info` and persisted in `.bmap`
+  `ENTITY_ASSETS`).
 - PCG decides **where** the asset goes; it has no concept of a species.
 
 Do not add a scatter/distribution system to the foliage tool and do not add species
@@ -382,75 +472,82 @@ counts, generation time and LOD behavior.
 ### Phase 0 — Prerequisites
 
 - [done] Extract a glTF-independent cook API for `.bmesh`/`.bmodel`/`.bsk`/`.banim` and a
-  shared container writer (`Engine/src/Tools/asset_cook`).
-- Add the `BF_Editor` map-free preview-mode hook.
-- Add the non-debug layered preview mesh ABI and use it for foliage preview.
-- Scaffold `Engine/src/Extensions/BF_Foliage`: `.toml`, `Mod.odin`, project config,
+  shared container writer (`Engine/src/Tools/asset_cook`, `Shared/Asset_Formats/container.odin`).
+- [done] Add the `BF_Editor` map-free preview-mode hook (`set_preview_mode` / `preview_mode`).
+- [done] Add the non-debug layered preview mesh ABI (`overlay_layer_mesh_set/clear`, layers
+  0–7); foliage uses a dedicated layer for its preview.
+- [done] Scaffold `Engine/src/Extensions/BF_Foliage`: `.toml`, `Mod.odin`, project config,
   test runner, headless skip and `.gitmodules`/submodule if separate.
-- Add the foliage package to `Project/rbs/test_runner.odin` and
+- [done] Add the foliage package to `Project/rbs/test_runner.odin` and
   `HEADLESS_SKIP_EXTENSIONS`.
 
 ### Phase 1 — Data and determinism
 
-- Species preset record and tool-local `.bspecies` serialization.
-- Profiles, limits and validation.
-- Skeleton intermediate representation.
-- Deterministic RNG and stable IDs.
-- Headless tests.
+- [done] Species preset record and tool-local `.bspecies` serialization.
+- [done] Profiles, limits and validation.
+- [done] Skeleton intermediate representation.
+- [done] Deterministic RNG and stable IDs.
+- [done] Headless tests.
 
 ### Phase 2 — Basic tree geometry
 
-- Trunk generation.
-- Primary/secondary branches.
-- Tapered branch meshes.
-- Junction handling.
-- Roots.
-- Debug skeleton overlay in preview mode.
+- [done] Trunk generation.
+- [done] Primary/secondary branches.
+- [done] Tapered branch meshes.
+- [done] Junction handling.
+- [done] Roots.
+- [done] Debug skeleton overlay in preview mode.
 
 ### Phase 3 — Foliage representations
 
-- Full leaf geometry.
-- Card/cluster generation.
-- Hybrid per-LOD output.
-- Materials, UVs and variation.
-- Stable foliage IDs.
+- [done] Full leaf geometry.
+- [done] Card/cluster generation.
+- [done] Hybrid per-LOD output.
+- [done] Materials, UVs and variation.
+- [done] Stable foliage IDs.
 
 ### Phase 4 — Static output and save
 
-- Mesh assembly.
-- Cook to `.bmesh`/`.bmodel` through the glTF-independent API.
-- Preview through the map-free main viewport and layered preview mesh.
-- Save/export actions and Asset Browser refresh.
+- [done] Mesh assembly.
+- [done] Cook combined or separate trunk/branch meshes to `.bmesh`/`.bmodel` through the
+  glTF-independent API.
+- [done] Preview through the map-free main viewport and layered preview mesh on a ground plane.
+- [done] Save/export actions and Asset Browser refresh.
 
 ### Phase 5 — Foliage Generator tool
 
-- Tool panel registration and local UI wrappers.
-- Species preset library, inspector and diagnostics.
-- Seed/variant comparison.
-- Output/LOD controls.
+- [done] Tool panel registration and local UI wrappers.
+- [done] Dedicated foliage editor viewport mode: switch the main viewport, ground plane, close-up
+  framing, and restore previous level view/camera on exit.
+- SpeedTree Modeler-style layout with the viewport dominant and docked panels.
+- [done] Species preset library, inspector and diagnostics.
+- Seed/variant comparison and locked parameters (randomize seed landed; variants/locks remain).
+- [done] Combined vs separate trunk/branch mesh toggle and variation reuse slots.
+- [done] Output/LOD controls.
 
 ### Phase 6 — Skeletal output (v1 scope)
 
-- Skeleton and skin weights.
-- `.bsk`/`.banim` cooking through the glTF-independent API.
-- GPU animation compatibility and bone-count limits.
+- [done] Skeleton and skin weights.
+- [done] `.bsk`/`.banim` cooking through the glTF-independent API.
+- GPU animation compatibility and bone-count limits (bone-count clamp landed; runtime check remains).
 - Static/skeletal preview.
 
 ### Phase 7 — LOD
 
-- Hierarchy-aware LOD generation.
+- [done] Hierarchy-aware LOD generation.
 - Reduced skeletal LODs.
 - Validation and transition distances.
 
 ### Phase 8 — Modular assets and profiles
 
-- Sockets after a socket system exists.
-- Shrubs/plants/grasses and other profiles.
-- Modular branch/trunk/leaf assets with procedural fallback.
+- Sockets after a socket system exists (runtime attachment landed; authoring model remains).
+- [done] Shrubs/plants/grasses and other profiles.
+- Modular branch/trunk/leaf assets with procedural fallback: separate trunk/branch reuse
+  landed in Phases 4–5; socket-driven modular attachment remains.
 
 ### Phase 9 — Asset handoff
 
-- Ensure generated assets are discoverable and placeable like any other model; refresh the
+- [done] Ensure generated assets are discoverable and placeable like any other model; refresh the
   Asset Browser after export.
 - Document the PCG handoff (baked asset by `Asset_ID` + source, not species preset).
 - Verify asset dependency/version metadata.
@@ -474,11 +571,17 @@ counts, generation time and LOD behavior.
 - Species stay tool-local; they never enter `.blevel`, the asset DB or PCG.
 - PCG can distribute the generated model assets by `Asset_ID` plus source; it has no species
   concept.
-- No foliage code depends on nonexistent sockets or wind systems.
+- No foliage code depends on a socket authoring model, a modular socket catalog or a wind
+  system that has not landed.
 - Generated assets have stable IDs, provenance and versioned serialization.
 - Runtime representation avoids per-leaf/per-branch ECS entities.
 - The tool uses the main viewport's map-free preview mode and layered preview mesh, not a
   panel-local 3D widget or the terrain triangle slot.
+- Entering foliage editor mode switches the main viewport to a dedicated foliage editor
+  viewport with the object framed close up on a ground plane; exiting restores the previous
+  level view and camera.
+- Output can be toggled between a combined mesh and separate trunk/branch meshes, and
+  variations can reuse baked trunk and branch assets without regenerating them.
 
 ## 16. Decisions locked and remaining
 
@@ -486,16 +589,25 @@ Locked:
 
 1. `BF_Foliage` is an editor extension; there is no `BF_Vegetation` module.
 2. Species are tool-local presets; only baked assets leave the tool.
-3. The main viewport becomes a map-free foliage preview while the tool is active.
+3. The main viewport switches into a dedicated foliage editor viewport while the tool is
+   active (close-up framing, ground plane, restores the previous level view/camera on exit).
 4. PCG distribution is owned by `BF_Editor_Level` and consumes baked assets.
 5. Static and skeletal output are both in v1 scope.
 6. Preview geometry uses the non-debug layered preview mesh ABI, not the terrain slot.
 7. The cook API is glTF-independent and shared with geometry/PCG.
+8. Foliage editor UX follows SpeedTree Modeler: dedicated isolated viewport, ground plane,
+   live parameter preview, docked preset/inspector/diagnostic panels.
+9. Separate trunk/branch meshes are an output toggle; split assets are reusable by
+   variations.
 
 Remaining:
 
-1. Location and ownership of the extracted cook library (`Shared/Asset_Cook` recommended).
+1. Keep the landed cook library at `Engine/src/Tools/asset_cook` or move it to
+   `Shared/Asset_Cook`.
 2. Is wind in scope, and if so, is it material wind, GPU animation or both?
-3. Preview camera controls: free-fly only, or a turntable/ground plane preset?
+3. Preview camera navigation details (orbit/pan/zoom bindings, free-fly vs turntable) —
+   entry close-up framing and the ground plane are locked.
 4. Which asset picker is used for material references before an extension-facing asset
    picker exists?
+5. Socket authoring data model and catalog, needed for socket-driven modular attachment
+   (not for the generator's trunk/branch mesh split).

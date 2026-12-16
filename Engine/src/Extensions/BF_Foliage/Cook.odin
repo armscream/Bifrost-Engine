@@ -27,6 +27,19 @@ Foliage_Bake_Result :: struct {
 	lod_count:        int,
 	material_count:   int,
 	joint_count:      int,
+
+	// Split trunk/branch output fields. Reused parts leave the path fields empty
+	// and record the referenced asset source in trunk_reuse_source/branch_reuse_source.
+	trunk_mesh_path:    string, // owned
+	trunk_model_path:   string, // owned
+	trunk_mesh_source:  string, // owned
+	trunk_reuse_source: string, // owned
+	branch_mesh_path:    string, // owned
+	branch_model_path:   string, // owned
+	branch_mesh_source:  string, // owned
+	branch_reuse_source: string, // owned
+	trunk_reused:        bool,
+	branch_reused:       bool,
 }
 
 foliage_bake_result_free :: proc(
@@ -41,6 +54,14 @@ foliage_bake_result_free :: proc(
 	if len(result.animation_path) > 0 do delete(result.animation_path, allocator)
 	if len(result.mesh_source) > 0 do delete(result.mesh_source, allocator)
 	if len(result.skeleton_source) > 0 do delete(result.skeleton_source, allocator)
+	if len(result.trunk_mesh_path) > 0 do delete(result.trunk_mesh_path, allocator)
+	if len(result.trunk_model_path) > 0 do delete(result.trunk_model_path, allocator)
+	if len(result.trunk_mesh_source) > 0 do delete(result.trunk_mesh_source, allocator)
+	if len(result.trunk_reuse_source) > 0 do delete(result.trunk_reuse_source, allocator)
+	if len(result.branch_mesh_path) > 0 do delete(result.branch_mesh_path, allocator)
+	if len(result.branch_model_path) > 0 do delete(result.branch_model_path, allocator)
+	if len(result.branch_mesh_source) > 0 do delete(result.branch_mesh_source, allocator)
+	if len(result.branch_reuse_source) > 0 do delete(result.branch_reuse_source, allocator)
 	result^ = {}
 }
 
@@ -424,6 +445,229 @@ foliage_cook_bake :: proc(
 		&result, mesh_path, model_path, skeleton_path, animation_path,
 		mesh_source, skeleton_ref, allocator,
 	)
+	return result
+}
+
+@(private)
+Foliage_Part_Cook_Result :: struct {
+	ok:             bool,
+	message:        string, // owned on failure
+	vertex_count:   int,
+	triangle_count: int,
+	material_count: int,
+}
+
+@(private)
+foliage_part_cook_result_destroy :: proc(part: ^Foliage_Part_Cook_Result, allocator: mem.Allocator) {
+	if part == nil do return
+	if len(part.message) > 0 do delete(part.message, allocator)
+	part^ = {}
+}
+
+@(private)
+foliage_cook_write_part :: proc(
+	species: ^Foliage_Species,
+	generation: ^Foliage_Generation,
+	skinned: bool,
+	rig: ^Foliage_Rig,
+	lod_limit: int,
+	mesh_path, model_path, model_name, mesh_source, skeleton_ref: string,
+	ap: ^Core.Asset_Pipeline_Settings,
+	allocator: mem.Allocator,
+) -> Foliage_Part_Cook_Result {
+	result: Foliage_Part_Cook_Result
+	old_allocator := context.allocator
+	context.allocator = allocator
+	defer context.allocator = old_allocator
+	if species == nil || generation == nil || !generation.ok {
+		result.message = strings.clone("no valid foliage generation", allocator)
+		return result
+	}
+	if len(mesh_path) == 0 || len(model_path) == 0 {
+		result.message = strings.clone("mesh and model output paths are required", allocator)
+		return result
+	}
+	submeshes, model_meshes, bound_min, bound_max, vertex_count, triangle_count, built :=
+		foliage_cook_material_submeshes(species, generation, skinned, rig, lod_limit, allocator)
+	defer {
+		foliage_cook_free_submeshes(&submeshes, allocator)
+		if model_meshes != nil do delete(model_meshes)
+	}
+	if !built {
+		result.message = strings.clone("foliage geometry is empty", allocator)
+		return result
+	}
+	for &mesh in model_meshes do mesh.bmesh_source = mesh_source
+	write := cook.cook_write_bmesh(mesh_path, submeshes[:], ap, skinned)
+	if !write.ok {
+		result.message = strings.clone(write.message, allocator)
+		return result
+	}
+	model_ok, model_msg := cook.cook_write_bmodel(
+		model_path,
+		model_name,
+		bound_min,
+		bound_max,
+		model_meshes[:],
+		skeleton_ref,
+		"",
+		nil,
+	)
+	if !model_ok {
+		result.message = strings.clone(model_msg, allocator)
+		return result
+	}
+	result.ok = true
+	result.vertex_count = vertex_count
+	result.triangle_count = triangle_count
+	result.material_count = len(model_meshes)
+	return result
+}
+
+// foliage_cook_bake_split cooks the trunk/roots and branch/leaf halves as
+// separate `.bmesh`/`.bmodel` assets. A part with a reuse reference is skipped
+// and recorded as reused; only the other part is generated and cooked.
+foliage_cook_bake_split :: proc(
+	species: ^Foliage_Species,
+	generation: ^Foliage_Generation,
+	trunk_mesh_path, trunk_model_path: string,
+	branch_mesh_path, branch_model_path: string,
+	skeleton_path, animation_path: string,
+	model_name, trunk_mesh_source, branch_mesh_source, skeleton_source: string,
+	allocator: mem.Allocator = context.allocator,
+) -> Foliage_Bake_Result {
+	result: Foliage_Bake_Result
+	old_allocator := context.allocator
+	context.allocator = allocator
+	defer context.allocator = old_allocator
+	if species == nil || generation == nil || !generation.ok {
+		foliage_cook_set_error(&result, "no valid foliage generation", allocator)
+		return result
+	}
+	trunk_reused := len(species.parts.trunk_reuse.source) > 0
+	branch_reused := len(species.parts.branch_reuse.source) > 0
+	if trunk_reused && branch_reused {
+		foliage_cook_set_error(&result, "both split parts are reused; nothing to bake", allocator)
+		return result
+	}
+	if !trunk_reused && (len(trunk_mesh_path) == 0 || len(trunk_model_path) == 0) {
+		foliage_cook_set_error(&result, "trunk mesh and model output paths are required", allocator)
+		return result
+	}
+	if !branch_reused && (len(branch_mesh_path) == 0 || len(branch_model_path) == 0) {
+		foliage_cook_set_error(&result, "branch mesh and model output paths are required", allocator)
+		return result
+	}
+	skinned := species.output.kind == .Skeletal
+	if skinned && len(skeleton_path) == 0 {
+		foliage_cook_set_error(&result, "skeletal output needs a skeleton path", allocator)
+		return result
+	}
+
+	rig: Foliage_Rig
+	defer foliage_rig_destroy(&rig, allocator)
+	if skinned {
+		rig = foliage_build_rig(species, &generation.skeleton, allocator)
+		if rig.joint_count == 0 {
+			foliage_cook_set_error(&result, "skeletal output produced no bones", allocator)
+			return result
+		}
+	}
+
+	lod_limit := len(generation.lods)
+	if !species.output.write_lods do lod_limit = 1
+	model_name_effective := len(model_name) > 0 ? model_name : species.output.name
+	if len(model_name_effective) == 0 do model_name_effective = "foliage"
+	skeleton_ref := ""
+	if skinned {
+		if source := cook.cook_write_bsk(skeleton_path, cook.Cook_Skeleton {
+			name   = model_name_effective,
+			id     = rig.skeleton_id,
+			joints = rig.joints,
+		}); !source.ok {
+			foliage_cook_set_error(&result, source.message, allocator)
+			return result
+		}
+		skeleton_ref = skeleton_source
+		if len(skeleton_ref) == 0 do skeleton_ref = skeleton_path
+		if len(animation_path) > 0 && species.animation.enabled {
+			if anim_res := foliage_cook_write_sway_clip(
+				species, &rig, animation_path, skeleton_ref, model_name_effective, allocator,
+			); !anim_res.ok {
+				foliage_cook_set_error(&result, anim_res.message, allocator)
+				return result
+			}
+		}
+	}
+
+	ap_local: Core.Asset_Pipeline_Settings
+	ap: ^Core.Asset_Pipeline_Settings
+	if live := Core.asset_pipeline_settings_get(); live != nil && live.schema_version != 0 {
+		ap = live
+	} else {
+		ap_local = Core.DEFAULT_ASSET_PIPELINE_SETTINGS
+		ap = &ap_local
+	}
+
+	if !trunk_reused {
+		part_generation := foliage_generate_part(species, .Trunk, allocator)
+		defer foliage_generation_free(&part_generation, allocator)
+		name_buf: [256]u8
+		part_name := fmt.bprintf(name_buf[:], "%s_trunk", model_name_effective)
+		part := foliage_cook_write_part(
+			species, &part_generation, skinned, &rig, lod_limit,
+			trunk_mesh_path, trunk_model_path, part_name, trunk_mesh_source, skeleton_ref,
+			ap, allocator,
+		)
+		defer foliage_part_cook_result_destroy(&part, allocator)
+		if !part.ok {
+			foliage_cook_set_error(&result, part.message, allocator)
+			return result
+		}
+		result.vertex_count += part.vertex_count
+		result.triangle_count += part.triangle_count
+		result.material_count += part.material_count
+		result.trunk_mesh_path = strings.clone(trunk_mesh_path, allocator)
+		result.trunk_model_path = strings.clone(trunk_model_path, allocator)
+		result.trunk_mesh_source = strings.clone(trunk_mesh_source, allocator)
+	} else {
+		result.trunk_reused = true
+		result.trunk_reuse_source = strings.clone(species.parts.trunk_reuse.source, allocator)
+	}
+
+	if !branch_reused {
+		part_generation := foliage_generate_part(species, .Branch, allocator)
+		defer foliage_generation_free(&part_generation, allocator)
+		name_buf: [256]u8
+		part_name := fmt.bprintf(name_buf[:], "%s_branch", model_name_effective)
+		part := foliage_cook_write_part(
+			species, &part_generation, skinned, &rig, lod_limit,
+			branch_mesh_path, branch_model_path, part_name, branch_mesh_source, skeleton_ref,
+			ap, allocator,
+		)
+		defer foliage_part_cook_result_destroy(&part, allocator)
+		if !part.ok {
+			foliage_cook_set_error(&result, part.message, allocator)
+			return result
+		}
+		result.vertex_count += part.vertex_count
+		result.triangle_count += part.triangle_count
+		result.material_count += part.material_count
+		result.branch_mesh_path = strings.clone(branch_mesh_path, allocator)
+		result.branch_model_path = strings.clone(branch_model_path, allocator)
+		result.branch_mesh_source = strings.clone(branch_mesh_source, allocator)
+	} else {
+		result.branch_reused = true
+		result.branch_reuse_source = strings.clone(species.parts.branch_reuse.source, allocator)
+	}
+
+	result.ok = true
+	result.lod_count = lod_limit
+	result.joint_count = rig.joint_count
+	if len(skeleton_ref) > 0 do result.skeleton_source = strings.clone(skeleton_ref, allocator)
+	result.message = strings.clone("ok", allocator)
+	if len(skeleton_path) > 0 do result.skeleton_path = strings.clone(skeleton_path, allocator)
+	if len(animation_path) > 0 do result.animation_path = strings.clone(animation_path, allocator)
 	return result
 }
 

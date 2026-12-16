@@ -141,6 +141,9 @@ FOLIAGE_EDITOR_STATE :: struct {
 	leaf_rep_last:     i32,
 	output_kind_combo: u64,
 	output_kind_last:  i32,
+	parts_split_check: u64,
+	trunk_reuse_box:   u64,
+	branch_reuse_box:  u64,
 	preview_lod_combo: u64,
 	preview_lod_last:  i32,
 	preview_lod:       i32,
@@ -154,6 +157,12 @@ FOLIAGE_EDITOR_STATE :: struct {
 	show_skeleton:  bool,
 	preview_dirty:  bool,
 	preview_mode_owned: bool,
+	mode_active:        bool,
+	mode_camera_saved:  bool,
+	saved_camera_position: [3]f32,
+	saved_camera_target:   [3]f32,
+	saved_preview_mode:    bool,
+	pending_frame:      bool,
 	mesh_published: bool,
 	line_published: bool,
 
@@ -598,6 +607,15 @@ foliage_controls_from_species :: proc() {
 		FOLIAGE_EDITOR.output_kind_last = i32(species.output.kind)
 		foliage_set_selected(FOLIAGE_EDITOR.output_kind_combo, FOLIAGE_EDITOR.output_kind_last)
 	}
+	if FOLIAGE_EDITOR.parts_split_check != 0 {
+		foliage_set_checked(FOLIAGE_EDITOR.parts_split_check, species.parts.separate_trunk_branches)
+	}
+	if FOLIAGE_EDITOR.trunk_reuse_box != 0 {
+		foliage_set_text(FOLIAGE_EDITOR.trunk_reuse_box, species.parts.trunk_reuse.source)
+	}
+	if FOLIAGE_EDITOR.branch_reuse_box != 0 {
+		foliage_set_text(FOLIAGE_EDITOR.branch_reuse_box, species.parts.branch_reuse.source)
+	}
 	if FOLIAGE_EDITOR.roots_check != 0 do foliage_set_checked(FOLIAGE_EDITOR.roots_check, species.roots.enabled)
 	if FOLIAGE_EDITOR.write_lods_check != 0 do foliage_set_checked(FOLIAGE_EDITOR.write_lods_check, species.output.write_lods)
 	if FOLIAGE_EDITOR.preview_lod_combo != 0 {
@@ -606,6 +624,7 @@ foliage_controls_from_species :: proc() {
 		foliage_set_selected(FOLIAGE_EDITOR.preview_lod_combo, 0)
 	}
 	FOLIAGE_EDITOR.preview_dirty = true
+	if FOLIAGE_EDITOR.mode_active do FOLIAGE_EDITOR.pending_frame = true
 }
 
 @(private)
@@ -623,19 +642,120 @@ foliage_clear_preview_publish :: proc() {
 }
 
 @(private)
-foliage_restore_preview_mode :: proc() {
-	if FOLIAGE_EDITOR.preview_mode_owned {
-		if EXT.ep != nil && EXT.ep.set_preview_mode != nil {
-			_ = EXT.ep.set_preview_mode(EXT.ep.instance, false)
-		}
-		FOLIAGE_EDITOR.preview_mode_owned = false
+foliage_preview_bounds :: proc() -> (bounds_min, bounds_max: [3]f32) {
+	generation := &FOLIAGE_EDITOR.generation
+	if generation.ok && generation.bounds_max.x > generation.bounds_min.x &&
+	   generation.bounds_max.y > generation.bounds_min.y &&
+	   generation.bounds_max.z > generation.bounds_min.z {
+		return generation.bounds_min, generation.bounds_max
 	}
+	species := &FOLIAGE_EDITOR.species
+	height := max(species.trunk.height, f32(0.5))
+	radius := max(species.trunk.radius * 2.0, height * 0.3)
+	return {-radius, 0, -radius}, {radius, height, radius}
+}
+
+@(private)
+foliage_reframe_camera :: proc() {
+	ep := EXT.ep
+	if ep == nil || ep.frame_bounds == nil do return
+	bounds_min, bounds_max := foliage_preview_bounds()
+	size := [3]f32{
+		bounds_max.x - bounds_min.x,
+		bounds_max.y - bounds_min.y,
+		bounds_max.z - bounds_min.z,
+	}
+	margin := max(max(size.x, size.y, size.z) * 0.06, f32(0.05))
+	bounds_min = {bounds_min.x - margin, bounds_min.y - margin, bounds_min.z - margin}
+	bounds_max = {bounds_max.x + margin, bounds_max.y + margin, bounds_max.z + margin}
+	_ = ep.frame_bounds(ep.instance, bounds_min, bounds_max)
+	FOLIAGE_EDITOR.pending_frame = false
+}
+
+@(private)
+foliage_append_ground_plane :: proc(bounds_min, bounds_max: [3]f32) {
+	extent := max(abs(bounds_min.x), abs(bounds_max.x), abs(bounds_min.z), abs(bounds_max.z), f32(1.5)) * 1.25
+	cells := 10
+	step := (extent * 2.0) / f32(cells)
+	color_a := [4]f32{0.16, 0.19, 0.14, 1}
+	color_b := [4]f32{0.19, 0.23, 0.16, 1}
+	for z in 0 ..< cells {
+		for x in 0 ..< cells {
+			x0 := -extent + f32(x) * step
+			x1 := x0 + step
+			z0 := -extent + f32(z) * step
+			z1 := z0 + step
+			color := color_a
+			if ((x + z) & 1) == 1 do color = color_b
+			p00 := [3]f32{x0, 0, z0}
+			p10 := [3]f32{x1, 0, z0}
+			p01 := [3]f32{x0, 0, z1}
+			p11 := [3]f32{x1, 0, z1}
+			append(&FOLIAGE_EDITOR.preview_mesh_verts,
+				Core.Overlay_Line_Vertex{position = p00, color = color},
+				Core.Overlay_Line_Vertex{position = p10, color = color},
+				Core.Overlay_Line_Vertex{position = p11, color = color},
+				Core.Overlay_Line_Vertex{position = p00, color = color},
+				Core.Overlay_Line_Vertex{position = p11, color = color},
+				Core.Overlay_Line_Vertex{position = p01, color = color},
+			)
+		}
+	}
+}
+
+@(private)
+foliage_enter_viewport_mode :: proc() {
+	if FOLIAGE_EDITOR.mode_active do return
+	ep := EXT.ep
+	if ep != nil && ep.preview_mode != nil {
+		FOLIAGE_EDITOR.saved_preview_mode = ep.preview_mode(ep.instance)
+	}
+	if ep != nil && ep.get_camera_pose != nil && ep.api_version >= 22 {
+		position, target: [3]f32
+		if ep.get_camera_pose(ep.instance, &position, &target) {
+			FOLIAGE_EDITOR.saved_camera_position = position
+			FOLIAGE_EDITOR.saved_camera_target = target
+			FOLIAGE_EDITOR.mode_camera_saved = true
+		}
+	}
+	if ep != nil && ep.set_preview_mode != nil {
+		if ep.set_preview_mode(ep.instance, true) do FOLIAGE_EDITOR.preview_mode_owned = true
+	}
+	FOLIAGE_EDITOR.mode_active = true
+	FOLIAGE_EDITOR.pending_frame = true
+	FOLIAGE_EDITOR.preview_dirty = true
+}
+
+@(private)
+foliage_exit_viewport_mode :: proc() {
+	if !FOLIAGE_EDITOR.mode_active do return
+	foliage_clear_preview_publish()
+	ep := EXT.ep
+	if ep != nil {
+		if FOLIAGE_EDITOR.mode_camera_saved && ep.set_camera_pose != nil {
+			_ = ep.set_camera_pose(
+				ep.instance,
+				FOLIAGE_EDITOR.saved_camera_position,
+				FOLIAGE_EDITOR.saved_camera_target,
+			)
+		}
+		if FOLIAGE_EDITOR.preview_mode_owned && ep.set_preview_mode != nil {
+			_ = ep.set_preview_mode(ep.instance, FOLIAGE_EDITOR.saved_preview_mode)
+		}
+	}
+	FOLIAGE_EDITOR.preview_mode_owned = false
+	FOLIAGE_EDITOR.mode_active = false
+	FOLIAGE_EDITOR.mode_camera_saved = false
+	FOLIAGE_EDITOR.saved_preview_mode = false
+	FOLIAGE_EDITOR.pending_frame = false
 }
 
 @(private)
 foliage_rebuild_preview_buffers :: proc() {
 	clear(&FOLIAGE_EDITOR.preview_mesh_verts)
 	clear(&FOLIAGE_EDITOR.preview_line_verts)
+	bounds_min, bounds_max := foliage_preview_bounds()
+	foliage_append_ground_plane(bounds_min, bounds_max)
 	generation := &FOLIAGE_EDITOR.generation
 	if !generation.ok || len(generation.lods) == 0 do return
 	lod_index := int(clamp(FOLIAGE_EDITOR.preview_lod, 0, i32(len(generation.lods) - 1)))
@@ -805,8 +925,12 @@ foliage_apply_profile :: proc(profile: Foliage_Profile) {
 		if len(ref.source) > 0 do delete(ref.source, EXT.allocator)
 	}
 	if species.materials != nil do delete(species.materials, EXT.allocator)
+	kept_parts := species.parts
+	species.parts.trunk_reuse.source = ""
+	species.parts.branch_reuse.source = ""
 	foliage_species_free(species, EXT.allocator)
 	species^ = defaults
+	species.parts = kept_parts
 	defaults = {}
 	foliage_controls_from_species()
 	FOLIAGE_EDITOR.preview_dirty = true
@@ -946,31 +1070,69 @@ foliage_bake_pressed :: proc "c" (user: rawptr, widget: u64) {
 	defer delete(mesh_path, allocator)
 	model_path, _ := filepath.join({models_dir, fmt.aprintf("%s.bmodel", stem, allocator = context.temp_allocator)}, allocator)
 	defer delete(model_path, allocator)
+	trunk_mesh_path, _ := filepath.join({meshes_dir, fmt.aprintf("%s_trunk.bmesh", stem, allocator = context.temp_allocator)}, allocator)
+	defer delete(trunk_mesh_path, allocator)
+	trunk_model_path, _ := filepath.join({models_dir, fmt.aprintf("%s_trunk.bmodel", stem, allocator = context.temp_allocator)}, allocator)
+	defer delete(trunk_model_path, allocator)
+	branch_mesh_path, _ := filepath.join({meshes_dir, fmt.aprintf("%s_branch.bmesh", stem, allocator = context.temp_allocator)}, allocator)
+	defer delete(branch_mesh_path, allocator)
+	branch_model_path, _ := filepath.join({models_dir, fmt.aprintf("%s_branch.bmodel", stem, allocator = context.temp_allocator)}, allocator)
+	defer delete(branch_model_path, allocator)
 	skeleton_path, _ := filepath.join({skeletons_dir, fmt.aprintf("%s.bSK", stem, allocator = context.temp_allocator)}, allocator)
 	defer delete(skeleton_path, allocator)
 	animation_path, _ := filepath.join({animations_dir, fmt.aprintf("%s.bANIM", stem, allocator = context.temp_allocator)}, allocator)
 	defer delete(animation_path, allocator)
 	mesh_source := fmt.aprintf("foliage/meshes/%s.bmesh", stem, allocator = context.temp_allocator)
+	trunk_mesh_source := fmt.aprintf("foliage/meshes/%s_trunk.bmesh", stem, allocator = context.temp_allocator)
+	branch_mesh_source := fmt.aprintf("foliage/meshes/%s_branch.bmesh", stem, allocator = context.temp_allocator)
 	skeleton_source := fmt.aprintf("foliage/skeletons/%s.bSK", stem, allocator = context.temp_allocator)
-	result := foliage_cook_bake(
-		&FOLIAGE_EDITOR.species,
-		&FOLIAGE_EDITOR.generation,
-		mesh_path, model_path, skeleton_path, animation_path,
-		stem, mesh_source, skeleton_source, allocator,
-	)
+	is_split := FOLIAGE_EDITOR.species.parts.separate_trunk_branches
+	result: Foliage_Bake_Result
+	if is_split {
+		result = foliage_cook_bake_split(
+			&FOLIAGE_EDITOR.species,
+			&FOLIAGE_EDITOR.generation,
+			trunk_mesh_path, trunk_model_path,
+			branch_mesh_path, branch_model_path,
+			skeleton_path, animation_path,
+			stem, trunk_mesh_source, branch_mesh_source, skeleton_source, allocator,
+		)
+	} else {
+		result = foliage_cook_bake(
+			&FOLIAGE_EDITOR.species,
+			&FOLIAGE_EDITOR.generation,
+			mesh_path, model_path, skeleton_path, animation_path,
+			stem, mesh_source, skeleton_source, allocator,
+		)
+	}
 	defer foliage_bake_result_free(&result, allocator)
 	if !result.ok {
 		foliage_log(fmt.tprintf("foliage: bake failed: %s\n", result.message), reveal = true)
 		return
 	}
-	foliage_log(
-		fmt.tprintf(
-			"foliage: baked %s (%d v, %d tri, %d LODs, %d materials, %d bones) -> %s\n",
-			stem, result.vertex_count, result.triangle_count, result.lod_count,
-			result.material_count, result.joint_count, result.model_path,
-		),
-		reveal = true,
-	)
+	if is_split {
+		trunk_info := result.trunk_model_path
+		if result.trunk_reused do trunk_info = fmt.tprintf("reused %s", result.trunk_reuse_source)
+		branch_info := result.branch_model_path
+		if result.branch_reused do branch_info = fmt.tprintf("reused %s", result.branch_reuse_source)
+		foliage_log(
+			fmt.tprintf(
+				"foliage: baked %s split (%d v, %d tri, %d LODs, %d materials, %d bones) trunk=%s branch=%s\n",
+				stem, result.vertex_count, result.triangle_count, result.lod_count,
+				result.material_count, result.joint_count, trunk_info, branch_info,
+			),
+			reveal = true,
+		)
+	} else {
+		foliage_log(
+			fmt.tprintf(
+				"foliage: baked %s (%d v, %d tri, %d LODs, %d materials, %d bones) -> %s\n",
+				stem, result.vertex_count, result.triangle_count, result.lod_count,
+				result.material_count, result.joint_count, result.model_path,
+			),
+			reveal = true,
+		)
+	}
 	refreshed := false
 	if ep := EXT.ep; ep != nil && ep.api_version >= 19 && ep.refresh_asset_browser != nil {
 		refreshed = ep.refresh_asset_browser(ep.instance)
@@ -1072,6 +1234,13 @@ foliage_sync_checks :: proc() -> bool {
 			changed = true
 		}
 	}
+	if FOLIAGE_EDITOR.parts_split_check != 0 {
+		on := foliage_get_checked(FOLIAGE_EDITOR.parts_split_check)
+		if on != FOLIAGE_EDITOR.species.parts.separate_trunk_branches {
+			FOLIAGE_EDITOR.species.parts.separate_trunk_branches = on
+			changed = true
+		}
+	}
 	if FOLIAGE_EDITOR.preview_check != 0 {
 		on := foliage_get_checked(FOLIAGE_EDITOR.preview_check)
 		if on != FOLIAGE_EDITOR.show_preview do FOLIAGE_EDITOR.show_preview = on
@@ -1103,6 +1272,24 @@ foliage_sync_text_boxes :: proc() -> bool {
 		text := foliage_get_text(FOLIAGE_EDITOR.output_name_box, buf[:])
 		if text != FOLIAGE_EDITOR.species.output.name {
 			foliage_set_owned(&FOLIAGE_EDITOR.species.output.name, text, EXT.allocator)
+			changed = true
+		}
+	}
+	if FOLIAGE_EDITOR.trunk_reuse_box != 0 {
+		buf: [256]u8
+		text := foliage_get_text(FOLIAGE_EDITOR.trunk_reuse_box, buf[:])
+		if text != FOLIAGE_EDITOR.species.parts.trunk_reuse.source {
+			foliage_set_owned(&FOLIAGE_EDITOR.species.parts.trunk_reuse.source, text, EXT.allocator)
+			FOLIAGE_EDITOR.species.parts.trunk_reuse.kind = .Model
+			changed = true
+		}
+	}
+	if FOLIAGE_EDITOR.branch_reuse_box != 0 {
+		buf: [256]u8
+		text := foliage_get_text(FOLIAGE_EDITOR.branch_reuse_box, buf[:])
+		if text != FOLIAGE_EDITOR.species.parts.branch_reuse.source {
+			foliage_set_owned(&FOLIAGE_EDITOR.species.parts.branch_reuse.source, text, EXT.allocator)
+			FOLIAGE_EDITOR.species.parts.branch_reuse.kind = .Model
 			changed = true
 		}
 	}
@@ -1186,6 +1373,13 @@ foliage_publish_preview :: proc() {
 	}
 }
 
+foliage_reframe_pressed :: proc "c" (user: rawptr, widget: u64) {
+	context = runtime.default_context()
+	_ = user
+	_ = widget
+	foliage_reframe_camera()
+}
+
 foliage_step :: proc(_: rawptr) {
 	if !FOLIAGE_EDITOR.built do return
 	visible := foliage_panel_visible()
@@ -1199,17 +1393,18 @@ foliage_step :: proc(_: rawptr) {
 		if FOLIAGE_EDITOR.preview_dirty do foliage_validate_and_report()
 	}
 
-	if visible && FOLIAGE_EDITOR.show_preview && viewport_active {
-		if !FOLIAGE_EDITOR.preview_mode_owned {
-			if EXT.ep != nil && EXT.ep.set_preview_mode != nil {
-				if EXT.ep.set_preview_mode(EXT.ep.instance, true) do FOLIAGE_EDITOR.preview_mode_owned = true
+	want_mode := visible && FOLIAGE_EDITOR.show_preview && viewport_active
+	if want_mode {
+		if !FOLIAGE_EDITOR.mode_active do foliage_enter_viewport_mode()
+		if FOLIAGE_EDITOR.mode_active {
+			if FOLIAGE_EDITOR.pending_frame && FOLIAGE_EDITOR.generation.ok {
+				foliage_reframe_camera()
 			}
+			foliage_apply_scene_clip(EXT.renderer)
+			foliage_publish_preview()
 		}
-		foliage_apply_scene_clip(EXT.renderer)
-		foliage_publish_preview()
-	} else {
-		foliage_clear_preview_publish()
-		if !visible || !FOLIAGE_EDITOR.show_preview do foliage_restore_preview_mode()
+	} else if FOLIAGE_EDITOR.mode_active {
+		foliage_exit_viewport_mode()
 	}
 }
 
@@ -1292,10 +1487,13 @@ foliage_build_panel :: proc "c" (
 	)
 	FOLIAGE_EDITOR.output_kind_last = i32(FOLIAGE_EDITOR.species.output.kind)
 
-	FOLIAGE_EDITOR.preview_check = foliage_check(column, "foliage.preview", "Show map-free preview", &FOLIAGE_CHECK_STYLE, true)
-	foliage_tip(FOLIAGE_EDITOR.preview_check, "Switches the main viewport to the map-free foliage preview while this tool is visible.")
+	FOLIAGE_EDITOR.preview_check = foliage_check(column, "foliage.preview", "Foliage editor viewport", &FOLIAGE_CHECK_STYLE, true)
+	foliage_tip(FOLIAGE_EDITOR.preview_check, "Switches the main viewport to the dedicated map-free foliage viewport with a ground plane and close-up framing while this tool is visible; exiting restores the level view and camera.")
 	FOLIAGE_EDITOR.skeleton_check = foliage_check(column, "foliage.skeleton", "Show skeleton lines", &FOLIAGE_CHECK_STYLE, false)
 	foliage_tip(FOLIAGE_EDITOR.skeleton_check, "Draws the generated branch skeleton on overlay line layer 3.")
+	camera_row := foliage_hbox(column, "foliage.camera.row", &FOLIAGE_ROW_STYLE)
+	foliage_button(camera_row, "foliage.reframe", "Reframe Camera", &FOLIAGE_CONTROL_STYLE, foliage_reframe_pressed)
+	foliage_tip(camera_row, "Frames the species close up again on the foliage ground plane.")
 	FOLIAGE_EDITOR.roots_check = foliage_check(column, "foliage.roots", "Exposed roots", &FOLIAGE_CHECK_STYLE, FOLIAGE_EDITOR.species.roots.enabled)
 	FOLIAGE_EDITOR.write_lods_check = foliage_check(column, "foliage.write_lods", "Write LOD chain", &FOLIAGE_CHECK_STYLE, FOLIAGE_EDITOR.species.output.write_lods)
 
@@ -1306,6 +1504,14 @@ foliage_build_panel :: proc "c" (
 	FOLIAGE_EDITOR.preview_lod_combo = foliage_combo(column, "foliage.preview_lod", &FOLIAGE_CONTROL_STYLE, lod_items, 0)
 	FOLIAGE_EDITOR.preview_lod_last = 0
 	FOLIAGE_EDITOR.preview_lod = 0
+
+	foliage_group_label(column, "Output Parts")
+	FOLIAGE_EDITOR.parts_split_check = foliage_check(column, "foliage.parts_split", "Separate trunk/branch meshes", &FOLIAGE_CHECK_STYLE, FOLIAGE_EDITOR.species.parts.separate_trunk_branches)
+	foliage_tip(FOLIAGE_EDITOR.parts_split_check, "Cooks the trunk (including roots) and branches (including leaves) as separate reusable assets instead of one combined mesh.")
+	FOLIAGE_EDITOR.trunk_reuse_box = foliage_labeled_text(column, "trunk_reuse", "Trunk reuse", FOLIAGE_EDITOR.species.parts.trunk_reuse.source, 192)
+	foliage_tip(FOLIAGE_EDITOR.trunk_reuse_box, "Optional asset-root-relative baked trunk asset to reuse instead of regenerating it.")
+	FOLIAGE_EDITOR.branch_reuse_box = foliage_labeled_text(column, "branch_reuse", "Branch reuse", FOLIAGE_EDITOR.species.parts.branch_reuse.source, 192)
+	foliage_tip(FOLIAGE_EDITOR.branch_reuse_box, "Optional asset-root-relative baked branch asset to reuse instead of regenerating it.")
 
 	foliage_group_label(column, "Trunk")
 	foliage_centered_slider_row(column, "trunk_height", "Height", CoreUI.UI_Slider_Opts{min = 0.1, max = 30, value = FOLIAGE_EDITOR.species.trunk.height, step = 0.05}, "%.2f m", &FOLIAGE_EDITOR.species.trunk.height)
@@ -1362,8 +1568,8 @@ foliage_build_panel :: proc "c" (
 foliage_ui_free :: proc() {
 	allocator := EXT.allocator
 	if allocator.procedure == nil do allocator = context.allocator
+	foliage_exit_viewport_mode()
 	foliage_clear_preview_publish()
-	foliage_restore_preview_mode()
 	foliage_species_free(&FOLIAGE_EDITOR.species, allocator)
 	foliage_generation_free(&FOLIAGE_EDITOR.generation, allocator)
 	foliage_library_free(allocator)

@@ -75,6 +75,11 @@ test_foliage_species_file_roundtrip :: proc(t: ^testing.T) {
 	species.foliage.representation = .Hybrid
 	species.foliage.color = {0.1, 0.7, 0.2}
 	species.output.kind = .Skeletal
+	species.parts.separate_trunk_branches = true
+	species.parts.trunk_reuse.kind = .Model
+	species.parts.trunk_reuse.source = strings.clone("foliage/models/vine_trunk.bmodel", context.allocator)
+	species.parts.branch_reuse.kind = .Model
+	species.parts.branch_reuse.source = strings.clone("foliage/models/vine_branch.bmodel", context.allocator)
 	delete(species.output.name, context.allocator)
 	species.output.name = strings.clone("climbing_vine", context.allocator)
 	species.materials = make([]Foliage_Asset_Ref, 1, context.allocator)
@@ -103,6 +108,10 @@ test_foliage_species_file_roundtrip :: proc(t: ^testing.T) {
 		testing.expect_value(t, loaded.foliage.color, species.foliage.color)
 		testing.expect_value(t, loaded.output.kind, species.output.kind)
 		testing.expect_value(t, loaded.output.name, species.output.name)
+		testing.expect_value(t, loaded.parts.separate_trunk_branches, species.parts.separate_trunk_branches)
+		testing.expect_value(t, loaded.parts.trunk_reuse.kind, species.parts.trunk_reuse.kind)
+		testing.expect_value(t, loaded.parts.trunk_reuse.source, species.parts.trunk_reuse.source)
+		testing.expect_value(t, loaded.parts.branch_reuse.source, species.parts.branch_reuse.source)
 		testing.expect_value(t, len(loaded.materials), 1)
 		testing.expect_value(t, loaded.materials[0].source, species.materials[0].source)
 	}
@@ -300,6 +309,150 @@ test_foliage_static_bake :: proc(t: ^testing.T) {
 			testing.expect(t, (view.models[0].flags & formats.BMODEL_FLAG_STATIC) != 0)
 			testing.expect_value(t, formats.bmodel_mesh_source(&view, view.meshes[0]), "foliage/meshes/bf_foliage_static.bmesh")
 		}
+	}
+}
+
+@(test)
+test_foliage_split_parts_geometry_and_seed_streams :: proc(t: ^testing.T) {
+	species := foliage_species_default(.Tree, context.allocator)
+	defer foliage_species_free(&species, context.allocator)
+	species.parts.separate_trunk_branches = true
+
+	combined := foliage_generate(&species, context.allocator)
+	defer foliage_generation_free(&combined, context.allocator)
+	trunk := foliage_generate_part(&species, .Trunk, context.allocator)
+	defer foliage_generation_free(&trunk, context.allocator)
+	branch := foliage_generate_part(&species, .Branch, context.allocator)
+	defer foliage_generation_free(&branch, context.allocator)
+	testing.expect(t, combined.ok && trunk.ok && branch.ok)
+	testing.expect(t, len(combined.lods) > 0 && len(trunk.lods) > 0 && len(branch.lods) > 0)
+	for material in 0 ..< FOLIAGE_MATERIAL_COUNT {
+		testing.expect_value(
+			t,
+			len(trunk.lods[0].submeshes[material].vertices) +
+				len(branch.lods[0].submeshes[material].vertices),
+			len(combined.lods[0].submeshes[material].vertices),
+		)
+	}
+	testing.expect(t, len(trunk.lods[0].submeshes[int(Foliage_Material.Leaves)].vertices) == 0)
+	testing.expect(t, len(branch.lods[0].submeshes[int(Foliage_Material.Bark)].vertices) > 0)
+	testing.expect(t, len(branch.lods[0].submeshes[int(Foliage_Material.Leaves)].vertices) > 0)
+
+	// Branch parameters use a separate seed stream; changing them must not
+	// reshuffle trunk segment IDs or trunk geometry.
+	trunk_seg_count := 0
+	trunk_ids: [dynamic]u64
+	defer delete(trunk_ids)
+	trunk_starts: [dynamic][3]f32
+	defer delete(trunk_starts)
+	for &seg in combined.skeleton.segments {
+		if seg.kind == .Branch do continue
+		append(&trunk_ids, seg.id)
+		append(&trunk_starts, seg.start)
+		trunk_seg_count += 1
+	}
+	species.branches.count += 4
+	species.branches.levels = 1
+	species.branches.whorl_spacing *= 0.5
+	changed := foliage_generate(&species, context.allocator)
+	defer foliage_generation_free(&changed, context.allocator)
+	testing.expect(t, changed.ok)
+	changed_trunk_count := 0
+	for &seg in changed.skeleton.segments {
+		if seg.kind == .Branch do continue
+		if changed_trunk_count < len(trunk_ids) {
+			testing.expect_value(t, seg.id, trunk_ids[changed_trunk_count])
+			testing.expect_value(t, seg.start, trunk_starts[changed_trunk_count])
+		}
+		changed_trunk_count += 1
+	}
+	testing.expect_value(t, changed_trunk_count, trunk_seg_count)
+}
+
+@(test)
+test_foliage_split_bake_and_reuse :: proc(t: ^testing.T) {
+	species := foliage_species_default(.Tree, context.allocator)
+	defer foliage_species_free(&species, context.allocator)
+	species.parts.separate_trunk_branches = true
+	species.output.kind = .Static
+	species.lod.count = 2
+	generation := foliage_generate(&species, context.allocator)
+	defer foliage_generation_free(&generation, context.allocator)
+	testing.expect(t, generation.ok)
+
+	trunk_mesh := foliage_test_temp_path(t, "bf_foliage_split_trunk.bmesh")
+	trunk_model := foliage_test_temp_path(t, "bf_foliage_split_trunk.bmodel")
+	branch_mesh := foliage_test_temp_path(t, "bf_foliage_split_branch.bmesh")
+	branch_model := foliage_test_temp_path(t, "bf_foliage_split_branch.bmodel")
+	defer {
+		for path in ([]string{trunk_mesh, trunk_model, branch_mesh, branch_model, ""}) {
+			if len(path) == 0 do continue
+			_ = os.remove(path)
+			delete(path, context.allocator)
+		}
+	}
+
+	result := foliage_cook_bake_split(
+		&species, &generation,
+		trunk_mesh, trunk_model, branch_mesh, branch_model,
+		"", "",
+		"bf_foliage_split",
+		"foliage/meshes/bf_foliage_split_trunk.bmesh",
+		"foliage/meshes/bf_foliage_split_branch.bmesh",
+		"",
+		context.allocator,
+	)
+	defer foliage_bake_result_free(&result, context.allocator)
+	testing.expect(t, result.ok, "split bake succeeds")
+	if !result.ok do return
+	testing.expect(t, !result.trunk_reused && !result.branch_reused)
+	testing.expect(t, len(result.trunk_model_path) > 0 && len(result.branch_model_path) > 0)
+	testing.expect(t, os.exists(trunk_mesh) && os.exists(trunk_model))
+	testing.expect(t, os.exists(branch_mesh) && os.exists(branch_model))
+
+	if data, err := os.read_entire_file(trunk_model, context.allocator); err == nil {
+		defer delete(data, context.allocator)
+		if view, ok := formats.bmodel_view_parse(data, context.allocator); ok {
+			defer formats.bmodel_view_destroy(&view)
+			testing.expect_value(t, len(view.models), 1)
+			testing.expect_value(t, formats.bmodel_name(&view, view.models[0]), "bf_foliage_split_trunk")
+			testing.expect_value(t, formats.bmodel_mesh_source(&view, view.meshes[0]), "foliage/meshes/bf_foliage_split_trunk.bmesh")
+		}
+	}
+	if data, err := os.read_entire_file(branch_model, context.allocator); err == nil {
+		defer delete(data, context.allocator)
+		if view, ok := formats.bmodel_view_parse(data, context.allocator); ok {
+			defer formats.bmodel_view_destroy(&view)
+			testing.expect_value(t, len(view.models), 1)
+			testing.expect_value(t, formats.bmodel_name(&view, view.models[0]), "bf_foliage_split_branch")
+			testing.expect_value(t, formats.bmodel_mesh_source(&view, view.meshes[0]), "foliage/meshes/bf_foliage_split_branch.bmesh")
+		}
+	}
+
+	// Reusing the trunk skips the trunk asset and regenerates only branches.
+	_ = os.remove(trunk_mesh)
+	_ = os.remove(trunk_model)
+	_ = os.remove(branch_mesh)
+	_ = os.remove(branch_model)
+	species.parts.trunk_reuse.source = strings.clone("foliage/models/bf_foliage_split_trunk.bmodel", context.allocator)
+	result_reuse := foliage_cook_bake_split(
+		&species, &generation,
+		trunk_mesh, trunk_model, branch_mesh, branch_model,
+		"", "",
+		"bf_foliage_split",
+		"foliage/meshes/bf_foliage_split_trunk.bmesh",
+		"foliage/meshes/bf_foliage_split_branch.bmesh",
+		"",
+		context.allocator,
+	)
+	defer foliage_bake_result_free(&result_reuse, context.allocator)
+	testing.expect(t, result_reuse.ok, "reuse-trunk split bake succeeds")
+	if result_reuse.ok {
+		testing.expect(t, result_reuse.trunk_reused)
+		testing.expect(t, !result_reuse.branch_reused)
+		testing.expect_value(t, result_reuse.trunk_reuse_source, "foliage/models/bf_foliage_split_trunk.bmodel")
+		testing.expect(t, !os.exists(trunk_mesh) && !os.exists(trunk_model), "reused trunk is not rewritten")
+		testing.expect(t, os.exists(branch_mesh) && os.exists(branch_model), "branch asset is rewritten")
 	}
 }
 
