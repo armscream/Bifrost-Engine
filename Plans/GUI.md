@@ -910,6 +910,72 @@ the frame-buffer flushes now cover only the written range.
   parsing, node/property/dock queries, constructor override, re-instantiation
   and structured diagnostics.
 
+## Wave 19 — built-in widget signals, remaining queries and layout controls
+
+### 58. Built-in widget signals facade
+
+- `UI_Widget_Service` (v35) exposes CalcUI's built-in signals through one
+  `connect_signal` / `disconnect_signal` / `signal_connected` surface.
+  `UI_Widget_Signal` names the pressed, toggled, value, colour, text, item,
+  submitted, focus, dragged, resized and link signals; callbacks receive one
+  `UI_Widget_Signal_Data` payload with the text borrowed until the callback
+  returns.
+- The facade installs one trampoline per signal on `Widget_Signals` and stores
+  per-widget bindings on the context. A connected signal takes precedence over
+  the constructor callback for that signal; disconnecting restores the legacy
+  trampoline when a constructor callback exists. Bindings free on widget free,
+  the per-frame prune and context destroy. Link activation connected through
+  the signal surface suppresses the default `open_url` like the constructor
+  callback.
+- Tests: BF_UI's `tests_widgets` covers connect/disconnect/query, button press,
+  toggle, slider value, combo selection, text change, search submit, link
+  activation and focus enter/exit payloads.
+
+### 59. Remaining widget operations and queries
+
+- `UI_Widget_Service` adds `asset_grid_count`, `color_rect_set_colour`,
+  `tree_item_count` / `_text`, `combo_box_add_item` / `_set_open` / `_popup`,
+  `split_button_set_open`, `number_input_step_by`, `color_picker_is_editing` /
+  `_edit_text`, text-edit `can_undo` / `can_redo` / `undo` / `redo`, and the
+  global audio surface (`audio_is_playing`, `audio_play`, `audio_stop`,
+  `audio_set_loops`, `audio_position`, `audio_length`, `audio_path`).
+- Data tables gain `data_table_clear_selection`, `_column_count`, `_column`,
+  `_set_column`, `_sort_by`, `_set_filter` / `_filter_text`, `_select_cell`,
+  `_selected_source` / `_key` / `_column` and horizontal scroll
+  `_h_scroll` / `_set_h_scroll`. `UI_Table_Column` and
+  `UI_Table_Column_Desc` mirror CalcUI's column fields; filter text is owned in
+  the widget text slot and column titles in the context name arena.
+- Scroll containers gain content/viewport sizes, visible rect and bar side
+  (`UI_Scroll_Bar_Side`).
+- CalcUI re-exports its new table, picker and text-edit helpers;
+  `destroy_split_button` frees its item slice so split buttons do not leak
+  when destroyed.
+
+### 60. Layout, grid and generic widget controls
+
+- `set_custom_min_size`, `set_grow` (`UI_Grow`), `set_margin`,
+  `set_split_direction` (`UI_Split_Direction`), grid column/row track and
+  placement setters (`UI_Grid_Track`, `UI_Grid_Placement`,
+  `UI_Grid_Track_Kind`) and focus-neighbour/next/previous setters complete the
+  layout writer surface.
+- `widget_activate`, `widget_name`, `widget_type`, `widget_index`,
+  `widget_subtree_is_dirty`, `widget_background` and `widget_text_colour`
+  expose the matching generic queries.
+- Tests: BF_UI's `tests_widgets` covers the operations, layout setters and
+  generic widget queries.
+
+## Files touched (Wave 19)
+
+| File | Change |
+| --- | --- |
+| `Engine/src/Core/UI/ui_widgets.odin` | v35 facade ABI: signal types, remaining widget operations, layout and generic query entries |
+| `Engine/src/Modules/BF_UI/CalcUI/src/GUI/api.odin` | re-export table, picker and text-edit helpers |
+| `Engine/src/Modules/BF_UI/CalcUI/src/GUI/Widgets/widget_split_button.odin` | free item slice on destroy |
+| `Engine/src/Modules/BF_UI/Context.odin` | signal binding ownership and cleanup |
+| `Engine/src/Modules/BF_UI/Widgets.odin` | Wave 19 signal trampolines, operations, layout controls and queries |
+| `Engine/src/Modules/BF_UI/tests_widgets.odin` | Wave 19 signal, operation and layout tests |
+| `Engine/src/Modules/BF_UI/README.md` | Wave 19 facade coverage status |
+
 ## Files touched (Wave 18)
 
 | File | Change |
@@ -1314,6 +1380,16 @@ the frame-buffer flushes now cover only the written range.
 
 ## Caveats from this wave
 
+- Wave 19 built-in signals are keyed by widget and signal; connecting replaces
+  any constructor callback already bound to the same signal for that widget,
+  and disconnecting restores it where the constructor set one. Signal data text
+  is borrowed for the callback. `data_table_set_filter` stores its text in the
+  widget-text slot, so replacing the filter or freeing the widget releases it,
+  while `data_table_column` titles are borrowed until the column is changed or
+  the widget is freed. `set_grid_*_tracks` copies tracks through CalcUI's grid
+  storage and an empty track list clears them. `widget_type` returns `.Panel`
+  for an invalid handle. `UI_Widget_Service` v35 is an ABI bump, so consumers
+  must be rebuilt.
 - Wave 18 parsed scene documents live on the context allocator under opaque
   handles; `scene_doc_node_info`, `scene_doc_node_property` and
   `scene_report_entry` borrow string pointers from the document or context until
@@ -1537,7 +1613,10 @@ the frame-buffer flushes now cover only the written range.
   variations and queries), scene-file load/save/find/report access, and the
   `make_form` / `form_row` form helper. Wave 18 closes the remaining direct-API
   scene items: parsed-document reuse, node/property/dock queries, built-in
-  constructor override registration and structured diagnostics.
-  `data_table_clear_rows` still clears only the table's own rows; a table fed
-  by a custom `Table_Source` keeps its source data until
-  `data_table_clear_source` or `data_table_set_source`.
+  constructor override registration and structured diagnostics. Wave 19 closes
+  the built-in widget-signal gap and the remaining widget operations, layout
+  controls and generic queries. `data_table_clear_rows` still clears only the
+  table's own rows; a table fed by a custom `Table_Source` keeps its source
+  data until `data_table_clear_source` or `data_table_set_source`. The extra
+  CalcUI NodeGraph reroute, geometry and colour query helpers remain direct
+  CalcUI access.

@@ -1,7 +1,7 @@
 package UI
 
 UI_WIDGET_SERVICE_NAME    :: "BF_UI.Widgets"
-UI_WIDGET_SERVICE_VERSION :: u32(34)
+UI_WIDGET_SERVICE_VERSION :: u32(35)
 
 UI_ICON_NONE :: u32(0)
 
@@ -1124,6 +1124,98 @@ UI_Pointer_State :: struct {
 	right_released: bool,
 	mods:          u32,
 	wheel:         f32,
+}
+
+UI_WIDGET_SIGNAL_COUNT :: 12
+
+UI_Widget_Signal :: enum u32 {
+	Pressed,
+	Toggled,
+	Value_Changed,
+	Colour_Changed,
+	Text_Changed,
+	Item_Selected,
+	Submitted,
+	Focus_Entered,
+	Focus_Exited,
+	Dragged,
+	Resized,
+	Link_Activated,
+}
+
+UI_Widget_Signal_Data :: struct {
+	on:       bool,
+	value:    f32,
+	colour:   [4]f32,
+	text:     [^]u8,
+	text_len: u32,
+	index:    i32,
+	delta:    [2]f32,
+	size:     [2]f32,
+}
+
+UI_Widget_Signal_Callback :: proc "c" (
+	user: rawptr,
+	widget: u64,
+	signal: UI_Widget_Signal,
+	data: ^UI_Widget_Signal_Data,
+)
+
+UI_Grow :: enum u32 {
+	Begin,
+	End,
+	Both,
+}
+
+UI_Split_Direction :: enum u32 {
+	Horizontal,
+	Vertical,
+}
+
+UI_Scroll_Bar_Side :: enum u32 {
+	Right,
+	Left,
+	Top,
+	Bottom,
+	None,
+}
+
+UI_Grid_Track_Kind :: enum u32 {
+	Auto,
+	Fixed,
+	Flexible,
+}
+
+UI_Grid_Track :: struct {
+	kind:     UI_Grid_Track_Kind,
+	size:     f32,
+	weight:   f32,
+	min_size: f32,
+	max_size: f32,
+}
+
+UI_Grid_Placement :: struct {
+	row:         i32,
+	column:      i32,
+	row_span:    i32,
+	column_span: i32,
+}
+
+UI_Table_Column :: struct {
+	title:     UI_Widget_String,
+	width:     f32,
+	min_width: f32,
+	stretch:   bool,
+	sort:      u32,
+}
+
+UI_Table_Column_Desc :: struct {
+	title:     [^]u8,
+	title_len: u32,
+	width:     f32,
+	min_width: f32,
+	stretch:   bool,
+	sort:      u32,
 }
 
 UI_Widget_Service :: struct {
@@ -3810,4 +3902,276 @@ UI_Widget_Service :: struct {
 		style: ^UI_Widget_Style,
 		label_style: ^UI_Widget_Style,
 	) -> u64,
+
+	// Wave 19: built-in signals, remaining widget operations and layout controls.
+	connect_signal: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		signal: UI_Widget_Signal,
+		callback: UI_Widget_Signal_Callback,
+		user: rawptr,
+	) -> bool,
+	disconnect_signal: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		signal: UI_Widget_Signal,
+	) -> bool,
+	signal_connected: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		signal: UI_Widget_Signal,
+	) -> bool,
+
+	asset_grid_count: proc(instance: rawptr, ctx_raw: rawptr, widget: u64) -> i32,
+	color_rect_set_colour: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		colour: [4]f32,
+	),
+	tree_item_count: proc(instance: rawptr, ctx_raw: rawptr, widget: u64) -> i32,
+	tree_item_text: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		index: i32,
+		out: [^]u8,
+		capacity: u32,
+	) -> u32,
+	combo_box_add_item: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		text: [^]u8,
+		text_len: u32,
+	) -> i32,
+	combo_box_set_open: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		open: bool,
+	),
+	combo_box_popup: proc(instance: rawptr, ctx_raw: rawptr, widget: u64) -> u64,
+	split_button_set_open: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		open: bool,
+	),
+	data_table_clear_selection: proc(instance: rawptr, ctx_raw: rawptr, widget: u64),
+	data_table_column_count: proc(instance: rawptr, ctx_raw: rawptr, widget: u64) -> i32,
+	data_table_column: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		index: i32,
+		out: ^UI_Table_Column,
+	) -> bool,
+	data_table_set_column: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		index: i32,
+		column: ^UI_Table_Column_Desc,
+	) -> bool,
+	data_table_sort_by: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		column: i32,
+	),
+	data_table_set_filter: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		text: [^]u8,
+		text_len: u32,
+	),
+	data_table_filter_text: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		out: [^]u8,
+		capacity: u32,
+	) -> u32,
+	data_table_select_cell: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		view: i32,
+		column: i32,
+	),
+	data_table_selected_source: proc(instance: rawptr, ctx_raw: rawptr, widget: u64) -> i32,
+	data_table_selected_key: proc(instance: rawptr, ctx_raw: rawptr, widget: u64) -> u64,
+	data_table_selected_column: proc(instance: rawptr, ctx_raw: rawptr, widget: u64) -> i32,
+	data_table_h_scroll: proc(instance: rawptr, ctx_raw: rawptr, widget: u64) -> f32,
+	data_table_set_h_scroll: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		x: f32,
+	),
+	scroll_content_size: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		out: ^[2]f32,
+	) -> bool,
+	scroll_viewport_size: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		out: ^[2]f32,
+	) -> bool,
+	scroll_visible_rect: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		out: [^]f32,
+	) -> bool,
+	scroll_set_bar: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		side: UI_Scroll_Bar_Side,
+	),
+	number_input_step_by: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		delta: i32,
+	),
+	color_picker_is_editing: proc(instance: rawptr, ctx_raw: rawptr, widget: u64) -> bool,
+	color_picker_edit_text: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		out: [^]u8,
+		capacity: u32,
+	) -> u32,
+
+	set_custom_min_size: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		w, h: f32,
+	),
+	set_grow: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		horizontal: UI_Grow,
+		vertical: UI_Grow,
+	),
+	set_margin: proc(instance: rawptr, ctx_raw: rawptr, widget: u64, margin: f32),
+	set_split_direction: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		direction: UI_Split_Direction,
+	),
+	set_grid_column_tracks: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		tracks: [^]UI_Grid_Track,
+		count: u32,
+	),
+	set_grid_row_tracks: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		tracks: [^]UI_Grid_Track,
+		count: u32,
+	),
+	set_grid_placement: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		placement: ^UI_Grid_Placement,
+	),
+	set_grid_position: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		row, column: i32,
+	),
+	set_grid_span: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		row_span, column_span: i32,
+	),
+	set_focus_neighbour: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		direction: u32,
+		neighbour: u64,
+	),
+	set_focus_next: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		next: u64,
+	),
+	set_focus_previous: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		previous: u64,
+	),
+	widget_activate: proc(instance: rawptr, ctx_raw: rawptr, widget: u64) -> bool,
+	widget_name: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		out: [^]u8,
+		capacity: u32,
+	) -> u32,
+	widget_type: proc(instance: rawptr, ctx_raw: rawptr, widget: u64) -> UI_Widget_Type,
+	widget_index: proc(instance: rawptr, ctx_raw: rawptr, widget: u64) -> i32,
+	widget_subtree_is_dirty: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		kind: UI_Dirty_Kind,
+	) -> bool,
+	widget_background: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		out: ^[4]f32,
+	) -> bool,
+	widget_text_colour: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		out: ^[4]f32,
+	) -> bool,
+
+	text_edit_can_undo: proc(instance: rawptr, ctx_raw: rawptr, widget: u64) -> bool,
+	text_edit_can_redo: proc(instance: rawptr, ctx_raw: rawptr, widget: u64) -> bool,
+	text_edit_undo: proc(instance: rawptr, ctx_raw: rawptr, widget: u64) -> bool,
+	text_edit_redo: proc(instance: rawptr, ctx_raw: rawptr, widget: u64) -> bool,
+	audio_is_playing: proc(instance: rawptr, ctx_raw: rawptr) -> bool,
+	audio_play: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		path: [^]u8,
+		path_len: u32,
+	),
+	audio_stop: proc(instance: rawptr, ctx_raw: rawptr),
+	audio_set_loops: proc(instance: rawptr, ctx_raw: rawptr, loops: bool),
+	audio_position: proc(instance: rawptr, ctx_raw: rawptr) -> f32,
+	audio_length: proc(instance: rawptr, ctx_raw: rawptr) -> f32,
+	audio_path: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		out: [^]u8,
+		capacity: u32,
+	) -> u32,
 }
