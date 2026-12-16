@@ -1,8 +1,8 @@
 // Project/demo_animation.odin
 //
-// Chooses the Ch36 locomotion clip for every human-character from how far the
-// entity moved since the previous rendered frame. The character movement system
-// writes the transform in Update; this system runs in PreRender before the
+// Chooses the Ch36 locomotion clip for every human-character from its
+// horizontal speed since the previous rendered frame. The character movement
+// system writes the transform in Update; this system runs in PreRender before the
 // renderer extracts the pose.
 
 package Project
@@ -11,6 +11,7 @@ import Core "../Engine/src/Core"
 
 DEMO_ANIM_IDLE_CLIP :: "Idle"
 DEMO_ANIM_RUN_CLIP  :: "Run"
+DEMO_ANIM_MOVE_SPEED :: f32(0.15)
 
 Demo_Anim_Clip :: enum u8 {
 	Unknown,
@@ -33,6 +34,7 @@ Demo_Animation_State :: struct {
 }
 
 PROJECT_DEMO_ANIMATION := Demo_Animation_State{}
+PROJECT_DEMO_FRAME_DT: f32
 
 project_demo_animation_init :: proc() {
 	st := &PROJECT_DEMO_ANIMATION
@@ -78,6 +80,7 @@ project_demo_animation_tick :: proc() {
 		resize(&st.entities, int(total))
 	}
 	count := min(Core.engine_ecs_archetype_query("human-character", st.entities[:int(total)]), u32(len(st.entities)))
+	dt := PROJECT_DEMO_FRAME_DT
 
 	for i in 0 ..< int(count) {
 		entity := st.entities[i]
@@ -90,10 +93,11 @@ project_demo_animation_tick :: proc() {
 
 		pos := transform.position
 		moving := false
-		if state.has_pos {
+		if state.has_pos && dt > 1e-5 {
 			dx := pos[0] - state.last_pos[0]
 			dz := pos[2] - state.last_pos[2]
-			moving = dx * dx + dz * dz > 1e-8
+			speed_sq := (dx * dx + dz * dz) / (dt * dt)
+			moving = speed_sq > DEMO_ANIM_MOVE_SPEED * DEMO_ANIM_MOVE_SPEED
 		}
 		state.last_pos = pos
 		state.has_pos = true

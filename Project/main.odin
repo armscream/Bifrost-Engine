@@ -72,7 +72,7 @@ project_demo_animation_system :: proc(_raw: rawptr) {
 }
 
 on_pre_tick :: proc(dt: f32, frame_index: u64) {
-	_ = dt
+	PROJECT_DEMO_FRAME_DT = dt
 	if frame_index % 60 == 0 do project_ai_prune_dead()
 }
 

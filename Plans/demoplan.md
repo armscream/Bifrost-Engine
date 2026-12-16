@@ -1,6 +1,6 @@
 # Character Controller Demo (`CCdemo`) — Design and Implementation Plan
 
-**Status:** stages 1-9 landed; CCdemo manual control pass done
+**Status:** stages 1-10 landed; CCdemo manual control and animation passes done
 **Level:** `Project/import/maps/CCdemo.bmap` (built from cropped `terraintest` terrain + `human-character` instances/`entity-spawn` node)
 **Related plans:** `Plans/box3d-physics-architecture-outline.md`,
 `Plans/box3d-physics-integration-plan.md`, `Plans/editorplan.md`,
@@ -884,7 +884,7 @@ sections + generated system sections:
 9. [DONE] Assemble `CCdemo` (level instances/entity-spawn/nav config, project
    scripts/input/HUD/map, validation).
 10. [DONE] Direct animation playback SDK/service and Ch36 locomotion clip
-    switching (Idle/Run).
+    switching (Idle/Run), verified in the Ccdemo runtime.
 
 ---
 
@@ -931,7 +931,8 @@ sections + generated system sections:
   - `CCdemo` boots, terrain collides, multiple Ch36 characters stream/spawn
     as ECS entities.
   - Ch36 characters play the `Idle` clip while stationary and switch to the
-    `Run` clip while moving.
+    `Run` clip while moving (horizontal speed threshold ignores settling
+    jitter).
   - client can take control of a character; controls do nothing when not
     possessed.
   - WASD moves the possessed character on terrain, character rotates to
@@ -1087,4 +1088,14 @@ tool visibility, travel-busy hide) and Core/BF_DAG/BF_MapDB tests landed.
   and `Run` clips, retrying when the renderer has not bound the skin yet.
   BF_GPU animation-service tests cover named playback, pause/resume, speed,
   seek, blend and missing clips; Core, BF_GPU and Project checks/tests pass.
-- **Next:** none — stage 10 complete.
+- **Stage 10 revision — runtime verification and idle threshold: done.**
+  Removed the redundant `Engine_Runtime_ABI` cast in
+  `Core/engine_runtime.odin` so the Debug profile builds cleanly with the
+  current Odin toolchain, and verified `Project.DemoAnimation` runs in the game
+  DAG with the Ch36 skin exposing `Idle` and `Run`. Movement detection now
+  uses the engine frame dt and a horizontal speed threshold instead of raw
+  per-frame position delta, so settling/physics jitter no longer pins a
+  stationary possessed character to `Run`. Rebuilt Debug and captured
+  `CCdemo`: stationary characters return to `Idle` and moving characters play
+  `Run`. Core tests (23) and Project check pass.
+- **Next:** none — stage 10 verified.

@@ -50,7 +50,7 @@ engine_runtime_abi_for :: proc(registry: ^Service_Registry) -> ^Engine_Runtime_A
 }
 
 engine_runtime_abi :: proc() -> ^Engine_Runtime_ABI {
-	return cast(^Engine_Runtime_ABI)service_abi(ENGINE_RUNTIME_SERVICE_NAME, Engine_Runtime_ABI)
+	return service_abi(ENGINE_RUNTIME_SERVICE_NAME, Engine_Runtime_ABI)
 }
 
 engine_runtime_add_system :: proc(registration: System_Registration) -> bool {
