@@ -13,21 +13,49 @@ Controller_State :: struct {
 	view_index:    i32,
 }
 
+CONTROLLER_STATE_SERVICE_NAME :: "Core.Controllers"
+
 @(private)
-GLOBAL_CONTROLLERS: [dynamic]Controller_State
+Controller_Runtime :: struct {
+	controllers: [dynamic]Controller_State,
+}
+
+@(private)
+GLOBAL_CONTROLLER_RUNTIME: Controller_Runtime
+
+@(private)
+controller_runtime :: proc() -> ^Controller_Runtime {
+	if svc := service_abi(CONTROLLER_STATE_SERVICE_NAME, Controller_Runtime); svc != nil {
+		return svc
+	}
+	return &GLOBAL_CONTROLLER_RUNTIME
+}
+
+// engine_controller_state_register publishes the host-owned controller runtime
+// through the service registry so modules see the same possession state.
+engine_controller_state_register :: proc(registry: ^Service_Registry) -> bool {
+	if registry == nil do return false
+	if _, found := service_find(registry, CONTROLLER_STATE_SERVICE_NAME); found do return true
+	_, ok := service_register(registry, {}, Service_Registration {
+		name     = CONTROLLER_STATE_SERVICE_NAME,
+		instance = rawptr(&GLOBAL_CONTROLLER_RUNTIME),
+	})
+	return ok
+}
 
 @(private)
 controller_state :: proc(controller: Controller_Handle, create := false) -> ^Controller_State {
+	controllers := &controller_runtime().controllers
 	index := int(controller.index)
 	if index < 0 do return nil
-	if !create && index >= len(GLOBAL_CONTROLLERS) do return nil
-	for len(GLOBAL_CONTROLLERS) <= index {
-		append(&GLOBAL_CONTROLLERS, Controller_State{
+	if !create && index >= len(controllers^) do return nil
+	for len(controllers^) <= index {
+		append(controllers, Controller_State{
 			possessed     = ENTITY_HANDLE_INVALID,
 			input_context = INPUT_CONTEXT_HANDLE_INVALID,
 		})
 	}
-	return &GLOBAL_CONTROLLERS[index]
+	return &controllers[index]
 }
 
 engine_controller_local :: proc() -> Controller_Handle {
@@ -68,7 +96,7 @@ engine_controller_is_possessing :: proc(controller: Controller_Handle, entity: E
 
 engine_controller_for_entity :: proc(entity: Entity_Handle) -> (controller: Controller_Handle, ok: bool) {
 	if entity == ENTITY_HANDLE_INVALID do return {}, false
-	for &state, index in GLOBAL_CONTROLLERS {
+	for &state, index in controller_runtime().controllers {
 		if state.possessed == entity {
 			return Controller_Handle{index = u32(index)}, true
 		}
@@ -141,6 +169,7 @@ engine_controller_next_view :: proc(controller: Controller_Handle) -> i32 {
 }
 
 controller_subsystem_destroy :: proc() {
-	delete(GLOBAL_CONTROLLERS)
-	GLOBAL_CONTROLLERS = nil
+	rt := controller_runtime()
+	delete(rt.controllers)
+	rt.controllers = nil
 }

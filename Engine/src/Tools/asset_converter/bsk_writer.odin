@@ -28,18 +28,15 @@ skeleton_hash :: proc(joints: []Skeleton_Joint) -> u64 {
 
 // build_skeleton_input converts the document's first skin into the shared
 // cooked skeleton, resolving each joint's nearest joint ancestor for `parent`.
+// Non-joint ancestor nodes (for example a scaled/rotated Armature above the
+// root joint) are appended as joints so the rest pose and clips keep their
+// source hierarchy transform; glTF skin vertex indices stay unchanged.
 @(private)
 build_skeleton_input :: proc(doc: ^gltf.GLTF_Document) -> (input: Skeleton_Input, ok: bool) {
 	if doc == nil || len(doc.skins) == 0 do return {}, false
 	skin := &doc.skins[0]
 	joint_count := len(skin.joints)
 	if joint_count == 0 do return {}, false
-
-	joint_of_node := make(map[int]u32, joint_count, context.allocator)
-	defer delete(joint_of_node)
-	for node_index, joint_index in skin.joints {
-		if node_index >= 0 do joint_of_node[node_index] = u32(joint_index)
-	}
 
 	// glTF nodes have no parent pointer in the wrapper; invert the children.
 	parent_of_node := make([]int, len(doc.nodes), context.allocator)
@@ -51,31 +48,87 @@ build_skeleton_input :: proc(doc: ^gltf.GLTF_Document) -> (input: Skeleton_Input
 		}
 	}
 
+	joint_of_node := make(map[int]u32, joint_count, context.allocator)
+	defer delete(joint_of_node)
+	for node_index, joint_index in skin.joints {
+		if node_index >= 0 do joint_of_node[node_index] = u32(joint_index)
+	}
+
+	// Collect every non-joint ancestor of the skin joints. Skin joints keep
+	// their original indices so vertex JOINTS_0 accessors remain valid; the
+	// ancestor nodes are appended after them.
+	extra_nodes := make([dynamic]int, 0, 8, context.allocator)
+	defer delete(extra_nodes)
+	seen_extra := make(map[int]bool, context.allocator)
+	defer delete(seen_extra)
+	for node_index in skin.joints {
+		if node_index < 0 || node_index >= len(doc.nodes) do continue
+		ancestor := parent_of_node[node_index]
+		for ancestor >= 0 && ancestor < len(doc.nodes) {
+			if _, is_joint := joint_of_node[ancestor]; is_joint do break
+			if !seen_extra[ancestor] {
+				seen_extra[ancestor] = true
+				append(&extra_nodes, ancestor)
+			}
+			ancestor = parent_of_node[ancestor]
+		}
+	}
+
+	total_joints := joint_count + len(extra_nodes)
+	node_joint := make(map[int]u32, total_joints, context.allocator)
+	defer delete(node_joint)
+	for node_index, joint_index in skin.joints {
+		if node_index >= 0 do node_joint[node_index] = u32(joint_index)
+	}
+	for node_index, extra_index in extra_nodes {
+		node_joint[node_index] = u32(joint_count + extra_index)
+	}
+
 	binds, _ := read_inverse_bind(doc, skin.inverse_bind_matrices, joint_count)
 	defer delete(binds)
 
-	joints := make([]Skeleton_Joint, joint_count, context.allocator)
-	for node_index, joint_index in skin.joints {
+	joints := make([]Skeleton_Joint, total_joints, context.allocator)
+	for &joint in joints {
+		joint.parent = formats.BSK_JOINT_ROOT
+		joint.local = mth.MAT4_IDENTITY
+		joint.inverse_bind = mth.MAT4_IDENTITY
+	}
+
+	fill_joint :: proc(
+		joints: []Skeleton_Joint,
+		doc: ^gltf.GLTF_Document,
+		node_index, joint_index: int,
+		parent_of_node: []int,
+		node_joint: map[int]u32,
+	) {
+		joint := &joints[joint_index]
+		joint.node_index = u32(max(node_index, 0))
+		joint.name = node_index >= 0 && node_index < len(doc.nodes) ? doc.nodes[node_index].name : ""
+		local := node_local_matrix(&doc.nodes[node_index])
 		parent := formats.BSK_JOINT_ROOT
-		local := mth.MAT4_IDENTITY
-		if node_index >= 0 && node_index < len(doc.nodes) {
-			local = node_local_matrix(&doc.nodes[node_index])
-			ancestor := parent_of_node[node_index]
-			for ancestor >= 0 {
-				if joint_parent, has := joint_of_node[ancestor]; has {
-					parent = joint_parent
-					break
-				}
-				ancestor = parent_of_node[ancestor]
+		cur := parent_of_node[node_index]
+		for cur >= 0 && cur < len(doc.nodes) {
+			if parent_joint, has := node_joint[cur]; has {
+				parent = parent_joint
+				break
 			}
+			local = mth.mat4_mul(node_local_matrix(&doc.nodes[cur]), local)
+			cur = parent_of_node[cur]
 		}
-		joints[joint_index] = Skeleton_Joint {
-			node_index   = u32(max(node_index, 0)),
-			parent       = parent,
-			local        = local,
-			inverse_bind = binds[joint_index],
-			name         = node_index >= 0 && node_index < len(doc.nodes) ? doc.nodes[node_index].name : "",
+		joint.parent = parent
+		joint.local = local
+	}
+
+	for node_index, joint_index in skin.joints {
+		if node_index >= 0 && node_index < len(doc.nodes) {
+			fill_joint(joints, doc, node_index, joint_index, parent_of_node, node_joint)
+		} else {
+			joints[joint_index].node_index = 0
 		}
+		joints[joint_index].inverse_bind = binds[joint_index]
+	}
+	for node_index, extra_index in extra_nodes {
+		fill_joint(joints, doc, node_index, joint_count + extra_index, parent_of_node, node_joint)
 	}
 
 	return Skeleton_Input{name = skin.name, id = skeleton_hash(joints), joints = joints}, true

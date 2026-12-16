@@ -303,14 +303,37 @@ engine_map_is_active :: proc(name: string) -> bool {
 
 // engine_map_mount_renderer_terrain publishes the active map's terrain to the
 // renderer's instance 0. The game path uses this after a boot or travel swap.
+// Tiled maps publish their lazy source; flat maps copy their height field.
 engine_map_mount_renderer_terrain :: proc() -> bool {
 	if !engine_mapdb_has_map() do return false
 	src: Terrain_Source_Desc
-	if !engine_mapdb_terrain_source(&src) do return false
+	if engine_mapdb_terrain_source(&src) {
+		desc := Terrain_Mesh_Desc {
+			cell_size = src.cell_size,
+			origin    = src.origin,
+			source    = &src,
+		}
+		return engine_renderer_terrain_mesh_set_at(0, &desc)
+	}
+
+	info: Map_DB_Terrain_Info
+	if !engine_mapdb_terrain_info(&info) do return false
+	if info.cells == 0 || !(info.cell_size > 0) do return false
+	samples := int(info.cells + 1) * int(info.cells + 1)
+	heights := make([]f32, samples, context.temp_allocator)
+	defer delete(heights, context.temp_allocator)
+	copied := false
+	if info.tiled {
+		copied = engine_mapdb_terrain_materialize(raw_data(heights), u32(samples))
+	} else {
+		copied = engine_mapdb_terrain_copy(raw_data(heights), u32(samples))
+	}
+	if !copied do return false
 	desc := Terrain_Mesh_Desc {
-		cell_size = src.cell_size,
-		origin    = src.origin,
-		source    = &src,
+		heights      = raw_data(heights),
+		height_width = info.cells + 1,
+		cell_size    = info.cell_size,
+		origin       = info.origin,
 	}
 	return engine_renderer_terrain_mesh_set_at(0, &desc)
 }

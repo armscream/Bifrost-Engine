@@ -44,34 +44,32 @@ Camera_Boom_State :: struct {
 }
 
 @(private)
-GLOBAL_CAMERA_BOOMS: hm.Dynamic_Handle_Map(Camera_Boom_State, Camera_Boom_Handle)
-@(private)
-GLOBAL_CAMERA_BOOMS_INITIALIZED := false
-
-@(private)
 camera_boom_registry_ensure :: proc() -> bool {
-	if GLOBAL_CAMERA_BOOMS_INITIALIZED do return true
-	hm.dynamic_init(&GLOBAL_CAMERA_BOOMS, context.allocator)
-	GLOBAL_CAMERA_BOOMS_INITIALIZED = true
+	rt := camera_runtime()
+	if rt.booms_initialized do return true
+	hm.dynamic_init(&rt.booms, context.allocator)
+	rt.booms_initialized = true
 	return true
 }
 
 camera_boom_registry_destroy :: proc() {
-	if !GLOBAL_CAMERA_BOOMS_INITIALIZED do return
-	it := hm.dynamic_iterator_make(&GLOBAL_CAMERA_BOOMS)
+	rt := camera_runtime()
+	if !rt.booms_initialized do return
+	it := hm.dynamic_iterator_make(&rt.booms)
 	for _, handle in hm.iterate(&it) {
-		if state, ok := hm.get(&GLOBAL_CAMERA_BOOMS, handle); ok {
+		if state, ok := hm.get(&rt.booms, handle); ok {
 			if len(state.socket) > 0 do delete(state.socket, context.allocator)
 		}
 	}
-	hm.dynamic_destroy(&GLOBAL_CAMERA_BOOMS)
-	GLOBAL_CAMERA_BOOMS_INITIALIZED = false
+	hm.dynamic_destroy(&rt.booms)
+	rt.booms_initialized = false
 }
 
 @(private)
 camera_boom_state :: proc(handle: Camera_Boom_Handle) -> (^Camera_Boom_State, bool) {
-	if !GLOBAL_CAMERA_BOOMS_INITIALIZED || handle == INVALID_CAMERA_BOOM_HANDLE do return nil, false
-	return hm.get(&GLOBAL_CAMERA_BOOMS, handle)
+	rt := camera_runtime()
+	if !rt.booms_initialized || handle == INVALID_CAMERA_BOOM_HANDLE do return nil, false
+	return hm.get(&rt.booms, handle)
 }
 
 @(private)
@@ -169,7 +167,7 @@ engine_camera_boom_create :: proc(
 		config = cfg,
 		socket = len(cfg.socket) > 0 ? strings.clone(cfg.socket, context.allocator) : "",
 	}
-	handle, err := hm.add(&GLOBAL_CAMERA_BOOMS, state)
+	handle, err := hm.add(&camera_runtime().booms, state)
 	if err != nil {
 		if len(state.socket) > 0 do delete(state.socket, context.allocator)
 		return INVALID_CAMERA_BOOM_HANDLE
@@ -186,7 +184,7 @@ engine_camera_boom_destroy :: proc(handle: Camera_Boom_Handle) -> bool {
 	state, ok := camera_boom_state(handle)
 	if !ok do return false
 	if len(state.socket) > 0 do delete(state.socket, context.allocator)
-	_, _ = hm.remove(&GLOBAL_CAMERA_BOOMS, handle)
+	_, _ = hm.remove(&camera_runtime().booms, handle)
 	return true
 }
 
@@ -346,8 +344,9 @@ engine_camera_boom_step :: proc(handle: Camera_Boom_Handle, dt: f32) {
 }
 
 camera_booms_step :: proc(dt: f32) {
-	if !GLOBAL_CAMERA_BOOMS_INITIALIZED do return
-	it := hm.dynamic_iterator_make(&GLOBAL_CAMERA_BOOMS)
+	rt := camera_runtime()
+	if !rt.booms_initialized do return
+	it := hm.dynamic_iterator_make(&rt.booms)
 	for _, handle in hm.iterate(&it) {
 		engine_camera_boom_step(handle, dt)
 	}

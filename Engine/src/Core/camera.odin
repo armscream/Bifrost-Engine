@@ -72,11 +72,7 @@ Camera_State :: struct {
 	active:         bool,
 }
 
-@(private)
-GLOBAL_CAMERAS: hm.Dynamic_Handle_Map(Camera_State, Camera_Handle)
 
-@(private)
-GLOBAL_CAMERAS_INITIALIZED := false
 
 
 engine_camera_default_config :: proc() -> Camera_Config {
@@ -120,17 +116,19 @@ camera_config_normalized :: proc(config: Camera_Config) -> Camera_Config {
 
 @(private)
 camera_registry_ensure :: proc() -> bool {
-	if GLOBAL_CAMERAS_INITIALIZED do return true
-	hm.dynamic_init(&GLOBAL_CAMERAS, context.allocator)
-	GLOBAL_CAMERAS_INITIALIZED = true
+	rt := camera_runtime()
+	if rt.cameras_initialized do return true
+	hm.dynamic_init(&rt.cameras, context.allocator)
+	rt.cameras_initialized = true
 	return true
 }
 
 @(private)
 camera_state :: proc(handle: Camera_Handle) -> (^Camera_State, bool) {
-	if !GLOBAL_CAMERAS_INITIALIZED do return nil, false
+	rt := camera_runtime()
+	if !rt.cameras_initialized do return nil, false
 	if handle == INVALID_CAMERA_HANDLE do return nil, false
-	return hm.get(&GLOBAL_CAMERAS, handle)
+	return hm.get(&rt.cameras, handle)
 }
 
 engine_camera_open :: proc(config: Camera_Config) -> Camera_Handle {
@@ -162,7 +160,7 @@ engine_camera_open :: proc(config: Camera_Config) -> Camera_Handle {
 	}
 	camera_sync_angles(&state)
 
-	handle, alloc_err := hm.add(&GLOBAL_CAMERAS, state)
+	handle, alloc_err := hm.add(&camera_runtime().cameras, state)
 	if alloc_err != nil {
 		_ = engine_camera_destroy(entity)
 		log.errorf("[Camera] failed to register camera: %v", alloc_err)
@@ -175,7 +173,7 @@ engine_camera_close :: proc(handle: Camera_Handle) -> bool {
 	state, ok := camera_state(handle)
 	if !ok do return false
 	if state.active do _ = engine_camera_destroy(state.entity)
-	_, _ = hm.remove(&GLOBAL_CAMERAS, handle)
+	_, _ = hm.remove(&camera_runtime().cameras, handle)
 	return true
 }
 
@@ -491,10 +489,11 @@ camera_system_step :: proc(raw_ctx: rawptr) {
 	if ctx := cast(^Scheduler_System_Context)raw_ctx; ctx != nil && ctx.frame != nil {
 		dt = ctx.frame.dt
 	}
-	if !GLOBAL_CAMERAS_INITIALIZED do return
-	it := hm.dynamic_iterator_make(&GLOBAL_CAMERAS)
+	rt := camera_runtime()
+	if !rt.cameras_initialized do return
+	it := hm.dynamic_iterator_make(&rt.cameras)
 	for _, handle in hm.iterate(&it) {
-		state, ok := hm.get(&GLOBAL_CAMERAS, handle)
+		state, ok := hm.get(&rt.cameras, handle)
 		if !ok || !state.active do continue
 		if state.config.auto_step do camera_step_state(state, dt)
 	}
@@ -542,13 +541,14 @@ engine_camera_subsystem_init :: proc() -> bool {
 engine_camera_subsystem_destroy :: proc() {
 	camera_boom_registry_destroy()
 	camera_socket_registry_destroy()
-	if !GLOBAL_CAMERAS_INITIALIZED do return
-	it := hm.dynamic_iterator_make(&GLOBAL_CAMERAS)
+	rt := camera_runtime()
+	if !rt.cameras_initialized do return
+	it := hm.dynamic_iterator_make(&rt.cameras)
 	for _, handle in hm.iterate(&it) {
-		if state, ok := hm.get(&GLOBAL_CAMERAS, handle); ok {
+		if state, ok := hm.get(&rt.cameras, handle); ok {
 			if state.active do _ = engine_camera_destroy(state.entity)
 		}
 	}
-	hm.dynamic_destroy(&GLOBAL_CAMERAS)
-	GLOBAL_CAMERAS_INITIALIZED = false
+	hm.dynamic_destroy(&rt.cameras)
+	rt.cameras_initialized = false
 }

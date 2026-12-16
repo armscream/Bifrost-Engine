@@ -48,18 +48,12 @@ engine_boot_load_map :: proc() {
 
 @(private)
 engine_mount_map_terrain :: proc() {
-	if !Core.engine_mapdb_has_map() do return
-	src: Core.Terrain_Source_Desc
-	if !Core.engine_mapdb_terrain_source(&src) do return
-	desc := Core.Terrain_Mesh_Desc {
-		cell_size = src.cell_size,
-		origin    = src.origin,
-		source    = &src,
-	}
-	if Core.engine_renderer_terrain_mesh_set_at(0, &desc) {
+	if !Core.engine_map_mount_renderer_terrain() do return
+	info: Core.Map_DB_Terrain_Info
+	if Core.engine_mapdb_terrain_info(&info) {
 		fmt.printfln(
-			"[Engine] mounted tiled terrain: %d cells, %d mips, cell %.2f m",
-			src.cells, src.mip_count, src.cell_size,
+			"[Engine] mounted map terrain: %d cells, cell %.2f m",
+			info.cells, info.cell_size,
 		)
 	}
 }

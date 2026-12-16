@@ -1,6 +1,6 @@
 # Character Controller Demo (`CCdemo`) — Design and Implementation Plan
 
-**Status:** stages 1-9 landed
+**Status:** stages 1-9 landed; CCdemo manual control pass done
 **Level:** `Project/import/maps/CCdemo.bmap` (built from cropped `terraintest` terrain + `human-character` instances/`entity-spawn` node)
 **Related plans:** `Plans/box3d-physics-architecture-outline.md`,
 `Plans/box3d-physics-integration-plan.md`, `Plans/editorplan.md`,
@@ -1053,5 +1053,23 @@ tool visibility, travel-busy hide) and Core/BF_DAG/BF_MapDB tests landed.
   full-grid build and query path. `BF_Agent` tests cover a 4096x4096 tiled nav
   grid (bounded pages/tiles, path/nearest/line queries, obstacle erosion, map
   rebuild).
-- **Next:** manual control pass in `CCdemo` Debug build (WASD, Y, TAB, MMB/wheel,
-  FP look, HUD, F5/F6 travel sanity).
+- **Stage 9 revision — `CCdemo` manual control pass: done.** Runtime fixes:
+  camera/socket/boom/controller state now lives behind service-registry shared
+  structs (`Core.CameraState`, `Core.Controllers`) so host stepping and module
+  `Camera_Rig` see the same state; flat heightfield terrain is published to the
+  renderer on boot and travel swap; Ch36 skeleton cooking preserves non-joint
+  ancestors (the `Armature` transform) as appended joints so rest pose and clips
+  keep the source hierarchy; F5/F6 QA travel keys moved to an always-active
+  `MapTravel` input context so the return trip works without possession. Ch36
+  was re-cooked from `ch36_run.gltf` (66 joints incl. `Armature`; `Idle`/`Run`
+  clips). Manual Debug run verified: HUD, WASD terrain movement, `Y` character
+  cycle, `TAB` first/third-person views, first-person captured look, MMB orbit,
+  wheel zoom, and F6/F5 travel (terrain remount, possession release/reacquire,
+  HUD and character restored after async model reload). Caveat: `terraintest`
+  has no entities/camera, so F6 shows the pre-existing fallback camera view
+  (placed below its terrain) while mount/swap still succeed; F5 returns to
+  `CCdemo`. Tests/checks pass with `-define:ODIN_TEST_THREADS=1` (default
+  multi-threaded test runner races shared package test globals): Core,
+  Shared/Asset_Formats, BF_Input, BF_Box3D_Physics, BF_ECS, BF_MapDB, BF_Agent,
+  Project tests; Project and asset_converter checks.
+- **Next:** none — stage 9 complete.

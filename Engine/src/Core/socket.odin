@@ -159,28 +159,25 @@ Camera_Socket_State :: struct {
 }
 
 @(private)
-GLOBAL_CAMERA_SOCKETS: hm.Dynamic_Handle_Map(Camera_Socket_State, Camera_Socket_Handle)
-@(private)
-GLOBAL_CAMERA_SOCKETS_INITIALIZED := false
-
-@(private)
 camera_socket_registry_ensure :: proc() -> bool {
-	if GLOBAL_CAMERA_SOCKETS_INITIALIZED do return true
-	hm.dynamic_init(&GLOBAL_CAMERA_SOCKETS, context.allocator)
-	GLOBAL_CAMERA_SOCKETS_INITIALIZED = true
+	rt := camera_runtime()
+	if rt.sockets_initialized do return true
+	hm.dynamic_init(&rt.sockets, context.allocator)
+	rt.sockets_initialized = true
 	return true
 }
 
 camera_socket_registry_destroy :: proc() {
-	if !GLOBAL_CAMERA_SOCKETS_INITIALIZED do return
-	it := hm.dynamic_iterator_make(&GLOBAL_CAMERA_SOCKETS)
+	rt := camera_runtime()
+	if !rt.sockets_initialized do return
+	it := hm.dynamic_iterator_make(&rt.sockets)
 	for _, handle in hm.iterate(&it) {
-		if state, ok := hm.get(&GLOBAL_CAMERA_SOCKETS, handle); ok {
+		if state, ok := hm.get(&rt.sockets, handle); ok {
 			if len(state.socket) > 0 do delete(state.socket, context.allocator)
 		}
 	}
-	hm.dynamic_destroy(&GLOBAL_CAMERA_SOCKETS)
-	GLOBAL_CAMERA_SOCKETS_INITIALIZED = false
+	hm.dynamic_destroy(&rt.sockets)
+	rt.sockets_initialized = false
 }
 
 @(private)
@@ -242,7 +239,7 @@ engine_camera_attach_socket :: proc(
 		inherit_socket_rotation = config.inherit_socket_rotation,
 		use_view_angles         = config.use_view_angles,
 	}
-	handle, err := hm.add(&GLOBAL_CAMERA_SOCKETS, state)
+	handle, err := hm.add(&camera_runtime().sockets, state)
 	if err != nil {
 		if len(state.socket) > 0 do delete(state.socket, context.allocator)
 		return INVALID_CAMERA_SOCKET_HANDLE
@@ -251,17 +248,19 @@ engine_camera_attach_socket :: proc(
 }
 
 engine_camera_socket_is_valid :: proc(handle: Camera_Socket_Handle) -> bool {
-	if !GLOBAL_CAMERA_SOCKETS_INITIALIZED || handle == INVALID_CAMERA_SOCKET_HANDLE do return false
-	_, ok := hm.get(&GLOBAL_CAMERA_SOCKETS, handle)
+	rt := camera_runtime()
+	if !rt.sockets_initialized || handle == INVALID_CAMERA_SOCKET_HANDLE do return false
+	_, ok := hm.get(&rt.sockets, handle)
 	return ok
 }
 
 engine_camera_socket_destroy :: proc(handle: Camera_Socket_Handle) -> bool {
-	if !GLOBAL_CAMERA_SOCKETS_INITIALIZED || handle == INVALID_CAMERA_SOCKET_HANDLE do return false
-	state, ok := hm.get(&GLOBAL_CAMERA_SOCKETS, handle)
+	rt := camera_runtime()
+	if !rt.sockets_initialized || handle == INVALID_CAMERA_SOCKET_HANDLE do return false
+	state, ok := hm.get(&rt.sockets, handle)
 	if !ok do return false
 	if len(state.socket) > 0 do delete(state.socket, context.allocator)
-	_, _ = hm.remove(&GLOBAL_CAMERA_SOCKETS, handle)
+	_, _ = hm.remove(&rt.sockets, handle)
 	return true
 }
 
@@ -298,10 +297,11 @@ camera_socket_update :: proc(state: ^Camera_Socket_State) {
 }
 
 camera_sockets_step :: proc(_: f32) {
-	if !GLOBAL_CAMERA_SOCKETS_INITIALIZED do return
-	it := hm.dynamic_iterator_make(&GLOBAL_CAMERA_SOCKETS)
+	rt := camera_runtime()
+	if !rt.sockets_initialized do return
+	it := hm.dynamic_iterator_make(&rt.sockets)
 	for _, handle in hm.iterate(&it) {
-		if state, ok := hm.get(&GLOBAL_CAMERA_SOCKETS, handle); ok {
+		if state, ok := hm.get(&rt.sockets, handle); ok {
 			camera_socket_update(state)
 		}
 	}

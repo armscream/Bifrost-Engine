@@ -10,15 +10,20 @@ import Core "../Engine/src/Core"
 DEMO_INPUT_PLAYER :: u32(0)
 DEMO_INPUT_CONTEXT_NAME :: "Gameplay"
 DEMO_INPUT_CONTEXT_PRIORITY :: i32(100)
+DEMO_INPUT_TRAVEL_CONTEXT_NAME :: "MapTravel"
+DEMO_INPUT_TRAVEL_CONTEXT_PRIORITY :: i32(0)
 
 Demo_Input_State :: struct {
-	initialized: bool,
-	context_handle:     Core.Input_Context_Handle,
-	active:      bool,
+	initialized:         bool,
+	context_handle:      Core.Input_Context_Handle,
+	active:              bool,
+	travel_context:      Core.Input_Context_Handle,
+	travel_active:       bool,
 }
 
 PROJECT_DEMO_INPUT := Demo_Input_State{
 	context_handle = Core.INPUT_CONTEXT_HANDLE_INVALID,
+	travel_context = Core.INPUT_CONTEXT_HANDLE_INVALID,
 }
 
 @(private = "file")
@@ -68,9 +73,22 @@ project_demo_input_init :: proc() {
 		"Camera.Look",
 		Core.Input_Binding{source = .Mouse_Delta, id = 0},
 	)
-	_ = Core.engine_input_context_bind_key(ctx, "Map.TravelCCdemo", u32(Core.Input_Key.F5))
-	_ = Core.engine_input_context_bind_key(ctx, "Map.TravelTerrainTest", u32(Core.Input_Key.F6))
 	st.context_handle = ctx
+
+	// QA travel keys stay active without possession so a map swap away from
+	// Ccdemo can be reversed.
+	travel := Core.engine_input_context_register(Core.Input_Context_Desc{
+		name     = DEMO_INPUT_TRAVEL_CONTEXT_NAME,
+		priority = DEMO_INPUT_TRAVEL_CONTEXT_PRIORITY,
+	})
+	if travel != Core.INPUT_CONTEXT_HANDLE_INVALID {
+		_ = Core.engine_input_context_bind_key(travel, "Map.TravelCCdemo", u32(Core.Input_Key.F5))
+		_ = Core.engine_input_context_bind_key(travel, "Map.TravelTerrainTest", u32(Core.Input_Key.F6))
+		st.travel_context = travel
+		if Core.engine_input_context_push(DEMO_INPUT_PLAYER, travel) {
+			st.travel_active = true
+		}
+	}
 }
 
 project_demo_input_activate :: proc() {
@@ -93,8 +111,17 @@ project_demo_input_shutdown :: proc() {
 	st := &PROJECT_DEMO_INPUT
 	if !st.initialized do return
 	project_demo_input_deactivate()
+	if st.travel_context != Core.INPUT_CONTEXT_HANDLE_INVALID {
+		if st.travel_active {
+			_ = Core.engine_input_context_pop(DEMO_INPUT_PLAYER, st.travel_context)
+		}
+		Core.engine_input_context_destroy(st.travel_context)
+	}
 	if st.context_handle != Core.INPUT_CONTEXT_HANDLE_INVALID {
 		Core.engine_input_context_destroy(st.context_handle)
 	}
-	st^ = Demo_Input_State{context_handle = Core.INPUT_CONTEXT_HANDLE_INVALID}
+	st^ = Demo_Input_State{
+		context_handle = Core.INPUT_CONTEXT_HANDLE_INVALID,
+		travel_context = Core.INPUT_CONTEXT_HANDLE_INVALID,
+	}
 }
