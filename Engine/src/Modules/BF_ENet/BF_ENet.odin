@@ -41,7 +41,17 @@ module_load :: proc(ctx: ^Core.Lib_Context) -> bool {
 }
 
 module_register :: proc(ctx: ^Core.Lib_Context) -> bool {
-	_ = enet_register_service(ctx)
+	_ = ctx
+	raw := Core.lib_context_query(
+		ctx,
+		Core.CORE_LIB_INTERFACE_SERVICE_REGISTRY,
+		Core.SERVICE_REGISTRY_API_VERSION,
+	)
+	if raw != nil do Core.engine_sdk_bind_registry(cast(^Core.Service_Registry)raw)
+	if !enet_register_service(ctx) do return false
+	if !server_browser_register_service(ctx) {
+		log.warn("[ENet] failed to register BF_ENet.ServerBrowser")
+	}
 	return true
 }
 

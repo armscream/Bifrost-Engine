@@ -12,6 +12,15 @@ import "core:net"
 import "core:strconv"
 import "core:strings"
 
+@(private = "file")
+net_parse_host_text_valid :: proc(host: string) -> bool {
+	if len(host) == 0 do return false
+	for r in host {
+		if r <= ' ' do return false
+	}
+	return true
+}
+
 // net_parse_host_port splits a host:port string. A missing port uses
 // default_port. Hostnames and bare IPv4/IPv6 literals are accepted.
 net_parse_host_port :: proc(text: string, default_port: u16 = 0) -> (host: string, port: u16, ok: bool) {
@@ -30,6 +39,7 @@ net_parse_host_port :: proc(text: string, default_port: u16 = 0) -> (host: strin
 			if !parsed_ok do return "", default_port, false
 			port = parsed
 		}
+		if !net_parse_host_text_valid(host) do return "", default_port, false
 		return host, port, port != 0 || default_port != 0
 	}
 
@@ -44,7 +54,7 @@ net_parse_host_port :: proc(text: string, default_port: u16 = 0) -> (host: strin
 		// Bare IPv6 literal without brackets and without a port.
 		host = trimmed
 	}
-	if len(host) == 0 do return "", default_port, false
+	if !net_parse_host_text_valid(host) do return "", default_port, false
 	return host, port, port != 0 || default_port != 0
 }
 

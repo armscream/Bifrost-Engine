@@ -69,11 +69,11 @@ gns_runtime_status_callback :: proc "c" (info_ptr: ^SteamNetConnectionStatusChan
 	info := info_ptr^
 	owner := gns_runtime_route(runtime, info_ptr)
 
-	if owner == nil {
-		// Incoming connection on a registered listen socket: accept it at the
-		// transport level and route future callbacks by connection handle.
-		if info.m_info.m_eState == .k_ESteamNetworkingConnectionState_Connecting &&
-		   info.m_info.m_hListenSocket != 0 {
+	// Incoming connection on a registered listen socket: accept it at the
+	// transport level and route future callbacks by connection handle.
+	if info.m_info.m_eState == .k_ESteamNetworkingConnectionState_Connecting &&
+	   info.m_info.m_hListenSocket != 0 {
+		if _, mapped := runtime.conn_owners[info.m_hConn]; !mapped {
 			if listen_owner, found := runtime.listen_owners[info.m_info.m_hListenSocket]; found {
 				owner = listen_owner
 				if runtime.api.AcceptConnection(runtime.sockets, info.m_hConn) != .k_EResultOK {

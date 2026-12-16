@@ -1149,6 +1149,7 @@ exec_odin_cmd_cached :: proc(ctx: rbs.Context, cmd: rbs.Odin_Command, profile: r
 		fmt.printfln("  [cached] %s (no project or DLL changes)", exe_path)
 		cleanup_bin(profile)
 		copy_project_assets(profile)
+		copy_gns_runtime(profile)
 		prepare_headless_output(profile)
 		return nil
 	}

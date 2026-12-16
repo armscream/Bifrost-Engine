@@ -25,6 +25,8 @@ Engine_PIE_State_Name :: proc(state: Engine_PIE_State) -> string {
 	return "unknown"
 }
 
+Engine_Runtime_Deferred_Proc :: proc(user_data: rawptr)
+
 Engine_Runtime_ABI :: struct {
 	instance: rawptr,
 	// Dynamic scheduler systems are appended/removed between frames; the
@@ -38,6 +40,15 @@ Engine_Runtime_ABI :: struct {
 	pie_request_stop:  proc(instance: rawptr) -> bool,
 	pie_state:         proc(instance: rawptr) -> Engine_PIE_State,
 	pie_error:         proc(instance: rawptr) -> string,
+
+	// Runs a callback on the main thread between frames, after scheduler waits
+	// and before the next frame begins. Use for session start/stop and other
+	// operations that must not race with DAG workers.
+	defer_action: proc(
+		instance: rawptr,
+		action: Engine_Runtime_Deferred_Proc,
+		user_data: rawptr,
+	) -> bool,
 }
 
 engine_runtime_abi_for :: proc(registry: ^Service_Registry) -> ^Engine_Runtime_ABI {
@@ -69,6 +80,16 @@ engine_runtime_request_rebuild :: proc() -> bool {
 	runtime := engine_runtime_abi()
 	if runtime == nil || runtime.request_rebuild == nil do return false
 	return runtime.request_rebuild(runtime.instance)
+}
+
+engine_runtime_defer :: proc(
+	action: Engine_Runtime_Deferred_Proc,
+	user_data: rawptr = nil,
+) -> bool {
+	if action == nil do return false
+	runtime := engine_runtime_abi()
+	if runtime == nil || runtime.defer_action == nil do return false
+	return runtime.defer_action(runtime.instance, action, user_data)
 }
 
 engine_pie_request_start :: proc(config: Session_Config) -> bool {

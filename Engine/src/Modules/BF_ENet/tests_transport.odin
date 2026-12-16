@@ -6,6 +6,7 @@ package BF_ENet
 
 import "core:net"
 import "core:testing"
+import "core:time"
 
 @(private)
 enet_make_frame_payload :: proc(payload: string) -> []u8 {
@@ -733,7 +734,9 @@ enet_gns_runtime_missing_library_reports_error :: proc(t: ^testing.T) {
 	init_error: GNS_Runtime_Error
 	testing.expect(t, !net_transport_init_ex(&transport, settings, context.allocator, &init_error))
 	testing.expect(t, len(string(cstring(&init_error[0]))) > 0)
-	testing.expect_value(t, enet_backend_available(.GNS), false)
+	// A failing explicit path must not leave the shared GNS runtime active;
+	// availability via BF_GNS_LIBRARY/default lookup is independent of it.
+	testing.expect(t, !net_gns_runtime_active())
 }
 
 @(test)
@@ -780,6 +783,7 @@ enet_gns_integration_when_library_present :: proc(t: ^testing.T) {
 			net_event_destroy(&client, &event)
 		}
 		if server_id != NET_CONNECTION_INVALID && client_id != NET_CONNECTION_INVALID do break
+		time.sleep(1 * time.Millisecond)
 		now += 10
 	}
 	if server_id == NET_CONNECTION_INVALID || client_id == NET_CONNECTION_INVALID {
@@ -801,6 +805,7 @@ enet_gns_integration_when_library_present :: proc(t: ^testing.T) {
 			net_event_destroy(&client, &event)
 		}
 		if received do break
+		time.sleep(1 * time.Millisecond)
 		now += 10
 	}
 	testing.expect(t, received)

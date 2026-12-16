@@ -686,11 +686,38 @@ Likely areas: `Engine/src/Modules/BF_Editor/`, `Project/rbs/`.
       and a real-GNS BF_REP session test gated on library availability. BF_REP
       is now 71/71 and BF_ENet 21/21 (single-threaded).
 
+  - Follow-up: server browser widget and shared authoring session
+    - Server browser moved out of BF_Editor: BF_ENet exposes
+      `BF_ENet.ServerBrowser` (Core ABI in `server_browser.odin` + SDK
+      `engine_server_browser_*` wrappers) with a reusable panel built over the
+      Core UI widget facade, so games can host it without importing BF_ENet.
+      BF_Editor dropped its server-browser modal and BF_ENet dependency;
+      `net_parse_host_port` rejects host strings containing whitespace.
+    - Shared Session: Core Level Authoring Service ABI v2 adds host/join/stop/
+      sync/status; BF_Editor_Level implements in-memory `.blevel` encode/decode
+      (atomic temp-file save retained) and chunked RPC snapshot sync over a
+      BF_REP dedicated-server/client session (FNV-1a checksum, 48 KiB chunks,
+      debounce, per-peer reassembly, deferred main-thread start/stop, echo
+      suppression/relay, `BF_SHARED_SESSION_HOST`/`BF_SHARED_SESSION_JOIN`
+      auto-start). The level service now publishes its ABI vtable.
+    - BF_Editor adds Project -> Shared Session (bind host/port, join endpoint,
+      Stop/Sync Now, status/summary/error) and routes it through the service
+      registry without importing BF_Editor_Level. Core `Engine.Runtime` gained
+      `defer_action`/`engine_runtime_defer`; BF_REP locks session state across
+      ABI calls and ticks, and client startup now sets `.Client` before dynamic
+      runtime-system registration (fixes missing `BF_REP.ClientTick` in
+      offline/editor modules).
+    - GNS: self-contained `BF_ENet/native/GameNetworkingSockets.dll` is
+      deployed next to editor/debug/headless executables, including cached
+      `rune build` runs. Validation: BF_ENet 22, BF_REP 71 (real GNS), BF_Editor
+      19, BF_Editor_Level 212, Core 24, Engine 4 tests pass.
+    - Two-process smoke test: two separate editor processes opened Ccdemo over
+      loopback with the GNS DLL; host auto-hosted on 127.0.0.1:14602 and the
+      joining process applied snapshot #1 (395,637 bytes, host sent #1).
+
 ### Next
 
-- Optional: in-process multi-window swapchains only if the per-process play
-  model is no longer acceptable.
-- Live two-window LOCAL smoke test with the real GNS library present remains a
-  manual check; the GNS BF_REP session path is covered automatically when the
-  library is available, and local process play also works without it through
-  the explicit `.UDP` transport fallback.
+- In-process multi-window swapchains are intentionally not planned; each
+  window remains a separate process.
+- Detached LOCAL play (listen server + client windows) still has the existing
+  manual smoke note; it works with GNS or the `.UDP` fallback.

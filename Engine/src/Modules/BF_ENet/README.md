@@ -56,8 +56,13 @@ settings; it is not the production backend.
   with deduplication and TTL expiry. `server_browser_build_rows` filters by
   text, map, source and full/password flags and sorts by name, players, ping,
   source or recency without per-row allocations; direct `host:port` endpoints
-  can be added through `server_browser_add_direct_endpoint`. The BF_Editor
-  Server Browser modal is built over this provider.
+  can be added through `server_browser_add_direct_endpoint`.
+- `BF_ENet.ServerBrowser` (`Server_Browser_Widget.odin`, Core ABI
+  `Core/server_browser.odin`) is the reusable game-facing server browser
+  widget built over the Core UI widget facade. Games call the Core SDK wrappers
+  (`engine_server_browser_create_ui` / `step_ui` / `destroy_ui`) with a BF_UI
+  context and parent widget and receive connect/close callbacks; it owns no
+  editor dependencies.
 
 ## Layout
 

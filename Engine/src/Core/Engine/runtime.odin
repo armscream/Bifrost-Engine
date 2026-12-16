@@ -34,6 +34,13 @@ PIE_Runtime_State :: struct {
 	pending_stop:    bool,
 	rebuild_pending: bool,
 	dynamic_systems: [dynamic]Runtime_System,
+	deferred:        [dynamic]Deferred_Action,
+}
+
+@(private)
+Deferred_Action :: struct {
+	action:    Core.Engine_Runtime_Deferred_Proc,
+	user_data: rawptr,
 }
 
 @(private)
@@ -57,6 +64,7 @@ engine_runtime_init :: proc(allocator: mem.Allocator) -> bool {
 		allocator       = allocator,
 		state           = .Stopped,
 		dynamic_systems = make([dynamic]Runtime_System, 0, 8, allocator),
+		deferred        = make([dynamic]Deferred_Action, 0, 4, allocator),
 	}
 	PIE_RUNTIME = state
 	return true
@@ -73,6 +81,7 @@ engine_runtime_register :: proc() -> bool {
 		pie_request_stop  = runtime_abi_pie_request_stop,
 		pie_state         = runtime_abi_pie_state,
 		pie_error         = runtime_abi_pie_error,
+		defer_action      = runtime_abi_defer_action,
 	}
 	handle, ok := Core.service_register(
 		&Core.GLOBAL_SERVICE_REGISTRY,
@@ -170,6 +179,19 @@ runtime_abi_request_rebuild :: proc(instance: rawptr) -> bool {
 	sync.mutex_lock(&state.mutex)
 	state.rebuild_pending = true
 	sync.mutex_unlock(&state.mutex)
+	return true
+}
+
+runtime_abi_defer_action :: proc(
+	instance: rawptr,
+	action: Core.Engine_Runtime_Deferred_Proc,
+	user_data: rawptr,
+) -> bool {
+	state := cast(^PIE_Runtime_State)instance
+	if state == nil || action == nil do return false
+	sync.mutex_lock(&state.mutex)
+	defer sync.mutex_unlock(&state.mutex)
+	append(&state.deferred, Deferred_Action{action = action, user_data = user_data})
 	return true
 }
 
@@ -331,6 +353,16 @@ engine_runtime_pump :: proc() {
 	if state == nil do return
 
 	sync.mutex_lock(&state.mutex)
+	pending := make([dynamic]Deferred_Action, len(state.deferred), state.allocator)
+	copy(pending[:], state.deferred[:])
+	clear(&state.deferred)
+	sync.mutex_unlock(&state.mutex)
+	for action in pending {
+		action.action(action.user_data)
+	}
+	delete(pending)
+
+	sync.mutex_lock(&state.mutex)
 	do_stop := state.pending_stop
 	if do_stop do state.pending_stop = false
 	do_start := state.pending_start && !do_stop
@@ -379,6 +411,7 @@ engine_runtime_shutdown :: proc() {
 		delete(sys.name, state.allocator)
 	}
 	delete(state.dynamic_systems)
+	delete(state.deferred)
 	free(state, state.allocator)
 	PIE_RUNTIME = nil
 }
