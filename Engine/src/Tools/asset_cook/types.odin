@@ -73,6 +73,14 @@ Cook_Skeleton :: struct {
 	joints: []Cook_Skeleton_Joint,
 }
 
+// Cook_Convex_Hull is one convex collision hull handed to cook_write_bcol.
+// `vertices` are world-space hull points; `planes` are outward half-spaces in
+// the same space. Both slices are borrowed for the call.
+Cook_Convex_Hull :: struct {
+	vertices: [][3]f32,
+	planes:   []formats.BCOL_Plane,
+}
+
 // Cook_Animation is one dense, resampled `.bANIM` clip. `frames` is borrowed by
 // cook_write_banim and is laid out frame-major in skeleton joint order.
 Cook_Animation :: struct {
