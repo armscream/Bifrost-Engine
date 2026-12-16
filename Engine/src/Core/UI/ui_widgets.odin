@@ -1,7 +1,7 @@
 package UI
 
 UI_WIDGET_SERVICE_NAME    :: "BF_UI.Widgets"
-UI_WIDGET_SERVICE_VERSION :: u32(39)
+UI_WIDGET_SERVICE_VERSION :: u32(40)
 
 UI_ICON_NONE :: u32(0)
 
@@ -3684,6 +3684,12 @@ UI_Widget_Service :: struct {
 	) -> bool,
 
 	// Wave 22: node graph model, identity and enumeration.
+	// The live CalcUI *Node_Graph, valid until the widget or context is destroyed.
+	node_graph_model_ptr: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+	) -> rawptr,
 	node_graph_model_info: proc(
 		instance: rawptr,
 		ctx_raw: rawptr,
