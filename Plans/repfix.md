@@ -1,6 +1,6 @@
 # BF_REP / BF_ENet Fix Plan
 
-Status: Phases 0–5 complete; in-editor PIE runs in an isolated cloned world and renders the replicated local client view; in-process multi-window swapchains remain deferred.
+Status: Phases 0–5 complete; in-editor PIE runs in an isolated cloned world and renders the replicated local client view, replication registers role-specific server/client systems, and interest updates use spatial chunk queries with O(1) membership lookups; in-process multi-window swapchains remain deferred.
 Scope: turn BF_REP into the replication **service** behind a first-class SDK `Replication` component, make BF_ENet/GNS a production-capable transport, and make editor `HEADLESS` / `LOCAL` multiplayer work with multiple windows talking over a simulated network.
 
 ---
@@ -629,6 +629,14 @@ Likely areas: `Engine/src/Modules/BF_Editor/`, `Project/rbs/`.
     snapshot/delta build time, total update time and per-client send rate.
   - Added a 250-client snapshot-budget soak and a record-cap/priority-ordering
     test; BF_REP is now 63/63 and Core is 23/23 (single-threaded).
+  - Remaining contract and interest-path gaps closed: BF_REP registers
+    role-specific systems (`BF_REP.ServerTick` for dedicated/listen,
+    `BF_REP.ClientTick` for clients, none for offline) including dynamic
+    in-process session registration, and the interest manager queries only
+    chunk cells overlapping each client sphere with pre-sized per-client
+    current/previous membership maps instead of linear scans. Added role-name
+    and negative-coordinate/membership regression coverage; BF_REP is now
+    64/64 (single-threaded).
 
 ### Next
 
