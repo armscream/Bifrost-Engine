@@ -714,6 +714,13 @@ Likely areas: `Engine/src/Modules/BF_Editor/`, `Project/rbs/`.
     - Two-process smoke test: two separate editor processes opened Ccdemo over
       loopback with the GNS DLL; host auto-hosted on 127.0.0.1:14602 and the
       joining process applied snapshot #1 (395,637 bytes, host sent #1).
+    - Shared Session hosting now exposes a 📋 Copy Join button while hosting.
+      Host resolves the advertised endpoint (concrete bind host, or the best
+      non-loopback IPv4 interface when binding 0.0.0.0/::, falling back to
+      127.0.0.1, with IPv6 bracketed), shows it in the hosting status and
+      copies `host:port` to the clipboard for pasting into Join. BF_Editor
+      tests cover endpoint formatting, wildcard detection, address selection
+      and round-trip parsing (BF_Editor 23 tests).
 
 ### Next
 
@@ -721,3 +728,5 @@ Likely areas: `Engine/src/Modules/BF_Editor/`, `Project/rbs/`.
   window remains a separate process.
 - Detached LOCAL play (listen server + client windows) still has the existing
   manual smoke note; it works with GNS or the `.UDP` fallback.
+- Plan is complete for the implemented scope; remaining items are the manual
+  detached-LOCAL smoke check and intentionally deferred in-process windows.
