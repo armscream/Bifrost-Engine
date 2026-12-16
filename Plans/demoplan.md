@@ -883,6 +883,8 @@ sections + generated system sections:
 8. [DONE] `entity-spawn` node + `Entity_Spawner` system + player spawn selection.
 9. [DONE] Assemble `CCdemo` (level instances/entity-spawn/nav config, project
    scripts/input/HUD/map, validation).
+10. [DONE] Direct animation playback SDK/service and Ch36 locomotion clip
+    switching (Idle/Run).
 
 ---
 
@@ -928,6 +930,8 @@ sections + generated system sections:
 - Runtime:
   - `CCdemo` boots, terrain collides, multiple Ch36 characters stream/spawn
     as ECS entities.
+  - Ch36 characters play the `Idle` clip while stationary and switch to the
+    `Run` clip while moving.
   - client can take control of a character; controls do nothing when not
     possessed.
   - WASD moves the possessed character on terrain, character rotates to
@@ -1072,4 +1076,15 @@ tool visibility, travel-busy hide) and Core/BF_DAG/BF_MapDB tests landed.
   multi-threaded test runner races shared package test globals): Core,
   Shared/Asset_Formats, BF_Input, BF_Box3D_Physics, BF_ECS, BF_MapDB, BF_Agent,
   Project tests; Project and asset_converter checks.
-- **Next:** none — stage 9 complete.
+- **Stage 10 — Direct animation playback and Ch36 locomotion clips: done.**
+  Restored the Core animation service SDK (`Core/animation_service.odin`) and
+  implemented its direct playback provider in BF_GPU
+  (`Animation_Service.odin`, registered as `BF_Anim.Service`): named clip
+  playback, weighted clip blending, seek, pause and playback rate over the
+  per-entity skin playback table. Added `Project/demo_animation.odin`
+  (`Project.DemoAnimation`, `.PreRender`) which detects horizontal transform
+  movement for every `human-character` and switches between the Ch36 `Idle`
+  and `Run` clips, retrying when the renderer has not bound the skin yet.
+  BF_GPU animation-service tests cover named playback, pause/resume, speed,
+  seek, blend and missing clips; Core, BF_GPU and Project checks/tests pass.
+- **Next:** none — stage 10 complete.

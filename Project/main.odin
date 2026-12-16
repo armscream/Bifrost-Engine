@@ -33,6 +33,7 @@ on_init :: proc() {
 		project_demo_input_init()
 		project_demo_hud_init()
 		project_demo_map_init()
+		project_demo_animation_init()
 
 		if !Core.engine_register_system(
 			"Project.PlayerInput",
@@ -40,6 +41,13 @@ on_init :: proc() {
 			Core.System_Info{stage = .PreUpdate, domain = .Game},
 		) {
 			log.warn("[Project] failed to register Project.PlayerInput")
+		}
+		if !Core.engine_register_system(
+			"Project.DemoAnimation",
+			project_demo_animation_system,
+			Core.System_Info{stage = .PreRender, domain = .Game},
+		) {
+			log.warn("[Project] failed to register Project.DemoAnimation")
 		}
 		if !Core.engine_register_system(
 			"Project.DemoHUD",
@@ -59,6 +67,10 @@ project_demo_control_system :: proc(_raw: rawptr) {
 	project_demo_control_tick()
 }
 
+project_demo_animation_system :: proc(_raw: rawptr) {
+	project_demo_animation_tick()
+}
+
 on_pre_tick :: proc(dt: f32, frame_index: u64) {
 	_ = dt
 	if frame_index % 60 == 0 do project_ai_prune_dead()
@@ -70,6 +82,7 @@ on_shutdown :: proc() {
 		project_demo_map_shutdown()
 		project_demo_shutdown()
 		project_demo_hud_shutdown()
+		project_demo_animation_shutdown()
 	}
 	project_ai_wander_destroy()
 }
