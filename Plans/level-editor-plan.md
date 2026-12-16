@@ -7,7 +7,9 @@
 **UI:** `Engine/src/Modules/BF_UI` (module) + vendored CalcUI
 **Status:** current as of 2026-12-15.
 
-**Landed (2026-12-15, latest):** Inspector completion and foliage bake refresh — the editor extension point advances to v19 with `refresh_asset_browser`, and `BF_Foliage` calls it after a successful bake (falling back to the manual-refresh hint on older hosts), queuing an Asset Browser/Folder Tree rescan. The `render_model` component schema and MapDB legacy bridge expose a material override slot (`material`), while the Inspector adds a parent entity field (exact-name reparent/clear with undo), a quaternion/Euler-degree rotation mode toggle, reset and transform copy/paste conveniences, a `Transform (Local)` indicator, and `Replace Model...` / `Replace Material...` pickers that commit through the authored undo path. Tests cover the schema field, MapDB material persistence/round-trip and Euler round-trip; `BF_Editor` passes 10 tests, `BF_MapDB` 43, `BF_Editor_Level` 186, `BF_Foliage` 9 and `Core/Schema` 2.
+**Landed (2026-12-15, latest):** Geometry viewport authoring — the editor extension point advances to v20 with `set_viewport_press_handler` (append-only), letting an active authoring mode claim an unblocked viewport left press before host entity picking; `BF_Editor` exposes the hook and skips host mesh/terrain picks when it returns true. `Brush.odin` adds convex brush ray intersection (Box/Cylinder/Convex via half-space slab tests, Stairs via step boxes), nearest-visible surface raycast, grid snap and vertex-to-vertex snap helpers, with headless tests. `Brush_Viewport.odin` registers the Geometry-mode press handler: clicking a brush selects it (Shift adds, Ctrl toggles), drags selected brushes in the camera plane and commits one grouped `Move brushes` undo command on release; Escape and mode/document changes cancel the drag. The Geometry section gains grid/vertex snap toggles with step/radius fields and a viewport tip. `BF_Editor_Level` now passes 189 tests and `BF_Editor` passes 10.
+
+**Landed (2026-12-15, earlier):** Inspector completion and foliage bake refresh — the editor extension point advances to v19 with `refresh_asset_browser`, and `BF_Foliage` calls it after a successful bake (falling back to the manual-refresh hint on older hosts), queuing an Asset Browser/Folder Tree rescan. The `render_model` component schema and MapDB legacy bridge expose a material override slot (`material`), while the Inspector adds a parent entity field (exact-name reparent/clear with undo), a quaternion/Euler-degree rotation mode toggle, reset and transform copy/paste conveniences, a `Transform (Local)` indicator, and `Replace Model...` / `Replace Material...` pickers that commit through the authored undo path. Tests cover the schema field, MapDB material persistence/round-trip and Euler round-trip; `BF_Editor` passes 10 tests, `BF_MapDB` 43, `BF_Editor_Level` 186, `BF_Foliage` 9 and `Core/Schema` 2.
 
 **Landed (2026-12-15, earlier):** Prefab instance gizmo and editor transform completion - `BF_Editor_Level` publishes the selected prefab instance placement on the shared gizmo (begin/update/end, Escape rollback and grouped transform undo) and adds a configurable terrain-grid toggle hotkey. `BF_Editor` now applies multi-selection rotate and scale around the selection bounds centre under one grouped undo command, and registers configurable debug-view next/previous/off editor hotkeys (F1/F2/F3 defaults). Tests cover the group transform math and prefab gizmo transform; `BF_Editor_Level` passes 186 tests and `BF_Editor` passes its hotkey/selection tests.
 
@@ -218,12 +220,12 @@ greenfield "Level Editing Extension" or a new "Level Authoring SDK".
 | Area | Current state | Consequence for this plan |
 | --- | --- | --- |
 | Editor shell | `BF_Editor` module. Docks panels, owns camera, selection, Inspector, Viewport, Asset Browser, Folder Tree, Terminal and Play. | Level authoring is an extension of this, not a replacement. |
-| Extension API | `Core/editor_extension.odin` (v19): `add_tool`, dialog routing, log, viewport rect/pointer/active and per-index `viewport_count` / `viewport_info`, one external gizmo target, one viewport pick provider, entity select/add/place/delete/duplicate, a level-sidecar IO handler, an external undo-command bridge (`push_external_command` / `drop_external_commands`), `add_hotkey` / `remove_hotkey`, `set_preview_mode` / `preview_mode`, `frame_bounds`, `set_camera_pose`, `focus_inspector_component` / `focus_inspector_system`, `set_cancel_handler` and `refresh_asset_browser`. | Split panes still need per-index pick/gizmo/icon providers; the renderer has one scene pass. Asset drag/drop is internal to `BF_Editor` today. |
+| Extension API | `Core/editor_extension.odin` (v20): `add_tool`, dialog routing, log, viewport rect/pointer/active and per-index `viewport_count` / `viewport_info`, one external gizmo target, one viewport pick provider and one viewport press handler, entity select/add/place/delete/duplicate, a level-sidecar IO handler, an external undo-command bridge (`push_external_command` / `drop_external_commands`), `add_hotkey` / `remove_hotkey`, `set_preview_mode` / `preview_mode`, `frame_bounds`, `set_camera_pose`, `focus_inspector_component` / `focus_inspector_system`, `set_cancel_handler` and `refresh_asset_browser`. | Split panes still need per-index pick/gizmo/icon providers; the renderer has one scene pass. Asset drag/drop is internal to `BF_Editor` today. |
 | Level document | `BF_MapDB` `.bmap`: entities, assets, chunks, lights, hierarchy, entity assets, terrain, paged terrain tiles and post overrides. Sections are additive. | This is the current level document. Authoring still lives in `.blevel`. |
 | Extension data | `BF_Editor_Level` owns terrain regions (with authored names in `.blevel` section 14 `REGION_META`), splat, deformation deltas, surface rules, post override, `LEVEL_SURFACE`/`LEVEL_BRUSH`, splines, PCG generators, prefab instances, decal records, graph state, and `.bgraph` files. `.blevel` has sections for doc, terrain, splat, brushes, regions, terrain-extra, post, terrain-meta, brush flags, splines (section 10), PCG generators (section 11), PCG generator extras (section 12: model asset references and committed entity mapping), prefab instances (section 13: source path, placement transform and stable-ID ↔ entity mapping), region names (section 14), brush face records (section 15 `BRUSH_FACES`) and authored decals (section 16 `DECALS`); brushes store per-brush texture, hidden state and per-face materials/UVs, splines store transform/flags/points/tangents/width/roll/tags, generators store graph path/version, input refs, assets, seed, bounds, output policy, source hash, status and committed mappings, instances store root flags for spawned entities, and decals store position/radius/normal/depth/strength/shoulder. | Generator previews/jobs are transient; generator manual-override records and asset baking remain; layers and general editor flags still need `.blevel` sections. Decals persist and replay from `.blevel`; the renderer layer itself is still transient. |
 | Foliage generator | `BF_Foliage` extension: tool-local `.bspecies` species presets, deterministic skeleton/geometry/LOD generation (full/cards/hybrid leaf representations), static and skeletal output through `Tools/asset_cook`, a Foliage Generator panel and map-free main-viewport preview on overlay mesh/line layer 3. | Species stay out of `.blevel`, MapDB, the asset DB and PCG; PCG handles distribution through baked `Asset_ID` assets. |
 | Terrain | Heightfield with multiple regions (active-region selector, rename, duplicate and resize in the panel), tiled/paged generation and async build, sculpt via deterministic deltas with seeded noise/Squash rim/depth cap and per-layer surface rules, splat layers with resolution resize/invert, heightmap/graph sources, material `.bmat` + material graph bind/unbind, physics heightfield collider toggle/status, persistent micro-decal authoring (radius/depth/strength/shoulder, Track Drag, undo, `.blevel` replay), auto-LOD. Methods in `Document.odin`: Default (grid), Voxel, Marching_Cubes, Dual_Contour; only Default is implemented. | There is no RTIN module. Remaining authoring UI gaps are catalogued in §21.3 (prefab browser drag/drop). |
-| Brushes | `LEVEL_BRUSH` stores primitives / convex planes, a per-brush `texture` string and a persisted `hidden` flag; `LEVEL_BRUSH_FACE` records stable face IDs, local-space loops, materials and planar UV axes/scale/rotation/offset/flags in `.blevel` section 15 (`BRUSH_FACES`). `Brush.odin` derives world-space vertices, edges and faces, implements plane clip/split, convex subtract, convex union/intersect with diagnostics, hollow into convex wall pieces, a Convex pyramid primitive, `level_brush_from_planes` and result recentring, with headless tests. `Brush_Edit.odin` adds face push/pull (extrude/inset), constrained vertex moves and edge bevels with diagnostics; `Brush_Mesh.odin` tessellates brushes with per-face material/UV grouping and bakes `.bmesh`/`.bmodel` plus convex `.bcol` colliders through `Tools/asset_cook`. Panel can add Box/Cylinder/Stairs/Convex, with configurable cylinder sides and stair steps, edits one selected brush's numeric position/rotation/size/param, material key, selected face material/UV data, face offset/extrude/inset, vertex position, edge bevel and mesh bake with coalesced or grouped undo, duplicates selected brushes with new stable IDs, clips by a world axis/offset plane, subtracts/union/intersects selected brushes, hollows selected brushes, toggles visibility and toggles wireframe/solid previews. Scene Hierarchy supports Shift/Ctrl brush multi-select, the shared gizmo translates/rotates/scales the selection about its centroid, and multi-brush delete is undoable. | Viewport primitive editing and grid/vertex snapping, arbitrary non-planar vertex solves, edge split/bridge, and the level build pipeline are still pending. |
+| Brushes | `LEVEL_BRUSH` stores primitives / convex planes, a per-brush `texture` string and a persisted `hidden` flag; `LEVEL_BRUSH_FACE` records stable face IDs, local-space loops, materials and planar UV axes/scale/rotation/offset/flags in `.blevel` section 15 (`BRUSH_FACES`). `Brush.odin` derives world-space vertices, edges and faces, implements plane clip/split, convex subtract, convex union/intersect with diagnostics, hollow into convex wall pieces, a Convex pyramid primitive, `level_brush_from_planes` and result recentring, with headless tests. `Brush_Edit.odin` adds face push/pull (extrude/inset), constrained vertex moves and edge bevels with diagnostics; `Brush_Mesh.odin` tessellates brushes with per-face material/UV grouping and bakes `.bmesh`/`.bmodel` plus convex `.bcol` colliders through `Tools/asset_cook`. Panel can add Box/Cylinder/Stairs/Convex, with configurable cylinder sides and stair steps, edits one selected brush's numeric position/rotation/size/param, material key, selected face material/UV data, face offset/extrude/inset, vertex position, edge bevel and mesh bake with coalesced or grouped undo, duplicates selected brushes with new stable IDs, clips by a world axis/offset plane, subtracts/union/intersects selected brushes, hollows selected brushes, toggles visibility and toggles wireframe/solid previews. Scene Hierarchy supports Shift/Ctrl brush multi-select, the shared gizmo translates/rotates/scales the selection about its centroid, and multi-brush delete is undoable. Geometry mode also ray-picks brushes in the viewport (Shift add, Ctrl toggle), drags the selection in the camera plane under one grouped undo command, and snaps drags to a grid or to visible brush vertices. | Arbitrary non-planar vertex solves, edge split/bridge, viewport vertex-handle editing and the level build pipeline are still pending. |
 | Hierarchy | `BF_Editor_Level/Hierarchy.odin` mirrors MapDB roots/children, merges authored `Brushes`, `Splines` (expands to point rows), `Generators` and `Prefabs` groups, and shows component/system rows under entities with expansion persistence and Inspector focus routing. Terrain is a MapDB node with a `[T]` marker. Selecting a prefab instance row routes selection to the Prefabs section. | Still no layers, search/filter, or entities mixed into the brush/spline/generator/prefab selection; authoring selection is extension-local. |
 | Inspector | `BF_Editor/selection.odin`: one MapDB entity, name, parent entity field (exact-name reparent/clear with undo), local position/rotation/scale, quaternion/Euler-degree rotation toggle, transform reset and copy/paste, model/chunk summary, model/material replacement pickers, render-model culling/LOD controls, plus schema-driven component/system sections with add pickers and authored undo. `render_model` exposes model, flags and a material override slot. Host viewport selection supports Shift/Ctrl multi-select and grouped translate/rotate/scale. Lights are exposed as a `light` legacy component with a builtin schema, so kind/colour/intensity/range/cone/cast-shadow edit through the generic Inspector sections with undo. | Multi-selection does not yet show "N selected" or edit shared values, and hierarchy drag-reparent remains. `Map_DB_Service_ABI` exposes name/transform/parent, entity add/remove, and authored component/system records (add/set/get/remove component, archetype, system attachments); remaining gaps are tracked in §21.5. |
 | Tooltips | ABI v22: `UI_Widget_Service.set_tooltip` clones text into BF_UI and calls `GUI.Widget_Set_Tooltip`; `ui_tooltip` / `level_tip` wrappers cover Level panel sections, Mode combo, Scene Hierarchy, Inspector rows, environment/post/chunks/terrain/splat/sculpt/geometry controls, the viewport overlay (projection, active View button, transform, snap, Culling Bounds freeze), menus, Tools visibility rows and Asset Browser controls. | Per-debug-view popup row tooltips and inline transform/LOD labels remain nice-to-have gaps. |
@@ -429,10 +431,11 @@ Level_Object_ID :: distinct u128
   extension keeps its own selection, publishes one external gizmo at the group centroid or
   object origin and applies the delta to every selected object under one coalesced undo
   command. That is a legitimate ownership model, not a fake host selection.
-- The level extension already owns viewport picking for the terrain through the single
-  `set_pick_provider` slot. For now, chain brush/generator picking inside
-  `BF_Editor_Level`'s provider; add a provider list only when a second extension actually
-  needs to pick. `BF_Foliage` does not pick in the world.
+- The level extension owns terrain picking through the single `set_pick_provider` slot
+  and claims Geometry-mode viewport presses through extension point v20
+  `set_viewport_press_handler` (`Brush_Viewport.odin`), so a brush click does not fall
+  through to host entity picking. Add a provider list only when a second extension
+  actually needs to pick. `BF_Foliage` does not pick in the world.
 - Layered line overlays have landed: `overlay_layer_lines_set` / `overlay_layer_lines_clear`
   over layers 0–7, with layer 0 as the original `overlay_lines_set`. Give each tool its own
   layer instead of appending to the level overlay.
@@ -474,8 +477,10 @@ promoted to convex plane sets on the first edit and edits undo as grouped brush
 states. `Brush_Mesh.odin` tessellates brushes with per-face material/UV grouping
 (Stairs decomposes into step boxes) and bakes `.bmesh`/`.bmodel` through
 `Tools/asset_cook`, while convex collision hulls are emitted to the shared `.bcol`
-container format. Viewport primitive authoring, grid/vertex snapping, arbitrary
-non-planar vertex solves and edge split/bridge remain pending.
+container format. Geometry-mode viewport picking, direct translation drags and
+grid/vertex snapping have landed through `Brush_Viewport.odin`; arbitrary
+non-planar vertex solves, edge split/bridge and viewport vertex-handle editing
+remain pending.
 
 ### Brush representation (locked: hybrid polygon + plane)
 
@@ -798,9 +803,10 @@ duplicates), PCG generator add/remove/edit commands (including asset and output-
 edits) and prefab instance add/remove/edit commands (placement recreates entities with
 reused stable IDs; edits apply transform deltas to root entities, including shared
 gizmo drags). Host multi-object translate/rotate/scale, Inspector parent/paste edits and
-authored component/system edits use grouped undo commands. Decal stamp,
-clear and track drags use one undo command each; PCG commit entity create/remove records
-push no undo command.
+authored component/system edits use grouped undo commands. Direct Geometry-mode brush
+viewport drags use one grouped command keyed by stable brush IDs. Decal stamp, clear and
+track drags use one undo command each; PCG commit entity create/remove records push no
+undo command.
 
 Remaining work:
 
@@ -905,8 +911,10 @@ Do not describe collision/LOD/streaming generation as if it already exists.
 - [done] Plane clip/split and convex subtract kernel, tested headlessly.
 - [done] Hybrid face/vertex + plane brush records with stable face IDs, material and UV
   data persisted in `.blevel` (`BRUSH_FACES`); face loops resync from plane topology.
-- [done] Primitive creation (Box/Cylinder/Stairs/Convex), brush selection and solid preview;
-  viewport picking and grid/vertex snapping remain.
+- [done] Primitive creation (Box/Cylinder/Stairs/Convex), brush selection and solid preview.
+- [done] Geometry-mode viewport picking, direct drag translation and grid/vertex snapping
+  (`Brush_Viewport.odin`, extension point v20 press handler); arbitrary non-planar vertex
+  solves, edge split/bridge and viewport vertex-handle editing remain.
 - [done] Per-face material/UV editing UI: the Geometry section selects a face by
   stable ID and edits its material, planar UV axes/scale/offset/rotation and flags
   under the coalesced brush edit session.
@@ -1072,7 +1080,9 @@ Remaining (detailed in §21):
   broader punctuation/numpad/F13–F24 key parser. Terrain-grid toggle and configurable
   debug-view next/previous/off hotkeys landed.
 - [done] Remaining terrain/splat panel controls (decals, prefab authoring draft UI).
-- [ ] Remaining geometry viewport authoring controls.
+- [done] Geometry viewport picking, direct drag and grid/vertex snapping controls.
+- [ ] Remaining geometry editing: arbitrary non-planar vertex solves, edge split/bridge and
+  viewport vertex/edge handle editing.
 - [x] Inspector light editing (builtin `light` component schema plus MapDB legacy-component
   bridge; add/set/get/remove and streaming covered by tests).
 - [x] Inspector material/render-model replacement editing (`render_model` schema and MapDB
@@ -1255,9 +1265,11 @@ authoring; P3 hotkeys and viewport controls.
   topology checks, Edge Bevel cuts a selected edge into a new face, and Bake Brush Mesh
   writes `.bmesh`/`.bmodel` plus convex `.bcol` hulls under the asset root. Edits undo as
   grouped brush states and Stairs is reported unsupported for direct convex edits (it
-  still tessellates and exports convex collider per step box). Viewport primitive
-  editing, snapping, arbitrary non-planar vertex solves and edge split/bridge remain
-  pending.
+  still tessellates and exports convex collider per step box).
+- [done] Viewport brush authoring: Geometry mode ray-picks brushes (Shift add, Ctrl toggle),
+  drags selected brushes in the camera plane with one grouped undo command, and snaps to a
+  configurable grid or to visible brush vertices within a radius. Arbitrary non-planar
+  vertex solves, edge split/bridge and viewport vertex/edge handle editing remain pending.
 
 ### 21.5 Inspector
 

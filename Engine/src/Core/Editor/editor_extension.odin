@@ -6,7 +6,7 @@ import UI "../UI"
 import Core ".."
 
 EDITOR_EXTENSION_POINT_SERVICE_NAME :: "BF_Editor.ExtensionPoint"
-EDITOR_EXTENSION_POINT_VERSION      :: u32(19)
+EDITOR_EXTENSION_POINT_VERSION      :: u32(20)
 
 @(private)
 editor_extension_point :: proc() -> ^Editor_Extension_Point {
@@ -106,6 +106,15 @@ Editor_Pick_Provider :: proc "c" (
 	direction: [3]f32,
 	max_distance: f32,
 	out_entity_index: ^u32,
+) -> bool
+
+// Editor_Viewport_Press_Handler runs before host entity picking on an
+// unblocked left press inside the 3D viewport. Returning true claims the press
+// so the host does not select or drag an entity underneath the pointer.
+Editor_Viewport_Press_Handler :: proc "c" (
+	user: rawptr,
+	x, y: f32,
+	mods: u32,
 ) -> bool
 
 Editor_Viewport_Info :: struct {
@@ -246,4 +255,13 @@ Editor_Extension_Point :: struct {
 	// so a tool that just cooked assets can make them visible without a manual
 	// refresh.
 	refresh_asset_browser: proc "c" (instance: rawptr) -> bool,
+
+	// set_viewport_press_handler registers one handler that can claim a viewport
+	// left press before host entity picking. The authoring mode that owns the
+	// press handles its own selection and drag; passing nil clears it.
+	set_viewport_press_handler: proc "c" (
+		instance: rawptr,
+		user: rawptr,
+		handler: Editor_Viewport_Press_Handler,
+	) -> bool,
 }
