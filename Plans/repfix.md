@@ -1,6 +1,6 @@
 # BF_REP / BF_ENet Fix Plan
 
-Status: Phases 0–5 complete; in-editor PIE runs in an isolated cloned world and renders the replicated local client view, replication registers role-specific server/client systems, and interest updates use spatial chunk queries with O(1) membership lookups; in-process multi-window swapchains remain deferred.
+Status: Phases 0–5 complete; in-editor PIE runs in an isolated cloned world and renders the replicated local client view, detached listen hosts render their local client view world, replication registers role-specific server/client systems, and interest updates use spatial chunk queries with O(1) membership lookups; in-process multi-window swapchains remain deferred.
 Scope: turn BF_REP into the replication **service** behind a first-class SDK `Replication` component, make BF_ENet/GNS a production-capable transport, and make editor `HEADLESS` / `LOCAL` multiplayer work with multiple windows talking over a simulated network.
 
 ---
@@ -637,6 +637,26 @@ Likely areas: `Engine/src/Modules/BF_Editor/`, `Project/rbs/`.
     current/previous membership maps instead of linear scans. Added role-name
     and negative-coordinate/membership regression coverage; BF_REP is now
     64/64 (single-threaded).
+  - Interest-driven subscriptions and listen-host local view completed:
+    - `engine_replication_set_interest` in a Client session stores and sends
+      the local interest sphere (with periodic resend for loss/handshake) over
+      BF_ENet; server interest add/remove events auto-subscribe and release
+      chunk subscriptions, and `engine_replication_request_chunk` now works in
+      client mode. On a listen host client id `0` targets the local client.
+    - Dropped interest now queues a reliable `Chunk_Released` chunk message
+      (wire protocol version 2) so clients destroy stale chunk entities;
+      explicit client chunk releases also destroy local entities immediately.
+      Client resync/connection state and pending release notifications survive
+      byte-budget backpressure until delivered.
+    - Listen hosts configure local client interest for every LOCAL session,
+      advance the local chunk client clock before applying messages, and swap
+      the renderer onto the local client view world on start and back on stop
+      (normal detached LOCAL and PIE). The local view receives replicated
+      entities through the same chunk snapshot/delta apply path.
+    - Added a net-session test for interest-only auto-subscription and stale
+      entity cleanup after interest loss, and extended the PIE/local session
+      test to cover renderer world switching and local view replication. BF_REP
+      is now 65/65 (single-threaded).
 
 ### Next
 

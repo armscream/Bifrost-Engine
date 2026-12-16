@@ -427,6 +427,8 @@ Replication_Service_ABI :: struct {
 	rpc_register:    proc(instance: rawptr, id: u32, name: string, handler: rawptr) -> bool,
 	rpc_send:        proc(instance: rawptr, id: u32, target: u32, payload: []u8) -> bool,
 	notify_register: proc(instance: rawptr, component: Network_Component_ID, handler: rawptr) -> bool,
+	// In a Client session the local client sends these updates to the server;
+	// on a server `client == 0` targets the listen host's local client view.
 	set_interest:    proc(instance: rawptr, client: u32, position: [3]f32, radius: f32) -> bool,
 	request_chunk:   proc(instance: rawptr, client: u32, chunk: u64, release: bool) -> bool,
 
@@ -615,12 +617,16 @@ engine_replication_notify_register :: proc(component_key: string, handler: rawpt
 	return svc.notify_register(svc.instance, network_component_id_from_key(component_key), handler)
 }
 
+// engine_replication_set_interest updates chunk interest for a server-side
+// client id, or sends the local client's interest update in a Client session.
+// On a listen host client id 0 targets the local client view.
 engine_replication_set_interest :: proc(client: u32, position: [3]f32, radius: f32) -> bool {
 	svc := replication_service()
 	if svc == nil || svc.set_interest == nil do return false
 	return svc.set_interest(svc.instance, client, position, radius)
 }
 
+// engine_replication_request_chunk requests or releases one chunk subscription.
 engine_replication_request_chunk :: proc(client: u32, chunk: u64, release: bool) -> bool {
 	svc := replication_service()
 	if svc == nil || svc.request_chunk == nil do return false
