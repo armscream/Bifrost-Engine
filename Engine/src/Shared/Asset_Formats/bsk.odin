@@ -51,6 +51,13 @@ BSK_SECTION_INVERSE_BIND :: u32(5)
 // resolve a named socket to a joint index. Readers without it can still load
 // the rig; every joint name is simply empty.
 BSK_SECTION_JOINT_NAMES :: u32(6)
+// IMPORT_SOURCE is additive: it names the scene (glTF/GLB) this rig was cooked
+// from, so the editor can reimport a skeleton asset.
+BSK_SECTION_IMPORT_SOURCE :: u32(7)
+// JOINT_ALIASES is additive: one string offset per joint holding the joint's
+// pre-rename name. Socket lookups fall back to the alias so references that
+// predate an armature rename keep resolving.
+BSK_SECTION_JOINT_ALIASES :: u32(8)
 
 BSK_JOINT_ROOT :: u32(0xFFFFFFFF)
 
@@ -79,6 +86,10 @@ BSK_Mat4 :: struct #packed {
 	m: [16]f32,
 }
 
+BSK_Import_Source :: struct #packed {
+	source_offset: u32,
+}
+
 // BSK_Transform is one joint's local TRS. `rotation` is a quaternion in
 // (x, y, z, w) order, matching glTF and the GPU animation layout.
 BSK_Transform :: struct #packed {
@@ -95,6 +106,9 @@ Bsk_View :: struct {
 	local:              []BSK_Transform,
 	inverse_bind:       []BSK_Mat4,
 	joint_name_offsets: []u32,
+	joint_alias_offsets: []u32,
+	has_import_source:    bool,
+	import_source_offset: u32,
 	allocator:          runtime.Allocator,
 }
 
@@ -127,6 +141,15 @@ bsk_view_parse :: proc(
 
 	view.strings = container_section(&container, BSK_SECTION_STRINGS)
 
+	if import_bytes := container_section(&container, BSK_SECTION_IMPORT_SOURCE);
+	   len(import_bytes) >= size_of(BSK_Import_Source) {
+		import_record: BSK_Import_Source
+		if read_struct_at(import_bytes, &import_record) {
+			view.import_source_offset = import_record.source_offset
+			view.has_import_source = true
+		}
+	}
+
 	// Optional socket names. A missing section leaves every name empty.
 	if name_bytes := container_section(&container, BSK_SECTION_JOINT_NAMES); len(name_bytes) > 0 {
 		if len(name_bytes) % size_of(u32) != 0 {
@@ -136,6 +159,15 @@ bsk_view_parse :: proc(
 		count := len(name_bytes) / size_of(u32)
 		view.joint_name_offsets = make([]u32, count, allocator)
 		runtime.mem_copy(raw_data(view.joint_name_offsets), raw_data(name_bytes), len(name_bytes))
+	}
+	if alias_bytes := container_section(&container, BSK_SECTION_JOINT_ALIASES); len(alias_bytes) > 0 {
+		if len(alias_bytes) % size_of(u32) != 0 {
+			bsk_view_destroy(&view)
+			return {}, false
+		}
+		count := len(alias_bytes) / size_of(u32)
+		view.joint_alias_offsets = make([]u32, count, allocator)
+		runtime.mem_copy(raw_data(view.joint_alias_offsets), raw_data(alias_bytes), len(alias_bytes))
 	}
 	return view, true
 }
@@ -166,6 +198,7 @@ bsk_view_destroy :: proc(view: ^Bsk_View) {
 	if view.local != nil do delete(view.local, view.allocator)
 	if view.inverse_bind != nil do delete(view.inverse_bind, view.allocator)
 	if view.joint_name_offsets != nil do delete(view.joint_name_offsets, view.allocator)
+	if view.joint_alias_offsets != nil do delete(view.joint_alias_offsets, view.allocator)
 	container_destroy(&view.container, view.allocator)
 	view^ = {}
 }
@@ -178,11 +211,25 @@ bsk_skeleton_id :: #force_inline proc(view: ^Bsk_View) -> u64 {
 	return view.header.skeleton_id
 }
 
+// bsk_import_source returns the scene (glTF/GLB) this rig was cooked from, or
+// "" when the file predates the IMPORT_SOURCE section.
+bsk_import_source :: proc(view: ^Bsk_View) -> string {
+	if view == nil || !view.has_import_source do return ""
+	return string_at(view.strings, view.import_source_offset)
+}
+
 // bsk_joint_name returns a joint's source name (usually the glTF node name),
 // or "" when the file predates the JOINT_NAMES section.
 bsk_joint_name :: #force_inline proc(view: ^Bsk_View, joint: int) -> string {
 	if view == nil || joint < 0 || joint >= len(view.joint_name_offsets) do return ""
 	return string_at(view.strings, view.joint_name_offsets[joint])
+}
+
+// bsk_joint_alias returns a joint's pre-rename name when the rig was cooked
+// with an armature, or "" when it has no alias.
+bsk_joint_alias :: #force_inline proc(view: ^Bsk_View, joint: int) -> string {
+	if view == nil || joint < 0 || joint >= len(view.joint_alias_offsets) do return ""
+	return string_at(view.strings, view.joint_alias_offsets[joint])
 }
 
 // bsk_find_joint returns the joint index whose name matches, or -1.

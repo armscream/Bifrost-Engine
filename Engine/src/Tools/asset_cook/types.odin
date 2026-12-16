@@ -57,20 +57,24 @@ Cook_Model_Node :: struct {
 
 // Cook_Skeleton_Joint is one joint of a cooked `.bSK` rig. `name` is the source
 // node name (usually the glTF node name) and is borrowed by cook_write_bsk.
+// `alias_name` is the pre-rename name when an armature renamed the joint.
 Cook_Skeleton_Joint :: struct {
 	node_index:   u32,
 	parent:       u32,
 	local:        mth.Mat4,
 	inverse_bind: mth.Mat4,
 	name:         string,
+	alias_name:   string,
 }
 
 // Cook_Skeleton is the cooked rig shared by a skinned mesh and its clips.
-// `joints` is borrowed by cook_write_bsk.
+// `joints` is borrowed by cook_write_bsk. `import_source` is the optional scene
+// path recorded for the editor's reimport lookup.
 Cook_Skeleton :: struct {
-	name:   string,
-	id:     u64,
-	joints: []Cook_Skeleton_Joint,
+	name:          string,
+	id:            u64,
+	joints:        []Cook_Skeleton_Joint,
+	import_source: string,
 }
 
 // Cook_Convex_Hull is one convex collision hull handed to cook_write_bcol.

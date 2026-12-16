@@ -41,6 +41,7 @@ cook_write_bmesh :: proc(
 	submeshes: []Cook_Submesh,
 	ap: ^Core.Asset_Pipeline_Settings,
 	emit_skin: bool,
+	import_source: string = "",
 ) -> Write_Result {
 	if len(submeshes) == 0 do return {false, "no submeshes to write"}
 
@@ -335,6 +336,10 @@ cook_write_bmesh :: proc(
 		}
 	}
 
+	import_record: formats.BMESH_Import_Source
+	has_import_source := len(import_source) > 0
+	if has_import_source do import_record.source_offset = string_table_add(&strings, import_source)
+
 	sections: [dynamic]formats.Container_Section_Data
 	defer delete(sections)
 	append(&sections,
@@ -350,6 +355,12 @@ cook_write_bmesh :: proc(
 		formats.Container_Section_Data{id = formats.BMESH_SECTION_LOD_DESCRIPTORS, data = mem.slice_to_bytes(descriptors[:])},
 		formats.Container_Section_Data{id = formats.BMESH_SECTION_DEQUANT, data = mem.slice_to_bytes(dequants)},
 	)
+	if has_import_source {
+		append(&sections, formats.Container_Section_Data{
+			id = formats.BMESH_SECTION_IMPORT_SOURCE,
+			data = mem.ptr_to_bytes(&import_record),
+		})
+	}
 	if emit_skin {
 		append(&sections,
 			formats.Container_Section_Data{id = formats.BMESH_SECTION_JOINT_INDICES, data = mem.slice_to_bytes(skin_indices[:])},

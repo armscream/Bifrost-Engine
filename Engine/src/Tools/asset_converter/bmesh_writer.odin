@@ -72,9 +72,13 @@ Conversion_Settings :: struct {
 	// upload and evict each cell independently. Only meaningful with a merged cook.
 	split_cells: bool,
 
-	// import_source is the scene path stored in each .bmodel so the editor can
-	// reimport/regenerate LODs from the manifest. Empty stores nothing.
+	// import_source is the scene path stored in each .bmodel/.bmesh/.bSK so the
+	// editor can reimport from the manifest. Empty stores nothing.
 	import_source: string,
+
+	// armature_path is an optional `.barm` file whose skeleton identity is
+	// validated and whose bone rename map is applied to the cooked rig.
+	armature_path: string,
 }
 
 // merge_instance is one mesh usage in the scene: which glTF mesh and the
@@ -339,6 +343,10 @@ convert_asset :: proc(settings: Conversion_Settings) -> Conversion_Result {
 	// A skinned glTF cooks its geometry to `.bSKM` and its rig to a separate
 	// `.bSK`, mirroring the Unreal USkeletalMesh / USkeleton split.
 	skinned := len(doc.skins) > 0
+	if len(settings.armature_path) > 0 && !skinned {
+		result.message = "armature requires a skinned source"
+		return result
+	}
 
 	// The whole glTF is cooked into ONE mesh file; every primitive becomes a
 	// submesh in that file. Per-mesh .bmodel manifests keep the names the map
@@ -407,10 +415,27 @@ convert_asset :: proc(settings: Conversion_Settings) -> Conversion_Result {
 	skel_source := ""
 	skel_input: Skeleton_Input
 	skel_ok := false
+	skel_stem := filepath.base(stem)
+	armature_owned: [dynamic]string
+	defer {
+		for name in armature_owned do delete(name, context.allocator)
+		delete(armature_owned)
+	}
 	if skinned {
 		skel_input, skel_ok = build_skeleton_input(&doc)
 		if skel_ok {
-			skel_source = fmt.tprintf("skeletons/%s.bSK", filepath.base(stem))
+			if len(settings.armature_path) > 0 {
+				arm := apply_armature_to_skeleton(&skel_input, settings.armature_path)
+				if !arm.ok {
+					result.message = arm.message
+					delete(skel_input.joints)
+					return result
+				}
+				armature_owned = arm.owned
+				if len(arm.skeleton_name) > 0 do skel_stem = sanitize_asset_name(arm.skeleton_name)
+			}
+			skel_input.import_source = settings.import_source
+			skel_source = fmt.tprintf("skeletons/%s.bSK", skel_stem)
 		}
 	}
 	defer {
@@ -524,7 +549,9 @@ convert_asset :: proc(settings: Conversion_Settings) -> Conversion_Result {
 		return result
 	}
 
-	write_res := cook.cook_write_bmesh(mesh_path, submeshes[:], ap, settings.emit_skin || skinned)
+	write_res := cook.cook_write_bmesh(
+		mesh_path, submeshes[:], ap, settings.emit_skin || skinned, settings.import_source,
+	)
 	if !write_res.ok {
 		result.ok = false
 		result.message = write_res.message
@@ -532,7 +559,7 @@ convert_asset :: proc(settings: Conversion_Settings) -> Conversion_Result {
 	}
 
 	if skel_ok {
-		skel_name := fmt.tprintf("%s.bSK", filepath.base(stem))
+		skel_name := fmt.tprintf("%s.bSK", skel_stem)
 		if skel_path, join_ok := filepath.join({skeletons_dir, skel_name}, context.allocator); join_ok == nil {
 			if skel_res := cook.cook_write_bsk(skel_path, skel_input); !skel_res.ok {
 				log.warnf("[asset_converter] skeleton write failed: %s", skel_res.message)

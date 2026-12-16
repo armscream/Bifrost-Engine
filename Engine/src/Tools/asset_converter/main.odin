@@ -42,67 +42,93 @@ main :: proc() {
 		os.exit(run_meshopt_selftest() ? 0 : 1)
 	}
 
-	source, output, project_path, merge, merge_by_material, split_cells, lod_count, ok := parse_cli_args(os.args[1:])
+	args, ok := parse_cli_args(os.args[1:])
 	if !ok {
-		fmt.eprintln("usage: asset_converter <source.gltf|.glb> <output.bmesh> [--project <project.toml>] [--merge-meshes] [--merge-by-material] [--no-cell-split] [--lod-count <n>] [--self-test-meshopt]")
+		fmt.eprintln("usage: asset_converter <source.gltf|.glb> <output.bmesh> [--project <project.toml>] [--merge-meshes] [--merge-by-material] [--no-cell-split] [--lod-count <n>] [--lod-simplification <0..1>] [--generate-tangents on|off] [--armature <file.barm>] [--self-test-meshopt]")
 		os.exit(2)
 	}
-	run_cli(source, output, project_path, merge, merge_by_material, split_cells, lod_count)
+	run_cli(args)
+}
+
+// Cli_Args is the parsed command line. `generate_tangents` is -1 when the
+// project setting is kept; `lod_simplification` is 0 when it is kept.
+Cli_Args :: struct {
+	source, output, project: string,
+	merge, merge_by_material, split_cells: bool,
+	lod_count:          u32,
+	lod_simplification: f32,
+	generate_tangents:  i8,
+	armature:           string,
 }
 
 // parse_cli_args parses the positional source/output pair, an optional
 // `--project <project.toml>`, `--merge-meshes`, `--merge-by-material`, an
 // optional `--no-cell-split` (default: split a merged cook into per-cell
-// BMODEL_Model entries), and an optional `--lod-count n` that overrides the
-// project's baked LOD chain (the editor's Regenerate LODs).
-parse_cli_args :: proc(
-	args: []string,
-) -> (
-	source, output, project: string,
-	merge, merge_by_material, split_cells: bool,
-	lod_count: u32,
-	ok: bool,
-) {
+// BMODEL_Model entries), an optional `--lod-count n` that overrides the
+// project's baked LOD chain, optional pipeline overrides used by the editor's
+// Reimport dialog, and an optional `--armature <file.barm>`.
+parse_cli_args :: proc(args: []string) -> (out: Cli_Args, ok: bool) {
 	positional: [dynamic]string
 	defer delete(positional)
 
-	split_cells = true
+	out.split_cells = true
+	out.generate_tangents = -1
+
 	i := 0
 	for i < len(args) {
 		switch args[i] {
 		case "--project":
-			if i + 1 >= len(args) do return "", "", "", false, false, false, 0, false
-			project = args[i + 1]
+			if i + 1 >= len(args) do return {}, false
+			out.project = args[i + 1]
 			i += 2
-			continue
 		case "--merge-meshes":
-			merge = true
+			out.merge = true
 			i += 1
-			continue
 		case "--merge-by-material":
 			// Grouping only applies to the merged model, so it implies the merge.
-			merge = true
-			merge_by_material = true
+			out.merge = true
+			out.merge_by_material = true
 			i += 1
-			continue
 		case "--no-cell-split":
-			split_cells = false
+			out.split_cells = false
 			i += 1
-			continue
 		case "--lod-count":
-			if i + 1 >= len(args) do return "", "", "", false, false, false, 0, false
+			if i + 1 >= len(args) do return {}, false
 			if parsed, parse_ok := strconv.parse_u64(args[i + 1]); parse_ok {
-				lod_count = u32(min(parsed, u64(Core.LOD_TARGET_ERROR_COUNT)))
+				out.lod_count = u32(min(parsed, u64(Core.LOD_TARGET_ERROR_COUNT)))
 			}
 			i += 2
-			continue
+		case "--lod-simplification":
+			if i + 1 >= len(args) do return {}, false
+			if parsed, parse_ok := strconv.parse_f32(args[i + 1]); parse_ok {
+				out.lod_simplification = parsed
+			}
+			i += 2
+		case "--generate-tangents":
+			if i + 1 >= len(args) do return {}, false
+			value := args[i + 1]
+			if strings.equal_fold(value, "on") || value == "1" || strings.equal_fold(value, "true") {
+				out.generate_tangents = 1
+			} else if strings.equal_fold(value, "off") || value == "0" || strings.equal_fold(value, "false") {
+				out.generate_tangents = 0
+			} else {
+				return {}, false
+			}
+			i += 2
+		case "--armature":
+			if i + 1 >= len(args) do return {}, false
+			out.armature = args[i + 1]
+			i += 2
+		case:
+			append(&positional, args[i])
+			i += 1
 		}
-		append(&positional, args[i])
-		i += 1
 	}
 
-	if len(positional) < 2 do return "", "", "", false, false, false, 0, false
-	return positional[0], positional[1], project, merge, merge_by_material, split_cells, lod_count, true
+	if len(positional) < 2 do return {}, false
+	out.source = positional[0]
+	out.output = positional[1]
+	return out, true
 }
 
 // import_source_for_manifest returns the scene path stored in each .bmodel.
@@ -152,14 +178,10 @@ meshopt_lib_is_stale :: proc() -> bool {
 
 // run_cli performs a single glTF -> .bmesh conversion with the loaded
 // project settings and prints a one-line summary to stdout.
-run_cli :: proc(
-	source, output, project_path: string,
-	merge, merge_by_material, split_cells: bool,
-	lod_count: u32,
-) {
-	if len(project_path) > 0 {
-		if !ProjectIO.load_project_settings(project_path) {
-			fmt.eprintfln("asset_converter: could not load %s; using the built-in defaults", project_path)
+run_cli :: proc(args: Cli_Args) {
+	if len(args.project) > 0 {
+		if !ProjectIO.load_project_settings(args.project) {
+			fmt.eprintfln("asset_converter: could not load %s; using the built-in defaults", args.project)
 			ProjectIO.inject_default_project_settings()
 		}
 	} else {
@@ -168,7 +190,11 @@ run_cli :: proc(
 	}
 
 	ap := Core.asset_pipeline_settings_get()
-	if lod_count > 0 do ap.lod_count = lod_count
+	if args.lod_count > 0 do ap.lod_count = args.lod_count
+	if args.lod_simplification > 0 && args.lod_simplification < 1 {
+		ap.lod_simplification = args.lod_simplification
+	}
+	if args.generate_tangents >= 0 do ap.mesh_generate_tangents = args.generate_tangents == 1
 
 	// Attribute-aware LODs require a meshoptimizer.lib that was rebuilt from the
 	// vendored source. The build profile removes MESHOPT_STALE_MARKER on a
@@ -180,31 +206,32 @@ run_cli :: proc(
 		ap.mesh_simplify_attributes = false
 	}
 
-	import_source := import_source_for_manifest(source, project_path)
+	import_source := import_source_for_manifest(args.source, args.project)
 	defer delete(import_source, context.allocator)
 
 	settings := Conversion_Settings {
-		source_path = source,
-		output_path = output,
+		source_path = args.source,
+		output_path = args.output,
 		opt  = cook.options_from_settings(ap),
 		lods = cook.lod_config_from_settings(ap),
 		emit_skin = ap.emit_skinning,
-		merge_meshes = merge,
-		merge_by_material = merge_by_material,
-		split_cells = split_cells,
+		merge_meshes = args.merge,
+		merge_by_material = args.merge_by_material,
+		split_cells = args.split_cells,
 		import_source = import_source,
+		armature_path = args.armature,
 	}
 
 	res := convert_asset(settings)
 	if res.ok {
 		fmt.printfln("OK %s -> %s (%d verts, %d tris)",
-			source, res.output_path,
+			args.source, res.output_path,
 			res.stats.vertex_count, res.stats.triangle_count)
 		fmt.printfln("  acmr=%.3f atvr=%.3f overfetch=%.3f lods=%d material=%q",
 			res.stats.acmr, res.stats.atvr, res.stats.overfetch,
 			res.lod_count, res.material_name)
 	} else {
-		fmt.eprintf("FAILED %s: %s\n", source, res.message)
+		fmt.eprintf("FAILED %s: %s\n", args.source, res.message)
 		os.exit(1)
 	}
 }

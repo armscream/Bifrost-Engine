@@ -85,6 +85,9 @@ BMESH_SECTION_MESHLET_VERTICES    :: u32(16)
 BMESH_SECTION_MESHLET_TRIANGLES   :: u32(17)
 BMESH_SECTION_MESHLET_DRAWS       :: u32(18)
 BMESH_SECTION_MESHLET_COLLIDERS   :: u32(19)
+// IMPORT_SOURCE is additive: it names the scene (glTF/GLB) this mesh was
+// cooked from, so the editor can reimport a mesh asset without a manifest.
+BMESH_SECTION_IMPORT_SOURCE       :: u32(20)
 
 BMESH_File_Header            :: File_Header
 BMESH_Section_Header         :: Section_Header
@@ -107,6 +110,10 @@ BMESH_LOD_Entry :: struct #packed {
 	index_offset: u32,
 	index_count:  u32,
 	target_error: f32,
+}
+
+BMESH_Import_Source :: struct #packed {
+	source_offset: u32,
 }
 
 // BMESH_Submesh_Header describes one primitive inside the shared vertex /
@@ -323,6 +330,11 @@ Bmesh_View :: struct {
 	has_dequant:    bool,
 	submeshes:      []BMESH_Submesh_Header,
 	lods:           []BMESH_LOD_Entry,
+	// import_source_offset points into STRINGS when the file carries an
+	// IMPORT_SOURCE section; has_import_source guards the empty case because
+	// offset 0 is a valid string-table entry.
+	has_import_source:    bool,
+	import_source_offset: u32,
 	allocator:      runtime.Allocator,
 }
 
@@ -347,6 +359,14 @@ bmesh_view_parse :: proc(
 	}
 
 	view.strings = container_section(&container, BMESH_SECTION_STRINGS)
+	if import_bytes := container_section(&container, BMESH_SECTION_IMPORT_SOURCE);
+	   len(import_bytes) >= size_of(BMESH_Import_Source) {
+		import_record: BMESH_Import_Source
+		if read_struct_at(import_bytes, &import_record) {
+			view.import_source_offset = import_record.source_offset
+			view.has_import_source = true
+		}
+	}
 	view.vertices = container_section(&container, BMESH_SECTION_VERTICES)
 	view.indices = container_section(&container, BMESH_SECTION_INDICES)
 	view.gpu_positions = container_section(&container, BMESH_SECTION_GPU_POSITIONS)
@@ -463,6 +483,13 @@ bmesh_view_destroy :: proc(view: ^Bmesh_View) {
 
 bmesh_string :: #force_inline proc(view: ^Bmesh_View, offset: u32) -> string {
 	return string_at(view.strings, offset)
+}
+
+// bmesh_import_source returns the scene (glTF/GLB) this mesh was cooked from,
+// or "" when the file predates the IMPORT_SOURCE section.
+bmesh_import_source :: proc(view: ^Bmesh_View) -> string {
+	if view == nil || !view.has_import_source do return ""
+	return string_at(view.strings, view.import_source_offset)
 }
 
 bmesh_index_stride :: #force_inline proc(view: ^Bmesh_View) -> u32 {
