@@ -7,7 +7,9 @@
 **UI:** `Engine/src/Modules/BF_UI` (module) + vendored CalcUI
 **Status:** current as of 2026-12-16.
 
-**Landed (2026-12-16, latest):** Brush edge split/bridge, gizmo size and icon tooltips — `Brush_Edit.odin` adds edge split (cut the selected brush through the edge midpoint perpendicular to that edge) and edge bridge (cut along the plane through two coplanar, non-adjacent edges), both replacing the brush with two convex pieces under grouped replace undo and preserving face metadata; the Geometry section gains an Edge B selector and `Split Edge` / `Bridge Edges` buttons. `UI_Gizmo3D_State` appends `size`, BF_UI scales the CalcUI axis/ring pixel sizes from it, and Editor Settings > Viewport adds a persisted `gizmo_size` multiplier (`editor.toml` `[viewport]`, 0.25..4). `BF_Editor/icons.odin` adds per-icon hover tooltips showing the object kind and entity name. Tests cover split/bridge geometry and diagnostics plus gizmo size clamping; `BF_Editor_Level` passes 212 tests, `BF_Editor` 19 and `BF_UI` 31.
+**Landed (2026-12-16, latest):** Socket authoring and layers — `BF_Editor_Level` gains `Sockets.odin`/`Sockets_UI.odin`: persisted `LEVEL_SOCKET` records (stable ID, owner authoring object, name, local position/rotation/scale, category, tags, accept/reject tags, max connections and angle/scale limits) in additive `.blevel` section 19 (`SOCKETS`), owner world-transform composition, self/connection compatibility checks, editing/selection/undo and an overlay on line layer 4. `Layers.odin`/`Layers_UI.odin`: editor-only persisted layers in section 20 (`LAYERS`) with visibility/lock flags and authoring-object membership, assign/clear controls and a Scene Hierarchy `Layers` group; hidden layers are skipped by overlays, brush raycasts/snaps, PCG previews and hierarchy rows, while hidden/locked objects reject selection and edits. Validation checks socket IDs/owners/scales/rules and layer IDs/membership; undo covers socket add/remove/edit and layer changes. Headless tests cover connection rules, owner transforms, persistence, layer gating and validation; `BF_Editor_Level` passes 222 tests.
+
+**Landed (2026-12-16, earlier):** Brush edge split/bridge, gizmo size and icon tooltips — `Brush_Edit.odin` adds edge split (cut the selected brush through the edge midpoint perpendicular to that edge) and edge bridge (cut along the plane through two coplanar, non-adjacent edges), both replacing the brush with two convex pieces under grouped replace undo and preserving face metadata; the Geometry section gains an Edge B selector and `Split Edge` / `Bridge Edges` buttons. `UI_Gizmo3D_State` appends `size`, BF_UI scales the CalcUI axis/ring pixel sizes from it, and Editor Settings > Viewport adds a persisted `gizmo_size` multiplier (`editor.toml` `[viewport]`, 0.25..4). `BF_Editor/icons.odin` adds per-icon hover tooltips showing the object kind and entity name. Tests cover split/bridge geometry and diagnostics plus gizmo size clamping; `BF_Editor_Level` passes 212 tests, `BF_Editor` 19 and `BF_UI` 31.
 
 **Landed (2026-12-16, earlier):** Prefab component overrides, brush mirror/array and PCG baked assets — `.bprefab` sparse overrides (`PREFAB_OVERRIDE_KIND`) now cover `Asset`, `Bounds` and `Light` in addition to `Transform`/`Name`; `prefab_set_override_*` helpers keep owned strings consistent, `prefab_unpack` applies every component override (mesh source, bounds, light) and the records round-trip in the overrides section. `Brush_Ops.odin` adds mirrored copies across a world axis plane (preserving primitive parameters and convex face metadata by reflecting local z and resyncing faces) and linear array copies; the Geometry panel adds Mirror Brushes and Array Brushes controls using grouped add-many undo (`LEVEL_UNDO_BRUSH_ADD_MANY` labels) and fresh stable IDs. `PCG_Bake.odin` lands `.Bake_Assets`: it decodes referenced `.bmodel`/`.bmesh` LOD0 geometry (compact GPU positions, octahedral normals/tangents, UVs and indices), merges transformed instances across material groups and writes deterministic cooked `.bmesh`/`.bmodel` files under `pcg/{meshes,models}/pcg_<generator_id>` through `Tools/asset_cook`; the PCG policy combo and Commit/Bake action route to it, `LEVEL_PCG_BAKE_CAP` bounds point counts, and validation replaces the old unsupported-policy warning with a `pcg_bake_no_assets` check. Headless tests cover component override round-trip/unpack, mirror topology and face-plane preservation, array offsets and baked `.bmesh`/`.bmodel` bounds/material groups plus rejection cases.
 
@@ -231,24 +233,24 @@ greenfield "Level Editing Extension" or a new "Level Authoring SDK".
 | Editor shell | `BF_Editor` module. Docks panels, owns camera, selection, Inspector, Viewport, Asset Browser, Folder Tree, Terminal and Play. | Level authoring is an extension of this, not a replacement. |
 | Extension API | `Core/editor_extension.odin` (v21): `add_tool`, dialog routing, log, viewport rect/pointer/active and per-index `viewport_count` / `viewport_info`, one external gizmo target, one viewport pick provider and one viewport press handler, entity select/add/place/delete/duplicate, a level-sidecar IO handler, an external undo-command bridge (`push_external_command` / `drop_external_commands`), `add_hotkey` / `remove_hotkey`, `set_preview_mode` / `preview_mode`, `frame_bounds`, `set_camera_pose`, `focus_inspector_component` / `focus_inspector_system`, `set_cancel_handler`, `refresh_asset_browser` and `set_asset_drop_handler` (v21). | Split panes still need per-index pick/gizmo/icon providers; the renderer has one scene pass. The host places `.bmodel` tiles itself and forwards other browser drops (currently `.bprefab`) to the registered extension handler. |
 | Level document | `BF_MapDB` `.bmap`: entities, assets, chunks, lights, hierarchy, entity assets, terrain, paged terrain tiles and post overrides. Sections are additive. | This is the current level document. Authoring still lives in `.blevel`. |
-| Extension data | `BF_Editor_Level` owns terrain regions (with authored names in `.blevel` section 14 `REGION_META`), splat, deformation deltas, surface rules, post override, `LEVEL_SURFACE`/`LEVEL_BRUSH`, splines, PCG generators, prefab instances, decal records, graph state, and `.bgraph` files. `.blevel` has sections for doc, terrain, splat, brushes, regions, terrain-extra, post, terrain-meta, brush flags, splines (section 10), PCG generators (section 11), PCG generator extras (section 12: model asset references and committed entity mapping), prefab instances (section 13: source path, placement transform and stable-ID ↔ entity mapping), region names (section 14), brush face records (section 15 `BRUSH_FACES`), authored decals (section 16 `DECALS`) and PCG manual overrides (section 17 `PCG_OVERRIDES`); brushes store per-brush texture, hidden state and per-face materials/UVs, splines store transform/flags/points/tangents/width/roll/tags, generators store graph path/version, input refs, assets, seed, bounds, output policy, source hash, status, committed mappings and transform overrides, instances store root flags for spawned entities, and decals store position/radius/normal/depth/strength/shoulder. | Generator previews/jobs are transient; `.Bake_Assets` writes deterministic `pcg/{meshes,models}/pcg_<id>` cooked outputs; layers and general editor flags still need `.blevel` sections. Decals persist and replay from `.blevel`; the renderer layer itself is still transient. |
+| Extension data | `BF_Editor_Level` owns terrain regions (with authored names in `.blevel` section 14 `REGION_META`), splat, deformation deltas, surface rules, post override, `LEVEL_SURFACE`/`LEVEL_BRUSH`, splines, PCG generators, prefab instances, sockets, layers, decal records, graph state, and `.bgraph` files. `.blevel` has sections for doc, terrain, splat, brushes, regions, terrain-extra, post, terrain-meta, brush flags, splines (section 10), PCG generators (section 11), PCG generator extras (section 12: model asset references and committed entity mapping), prefab instances (section 13: source path, placement transform and stable-ID ↔ entity mapping), region names (section 14), brush face records (section 15 `BRUSH_FACES`), authored decals (section 16 `DECALS`), PCG manual overrides (section 17 `PCG_OVERRIDES`), `.slayer` paths (section 18 `SPLAT_LAYERS`), sockets (section 19 `SOCKETS`: owner, local frame, category/tags, connection rules and limits) and layers (section 20 `LAYERS`: visibility/lock flags and authoring-object membership); brushes store per-brush texture, hidden state and per-face materials/UVs, splines store transform/flags/points/tangents/width/roll/tags, generators store graph path/version, input refs, assets, seed, bounds, output policy, source hash, status, committed mappings and transform overrides, instances store root flags for spawned entities, and decals store position/radius/normal/depth/strength/shoulder. | Generator previews/jobs are transient; `.Bake_Assets` writes deterministic `pcg/{meshes,models}/pcg_<id>` cooked outputs. Decals persist and replay from `.blevel`; the renderer layer itself is still transient. Layers cover authoring objects only, not MapDB entities. |
 | Foliage generator | `BF_Foliage` extension: tool-local `.bspecies` species presets, deterministic skeleton/geometry/LOD generation (full/cards/hybrid leaf representations), static and skeletal output through `Tools/asset_cook`, a Foliage Generator panel and map-free main-viewport preview on overlay mesh/line layer 3. | Species stay out of `.blevel`, MapDB, the asset DB and PCG; PCG handles distribution through baked `Asset_ID` assets. |
 | Terrain | Heightfield with multiple regions (active-region selector, rename, duplicate and resize in the panel), tiled/paged generation and async build, sculpt via deterministic deltas with seeded noise/Squash rim/depth cap and per-layer surface rules, splat layers with resolution resize/invert, heightmap/graph sources, material `.bmat` + material graph bind/unbind, physics heightfield collider toggle/status, persistent micro-decal authoring (radius/depth/strength/shoulder, Track Drag, undo, `.blevel` replay), auto-LOD. Methods in `Document.odin`: Default (grid), Voxel, Marching_Cubes, Dual_Contour; only Default is implemented. | There is no RTIN module. Remaining authoring UI gaps are catalogued in §21.3. |
 | Brushes | `LEVEL_BRUSH` stores primitives / convex planes, a per-brush `texture` string and a persisted `hidden` flag; `LEVEL_BRUSH_FACE` records stable face IDs, local-space loops, materials and planar UV axes/scale/rotation/offset/flags in `.blevel` section 15 (`BRUSH_FACES`). `Brush.odin` derives world-space vertices, edges and faces, implements plane clip/split, convex subtract, convex union/intersect with diagnostics, hollow into convex wall pieces, a Convex pyramid primitive, `level_brush_from_planes` and result recentring, with headless tests. `Brush_Edit.odin` adds face push/pull (extrude/inset), vertex and edge translation (plane solve first, convex hull fallback for non-planar results), edge bevels, edge split and edge bridge with diagnostics; `Brush_Mesh.odin` tessellates brushes with per-face material/UV grouping and bakes `.bmesh`/`.bmodel` plus convex `.bcol` colliders through `Tools/asset_cook`. Panel can add Box/Cylinder/Stairs/Convex, with configurable cylinder sides and stair steps, edits one selected brush's numeric position/rotation/size/param, material key, selected face material/UV data, face offset/extrude/inset, vertex position, edge bevel, edge split/bridge and mesh bake with coalesced or grouped undo, duplicates selected brushes with new stable IDs, clips by a world axis/offset plane, subtracts/union/intersects selected brushes, hollows selected brushes, toggles visibility and toggles wireframe/solid previews. Scene Hierarchy supports Shift/Ctrl brush multi-select, the shared gizmo translates/rotates/scales the selection about its centroid, and multi-brush delete is undoable. Geometry mode ray-picks brushes in the viewport (Shift add, Ctrl toggle), drags the selection in the camera plane under one grouped undo command with grid/vertex snapping, and draws vertex/edge-midpoint handles on the single selected brush that can be picked and dragged with grid snapping under grouped undo. | The level build pipeline is still pending. `Brush_Ops.odin` and the Geometry panel add mirrored and linear-array brush copies under grouped undo. |
-| Hierarchy | `BF_Editor_Level/Hierarchy.odin` mirrors MapDB roots/children, merges authored `Brushes`, `Splines` (expands to point rows), `Generators` and `Prefabs` groups, and shows component/system rows under entities with expansion persistence and Inspector focus routing. Terrain is a MapDB node with a `[T]` marker. Selecting a prefab instance row routes selection to the Prefabs section. | Still no layers, search/filter, or entities mixed into the brush/spline/generator/prefab selection; authoring selection is extension-local. |
+| Hierarchy | `BF_Editor_Level/Hierarchy.odin` mirrors MapDB roots/children, merges authored `Brushes`, `Splines` (expands to point rows), `Generators`, `Prefabs`, `Sockets` and `Layers` groups, and shows component/system rows under entities with expansion persistence and Inspector focus routing. Terrain is a MapDB node with a `[T]` marker. Selecting a prefab instance row routes selection to the Prefabs section; hidden layers hide their authoring rows and hidden/locked objects reject selection. | Still no search/filter or entities mixed into the brush/spline/generator/prefab/socket selection; authoring selection is extension-local. |
 | Inspector | `BF_Editor/selection.odin`: one MapDB entity, name, parent entity field (exact-name reparent/clear with undo), local position/rotation/scale, quaternion/Euler-degree rotation toggle, transform reset and copy/paste, model/chunk summary, model/material replacement pickers, render-model culling/LOD controls, plus schema-driven component/system sections with add pickers and authored undo. `render_model` exposes model, flags and a material override slot. Host viewport selection supports Shift/Ctrl multi-select and grouped translate/rotate/scale. Multi-selection shows `Name (N selected)` and Inspector position/rotation/scale edits apply to the whole selection under one coalesced undo group (parenting/name/schema sections still read the primary). Lights are exposed as a `light` legacy component with a builtin schema, so kind/colour/intensity/range/cone/cast-shadow edit through the generic Inspector sections with undo. | Name/parent/schema sections still edit the primary only, and hierarchy drag-reparent remains. `Map_DB_Service_ABI` exposes name/transform/parent, entity add/remove, and authored component/system records (add/set/get/remove component, archetype, system attachments); remaining gaps are tracked in §21.5. |
 | Tooltips | ABI v22: `UI_Widget_Service.set_tooltip` clones text into BF_UI and calls `GUI.Widget_Set_Tooltip`; `ui_tooltip` / `level_tip` wrappers cover Level panel sections, Mode combo, Scene Hierarchy, Inspector rows, environment/post/chunks/terrain/splat/sculpt/geometry controls, the viewport overlay (projection, active View button, transform, snap, Culling Bounds freeze), menus, Tools visibility rows and Asset Browser controls. | Per-debug-view popup row tooltips and inline transform/LOD labels remain nice-to-have gaps. |
 | Hotkeys | Configurable table in `BF_Editor/hotkeys.odin`; the Editor Settings dialog renders, validates and persists every row in `editor.toml` `[hotkeys]`. Extension point exposes `add_hotkey` / `remove_hotkey`. Blender-style `1..5` mode shortcuts register from `BF_Editor_Level`; terrain-grid toggle and debug-view next/previous/off are configurable rows. Camera movement keys are configurable `.Camera` rows that rebind BF_Input actions. | Debug-view popup row tooltips remain; no other hotkey gaps are tracked. |
 | Gizmo | `BF_Editor` owns one gizmo with World/Local space and translate/rotate/scale modes. An extension can publish exactly one external object through `set_gizmo_object`; the host mirrors mode, space and snap settings and calls begin/update/end. Host multi-selection translates, rotates and scales all selected entities under one grouped undo command (rotate/scale pivot at the selection bounds centre). Handle size is a persisted Editor Settings > Viewport multiplier (`gizmo_size`, 0.25..4) applied through `UI_Gizmo3D_State.size`. | Brushes, spline points/whole splines, prefab instance placements and PCG generator bounds use the external gizmo. |
 | Viewport | Perspective and orthographic camera support exists in `BF_GPU`. The editor camera has a perspective free-fly mode plus fixed-axis top/front/side views with a projection picker, MMB pan and keyboard/wheel zoom. Extensions can read `active_camera_view_proj`, the viewport rect/pointer, and call `frame_bounds` / `set_camera_pose`. | Perspective pan is still ortho-only; split panes still need per-index pick/gizmo/icon providers and a renderer multi-view pass. |
-| Overlays | Layered line buffers (`overlay_layer_lines_set/clear`, layers 0–7) and layered mesh buffers (`overlay_layer_mesh_set/clear`, layers 0–7) work outside `ODIN_DEBUG`. Terrain uses mesh layer 0; brushes use mesh layer 1; splines use line layer 1 (curves, handles, point markers); PCG uses line layer 2 (points/normals/bounds) and mesh layer 2 (point markers); foliage uses mesh and line layer 3. | Foliage preview uses layer 3. |
-| Undo | `BF_Editor/undo.odin` is a bounded stack for MapDB entity commands, authored component/system edits and opaque extension commands. `BF_Editor_Level/Undo.odin` pushes terrain (including clear deformation), splat, decal stamp/clear/track, brush-add, brush-remove, grouped brush properties/transforms/visibility/face edits, multi-brush delete, grouped brush replacements (clip/subtract/union/intersect/hollow), spline add/remove/edit, PCG generator add/remove/edit (including asset and output-policy edits), grouped PCG generator transforms, PCG commit entity create/remove records and prefab instance add/remove/edit commands through `push_external_command`; shared prefab/PCG gizmo drags and viewport brush/handle drags use grouped commands keyed by stable IDs. | Terrain lifecycle/resize is not undoable yet. |
+| Overlays | Layered line buffers (`overlay_layer_lines_set/clear`, layers 0–7) and layered mesh buffers (`overlay_layer_mesh_set/clear`, layers 0–7) work outside `ODIN_DEBUG`. Terrain uses mesh layer 0; brushes use mesh layer 1; splines use line layer 1 (curves, handles, point markers); PCG uses line layer 2 (points/normals/bounds) and mesh layer 2 (point markers); foliage uses mesh and line layer 3; sockets use line layer 4. | Hidden layers skip overlay output. |
+| Undo | `BF_Editor/undo.odin` is a bounded stack for MapDB entity commands, authored component/system edits and opaque extension commands. `BF_Editor_Level/Undo.odin` pushes terrain (including clear deformation), splat, decal stamp/clear/track, brush-add, brush-remove, grouped brush properties/transforms/visibility/face edits, multi-brush delete, grouped brush replacements (clip/subtract/union/intersect/hollow), spline add/remove/edit, PCG generator add/remove/edit (including asset and output-policy edits), grouped PCG generator transforms, PCG commit entity create/remove records, prefab instance add/remove/edit, socket add/remove/edit and layer changes through `push_external_command`; shared prefab/PCG gizmo drags and viewport brush/handle drags use grouped commands keyed by stable IDs. | Terrain lifecycle/resize is not undoable yet. |
 | Asset browser | `BF_Editor/browser.odin`: one directory; `.bmodel` tiles place directly on the y = 0 plane at the cursor or at the origin from toolbar Place, and `.bprefab` entries route through extension point v21 `set_asset_drop_handler` to create persisted prefab instances at the cursor/origin with undo. | Surface alignment, array placement and replace-preserving-transform remain; sparse per-node `.bprefab` component overrides landed, while instance-local overrides beyond placement remain. Prefab instance placement/editing also lives in the Level Tools Prefabs section. |
 | Asset DB | `Core/asset_db.odin`: identity by `(Asset_Type, normalized source)`. `Map_DB_Entity_Desc` / `Info` carry `asset_id` plus `asset_source`; `.bmap` has an additive `ENTITY_ASSETS` section and prefab unpack preserves them. | No graph or socket asset types. Foliage species stay tool-local. |
 | Asset cooking | `Engine/src/Tools/asset_cook` is a public glTF-independent cook package (`cook_write_bmesh/bmodel/bsk/banim`, quantization, optimization, LOD, meshlets, `Cook_Model_Node`); `asset_converter` imports it and `BF_Foliage` bakes static/skeletal foliage through it. `.blevel`/`.bprefab` and cook output share `Shared/Asset_Formats/container.odin`. Runtime only reads the formats. | Location decision: the library landed under `Tools/asset_cook`, not `Shared/Asset_Cook`. |
 | Graphs | CalcUI `NodeGraph` in `BF_UI/CalcUI/src/GUI/NodeGraph`; `Graph.odin` and `Material_Graph.odin` register node catalogs and save `.bgraph` text files. Node constants are `Graph_Config_Entry` values and are editable in the node body. | Reuse this for PCG. Do not write a second graph editor, and keep constants editable in the node. |
 | Scheduler | `BF_DAG` builds a frame DAG from registered systems; exposes `parallel_for`, external job/sync nodes (`external_create/signal/reset/wait_for_system_name`) and pre-frame hooks. `Core.EDITOR_ACCESS_LEVEL_PCG` orders `BF_Editor_Level.PCGStep` after the level UI step. | PCG uses one `Editor_Job` per generator; foliage jobs attach through external nodes. Work is not submitted into the frame DAG itself. |
-| Missing systems | Splines, the PCG foundation, manual overrides, commit undo and bounded entity commit landed in `BF_Editor_Level`; prefab instances place/persist from the Level Tools panel and Asset Browser drag/drop/Place; the Prefabs section also authors `.bprefab` drafts (new/load/add node/save/unpack); the `BF_Foliage` extension landed. Runtime named-socket attachment/resolution exists (`Core/socket.odin`, `BF_GPU/Socket.odin`, `.bmodel` node tables); socket authoring/compatibility rules and editor UI do not. The `.bprefab` format, nesting, sparse per-node component overrides (Transform/Name/Asset/Bounds/Light) and unpack-to-entities exist. `Validation.odin` checks level authoring data and references; there is no build pipeline. | PCG evaluation/preview/commit/bake run in-package. Spline consumers can sample in-package. Foliage generator and static/skeletal bake landed. |
+| Missing systems | Splines, the PCG foundation, manual overrides, commit undo and bounded entity commit landed in `BF_Editor_Level`; prefab instances place/persist from the Level Tools panel and Asset Browser drag/drop/Place; the Prefabs section also authors `.bprefab` drafts (new/load/add node/save/unpack); the `BF_Foliage` extension landed. Runtime named-socket attachment/resolution exists (`Core/socket.odin`, `BF_GPU/Socket.odin`, `.bmodel` node tables), and editor socket authoring/rules land in `Sockets.odin`/`Sockets_UI.odin`; socket snapping and PCG socket assembly consumption remain. Editor-only layers land in `Layers.odin`/`Layers_UI.odin`. The `.bprefab` format, nesting, sparse per-node component overrides (Transform/Name/Asset/Bounds/Light) and unpack-to-entities exist. `Validation.odin` checks level authoring data and references; there is no collision/nav/streaming build pipeline. | PCG evaluation/preview/commit/bake run in-package. Spline consumers can sample in-package. Foliage generator and static/skeletal bake landed. |
 
 ## 3. Non-negotiable architecture corrections
 
@@ -360,7 +362,7 @@ identity of a generated item.
 
 - `BF_MapDB` continues to own entities in `.bmap`.
 - `BF_Editor_Level` writes a versioned `.blevel` next to the `.bmap`.
-- `.blevel` currently has sections 1–17: document ID state (`DOC`), active-region terrain
+- `.blevel` currently has sections 1–20: document ID state (`DOC`), active-region terrain
   (`TERRAIN`), splat (`SPLAT`), brushes with per-brush texture (`BRUSHES`), extra terrain
   regions (`REGIONS`), region metadata/brush sequence/surface rules/base heights
   (`TERRAIN_EXTRA`), per-level post override (`POST`), paged tiled-region metadata
@@ -368,13 +370,14 @@ identity of a generated item.
   (`SPLINES`), PCG generator records (`PCG_GENERATORS`), additive PCG extras
   (`PCG_GENERATOR_EXTRAS`: model asset refs and stable-ID ↔ committed entity mapping),
   prefab instance records (`PREFABS`: source path, placement transform and stable-ID ↔
-  (`PREFABS`: source path, placement transform and stable-ID ↔
   entity mapping with root flags), region names (`REGION_META`), brush face/vertex
   records (`BRUSH_FACES`), authored micro-decal records (`DECALS`: position, radius,
-  normal push, depth, strength and shoulder) and PCG manual transform overrides
+  normal push, depth, strength and shoulder), PCG manual transform overrides
   (`PCG_OVERRIDES`: stable point ID and position/rotation/scale, aligned with
-  `PCG_GENERATORS`). Planned sections: layers and other editor-only flags.
-  Add sections; do not append fields to existing sections without a version bump.
+  `PCG_GENERATORS`), owned `.slayer` paths (`SPLAT_LAYERS`), authored socket frames and
+  rules (`SOCKETS`) and editor-only layers (`LAYERS`: visibility/lock flags and
+  membership). Further editor-only flags go in new sections; do not append fields to
+  existing sections without a version bump.
 - Generator and prefab objects are authoring records in `.blevel`; they are not MapDB anchor
   entities. The level extension merges them into its Hierarchy tab for selection and
   details.
@@ -599,9 +602,10 @@ preview, then vertex/edge/face editing, then boolean CSG, then mesh/collision co
   toggle). It merges synthetic `Brushes` and `Splines` groups above MapDB rows (rebuilt on
   brush/spline signature changes); splines expand to point rows. Terrain is a MapDB node
   named `Terrain` with a `[T]` marker.
-- The level extension extends the merged tree to splines, PCG generators and prefab
-  instances (a `Prefabs` group). Rebuild on `Core.engine_mapdb_revision()` and
-  brush/spline/generator/prefab signatures.
+- The level extension extends the merged tree to splines, PCG generators, prefab
+  instances, sockets and layers (`Prefabs`, `Sockets` and `Layers` groups). Rebuild on
+  `Core.engine_mapdb_revision()` and brush/spline/generator/prefab/socket/layer signatures.
+  Objects on hidden layers are filtered out of the authoring groups.
 - Selecting an authoring row shows its details in the level tool panel; the host Inspector
   remains MapDB-only. Do not block level authoring on a host inspector-provider ABI.
 - Brush multi-select is landed; search/filter and entity/spline/generator multi-select are
@@ -611,10 +615,14 @@ preview, then vertex/edge/face editing, then boolean CSG, then mesh/collision co
   `make_asset_grid`, `make_scroll`, `make_combo_box`, `make_slider`, `make_check_box` and
   `make_text_box`. The facade has no `Make_Virtual_List`, so reach CalcUI through
   `UI_Service.get_gui` (as `Graph.odin` does) for widgets the facade has not wrapped.
-- Store layers and editor-only visibility/lock flags in `.blevel`. MapDB tags exist in
-  the internal document but are not settable through the editor ABI.
-- Per-entity visibility in the renderer is not exposed; do not promise isolate/hide
-  until `BF_Editor`/`BF_GPU` has a visibility path.
+- Layers and editor-only visibility/lock flags are landed in `.blevel` (`LAYERS`, section
+  20) with authoring-object membership, Level Tools assignment controls and a Scene
+  Hierarchy `Layers` group. Hidden layers skip overlays, brush raycasts/snaps, PCG
+  previews and hierarchy rows; hidden or locked objects reject selection and edits.
+  MapDB tags exist in the internal document but are not settable through the editor ABI.
+- Layers cover authoring objects only. Per-entity visibility in the renderer and MapDB
+  entities are not exposed; do not promise isolate/hide until `BF_Editor`/`BF_GPU` has a
+  visibility path.
 
 ## 10. Splines
 
@@ -792,19 +800,23 @@ socket hooks, `BF_GPU/Socket.odin`, cooked `.bmodel` named nodes (`Cook_Model_No
 `Core/tests_socket.odin`. A socket is a named transform on a skinned joint or static model
 node.
 
-There is still no socket authoring data model, compatibility/connection rules or editor
-UI. Do not add socket authoring, compatibility or attachment rules to this plan until such
-a data model exists. When it does, define:
+Editor socket authoring and rules have landed in `BF_Editor_Level`:
 
-- socket ID and owner object ID,
-- local transform,
-- category/tags,
-- accepted/rejected connection rules,
-- orientation/scale limits and connection limits,
-- persistence.
+- `Sockets.odin`: `LEVEL_SOCKET` stores a stable socket ID, owner authoring object ID
+  (brush, spline, generator or prefab instance), name, local position/rotation/scale,
+  category, tags, accept/reject tags, max connections and angle/scale limits.
+  `LEVEL_SOCKET_CONNECTION` and `level_socket_connection_check` validate owner validity,
+  tag rules, connection limits, axis angle limits and scale ranges; owner world-transform
+  composition resolves world position/axis for brushes, splines, generators and prefabs.
+- `Sockets_UI.odin`: the Level Tools `Sockets` section creates/deletes sockets, binds the
+  owner, edits name/category/tags/rules/limits under coalesced undo and adds/removes
+  connections; the Scene Hierarchy shows a `Sockets` group.
+- `.blevel` section 19 (`SOCKETS`) round-trips sockets and connection records; validation
+  reports invalid/duplicate IDs, missing owners, invalid scales, invalid angle/scale
+  limits and accept/reject rule conflicts.
+- Socket frames draw on overlay line layer 4 and respect layer visibility.
 
-The level editor can then visualize socket frames through overlays and provide snapping.
-PCG can consume the socket query API for assembly.
+Remaining: viewport socket snapping and PCG consumption of sockets for assembly queries.
 
 ## 15. Graph editor integration
 
@@ -829,11 +841,12 @@ properties/transforms/visibility, multi-brush delete, one replace command for
 clip/subtract result sets keyed by before/after indices and stable IDs, spline
 add/remove/edit commands (point edits, mode/width/roll changes, gizmo transforms and
 duplicates), PCG generator add/remove/edit commands (including asset and output-policy
-edits), grouped PCG generator transforms, PCG commit entity create/remove records and
+edits), grouped PCG generator transforms, PCG commit entity create/remove records,
 prefab instance add/remove/edit commands (placement recreates entities with
 reused stable IDs; edits apply transform deltas to root entities, including shared
-gizmo drags). Host multi-object translate/rotate/scale, Inspector parent/paste edits and
-authored component/system edits use grouped undo commands. Direct Geometry-mode brush
+gizmo drags), socket add/remove/edit commands and layer list changes. Host
+multi-object translate/rotate/scale, Inspector parent/paste edits and authored
+component/system edits use grouped undo commands. Direct Geometry-mode brush
 viewport drags and vertex/edge handle drags use one grouped command keyed by stable brush
 IDs. Decal stamp, clear and track drags use one undo command each; PCG commit undo removes
 created entities, restores removed stale entities through the commit hooks and restores
@@ -843,8 +856,8 @@ Remaining work:
 
 1. Keep the external-command bridge as the single interleaved stack; do not add a second
    level-owned undo stack.
-2. Future authoring edits (terrain lifecycle/resize, layers, sockets, prefab
-   per-component overrides) should use the same grouped command pattern.
+2. Future authoring edits (terrain lifecycle/resize, prefab per-component overrides) should
+   use the same grouped command pattern.
 
 Recommended command representation for extension data:
 
@@ -876,7 +889,11 @@ Landed validation checks:
   generators without model assets (`pcg_bake_no_assets`), orphan overrides and committed
   entity mappings pointing at a recycled or deleted entity,
 - prefab sources with empty/missing files, zero/invalid scales and stale entity
-  mappings.
+  mappings,
+- socket records with invalid/duplicate IDs, missing owners, invalid scales/limits or
+  conflicting accept/reject rules,
+- layer records with invalid/duplicate IDs, missing or duplicate members, or an object
+  assigned to more than one layer.
 
 The checks are GUI-free and report owned `LEVEL_VALIDATION_ISSUE` records
 (severity, stable code, message) so panel and tests use the same list. The
@@ -1084,7 +1101,7 @@ Do not describe collision/LOD/streaming generation as if it already exists.
   plus `.bSK`/`.bANIM` sway clip) under `foliage/{meshes,models,skeletons,animations}`.
 - [done] Automatic Asset Browser and Folder Tree refresh after bake through extension point v19 `refresh_asset_browser` (older hosts fall back to the manual-refresh hint).
 
-### Phase 9 — Prefabs, layers, sockets, build [partially landed]
+### Phase 9 — Prefabs, layers, sockets, build [mostly landed]
 
 - [done] Prefab file format, sparse overrides, nested prefabs and unpack-to-entities;
   unpack preserves `Asset_ID` + source.
@@ -1094,6 +1111,17 @@ Do not describe collision/LOD/streaming generation as if it already exists.
   undo; headless tests cover placement, reconciliation, persistence, transform math and undo.
 - [done] Prefab authoring UI (`Prefab_Author.odin` plus the Prefabs section draft): New Draft,
   Load, Save, node kind/name/parent/source fields, source picker, Add Node and Unpack Draft.
+- [done] Layers, visibility and lock (`Layers.odin`/`Layers_UI.odin`): `.blevel` section
+  20 records layers with visibility/lock flags and authoring-object membership; the Level
+  Tools Layers section assigns/clears the selected object, Scene Hierarchy adds a `Layers`
+  group, and hidden/locked objects are gated from overlays, picking, previews, hierarchy
+  rows, selection and edits. Undo stores before/after layer lists; validation checks IDs
+  and membership.
+- [done] Socket authoring and connection rules (`Sockets.odin`/`Sockets_UI.odin`):
+  `.blevel` section 19 records socket frames, rules and connections; the Level Tools
+  Sockets section edits them under undo, overlays draw on line layer 4, owner world
+  transforms resolve against brushes/splines/generators/prefabs and validation checks
+  references and limits.
 - [done] `.bprefab` Asset Browser drag/drop and toolbar placement through extension point v21
   `set_asset_drop_handler`; the host `.bmodel` Place path stays unchanged.
 - [done] Level validation (`Validation.odin` + Level Tools Validation section): terrain,
@@ -1103,12 +1131,14 @@ Do not describe collision/LOD/streaming generation as if it already exists.
   `Asset`, `Bounds`, `Light`) with `prefab_set_override_*` helpers, flatten/unpack
   application and `.bprefab` round-trip tests. Instance-local overrides beyond the
   placement transform remain future.
-- Layers, visibility and lock.
-- Socket authoring and queries (runtime named-socket attachment/resolution already landed;
-  authoring/compatibility/connection rules remain).
 - Collision/nav/streaming build pipeline.
+- Socket snapping and PCG socket assembly queries (runtime named-socket attachment /
+  resolution and editor authoring/rules have landed).
 
 ### Phase 10 — Editor UX: tooltips, hotkeys, panels, viewport
+
+Landed beyond the checklist below: Level Tools `Layers` and `Sockets` sections (section
+20 / 19) with tooltips, undo and Scene Hierarchy groups; see §9 and §14.
 
 Tooltips [done]:
 
@@ -1158,7 +1188,8 @@ Remaining (detailed in §21):
 ## 19. Acceptance criteria
 
 - A level opens as `.bmap` + editor-only `.blevel` and all authoring data round-trips
-  (terrain, splat, brushes, splines, PCG generators and prefab instances).
+  (terrain, splat, brushes, splines, PCG generators, prefab instances, sockets and
+  layers).
 - `.blevel` is never loaded by the runtime game build.
 - Terrain (including regions/deformation/post), splat, brushes, splines and PCG generator
   records (with assets and committed entity mappings) survive save/reload.
@@ -1187,6 +1218,11 @@ Remaining (detailed in §21):
   policies and stale committed/prefab mappings without requiring a build pipeline.
 - `.bprefab` tiles can be placed from the Asset Browser at the cursor or origin through
   the extension drop handler under undo.
+- Socket records persist with owner frames and connection rules, validate references and
+  limits, draw on overlay line layer 4 and expose connection compatibility checks.
+- Layers persist visibility/lock flags and object membership; hidden/locked authoring
+  objects are filtered from overlays, picking, previews, hierarchy rows and selection
+  without changing MapDB entity rendering.
 - Preview meshes use non-debug layered preview slots, not the terrain triangle slot.
 - No plan assumes missing modules, missing widgets or missing scheduler capabilities.
 
@@ -1228,6 +1264,9 @@ Remaining:
    controls tracked in `Plans/foliage-generator-plan.md`.
 8. Decal polish — persisted records cover the active terrain's renderer-owned decal layer;
    per-region decal layers and textured decals remain.
+9. Socket completion — viewport snapping and PCG assembly consumption of authored sockets
+   remain.
+10. Layers on MapDB entities and isolate/hide of entities need a renderer visibility path.
 
 ## 21. Editor UX remaining work
 
@@ -1297,6 +1336,9 @@ authoring; P3 hotkeys and viewport controls.
 - [done] `.bprefab` tiles are listed in the Asset Browser and place instances at the
   viewport cursor on drag/drop or at the origin from the toolbar Place button through
   extension point v21 `set_asset_drop_handler` (undoable).
+- [done] Level Tools `Layers` and `Sockets` sections: layer add/remove, name, visibility,
+  lock and Assign Selected/Clear Assignment; socket add/delete, owner binding, frame and
+  rule fields, tags and connection editing, all with tooltips and undo.
 
 ### 21.4 Geometry section
 
