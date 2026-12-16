@@ -7,7 +7,9 @@
 **UI:** `Engine/src/Modules/BF_UI` (module) + vendored CalcUI
 **Status:** current as of 2026-12-16.
 
-**Landed (2026-12-16, latest):** Spline/socket snapping, spline terrain, prefab instance overrides and hierarchy filter - `Brush_Snap.odin` adds closest-point queries from points to visible brush surfaces (Stairs via step boxes) and `level_spline_snap_point_to_mesh`; the Splines section adds `Snap Point to Brush Mesh` with a mesh snap radius. `Spline_Terrain.odin` adds deterministic corridor flattening (`level_spline_flatten_terrain`, width scale, strength, height offset, surface softness) and the Splines section exposes `Flatten Terrain to Spline` with one terrain undo command and a delta sidecar checkpoint. Socket snapping (`level_socket_snap_adjust`) aligns selected brush vertices to visible socket world positions in Geometry-mode viewport drags through new Geometry snap controls. Prefab instances now store sparse instance-local overrides (`PREFAB_OVERRIDE` kinds) in additive `.blevel` section 21 (`PREFAB_OVERRIDES`), applied on spawn/rebuild over `.bprefab` file overrides, undoable through the prefab edit command, checked by validation (`prefab_override_*` codes), and edited in the Level Tools Prefabs section for Name, Asset and Transform overrides. The Scene Hierarchy adds a case-insensitive search field that filters entity/authoring rows while preserving matching ancestors. Headless tests cover surface/spline/socket snapping, spline terrain blending and invariants, hierarchy filter matching, and prefab instance override apply/persistence/undo; `BF_Editor_Level` passes 229 tests.
+**Landed (2026-12-16, latest):** Spline terrain modes/splat painting and terrain lifecycle undo — `Spline_Terrain.odin` adds `LEVEL_SPLINE_TERRAIN_MODE` (`Flatten`/`Raise`/`Carve`) through `level_spline_apply_terrain` (one-way raise/carve toward the spline profile, preserving surface softness and delta invariants) and `level_spline_paint_splat` deterministic corridor splat painting with the same width falloff and dithering; the Splines section exposes a terrain mode combo, `Apply Spline to Terrain`, a splat layer id field and `Paint Splat to Spline` under terrain/splat undo. `Document.odin` adds deep region snapshots (`LEVEL_TERRAIN_DOC_SNAPSHOT`, bounded by `LEVEL_TERRAIN_UNDO_STATE_MAX_BYTES`, reusing matching MapDB nodes) and `Undo.odin` adds `LEVEL_UNDO_TERRAIN_STATE`; New Blank Terrain, Add/Remove/Duplicate/Resize Region and Delete Terrain now push grouped snapshot undo commands. Headless tests cover raise/carve one-way behavior, splat corridor painting and region duplicate/resize/delete/add undo-redo; `BF_Editor_Level` passes 231 tests.
+
+**Landed (2026-12-16, earlier):** Spline/socket snapping, spline terrain, prefab instance overrides and hierarchy filter - `Brush_Snap.odin` adds closest-point queries from points to visible brush surfaces (Stairs via step boxes) and `level_spline_snap_point_to_mesh`; the Splines section adds `Snap Point to Brush Mesh` with a mesh snap radius. `Spline_Terrain.odin` adds deterministic corridor flattening (`level_spline_flatten_terrain`, width scale, strength, height offset, surface softness) and the Splines section exposes `Flatten Terrain to Spline` with one terrain undo command and a delta sidecar checkpoint. Socket snapping (`level_socket_snap_adjust`) aligns selected brush vertices to visible socket world positions in Geometry-mode viewport drags through new Geometry snap controls. Prefab instances now store sparse instance-local overrides (`PREFAB_OVERRIDE` kinds) in additive `.blevel` section 21 (`PREFAB_OVERRIDES`), applied on spawn/rebuild over `.bprefab` file overrides, undoable through the prefab edit command, checked by validation (`prefab_override_*` codes), and edited in the Level Tools Prefabs section for Name, Asset and Transform overrides. The Scene Hierarchy adds a case-insensitive search field that filters entity/authoring rows while preserving matching ancestors. Headless tests cover surface/spline/socket snapping, spline terrain blending and invariants, hierarchy filter matching, and prefab instance override apply/persistence/undo; `BF_Editor_Level` passes 229 tests.
 
 **Landed (2026-12-16, earlier):** Socket authoring and layers — `BF_Editor_Level` gains `Sockets.odin`/`Sockets_UI.odin`: persisted `LEVEL_SOCKET` records (stable ID, owner authoring object, name, local position/rotation/scale, category, tags, accept/reject tags, max connections and angle/scale limits) in additive `.blevel` section 19 (`SOCKETS`), owner world-transform composition, self/connection compatibility checks, editing/selection/undo and an overlay on line layer 4. `Layers.odin`/`Layers_UI.odin`: editor-only persisted layers in section 20 (`LAYERS`) with visibility/lock flags and authoring-object membership, assign/clear controls and a Scene Hierarchy `Layers` group; hidden layers are skipped by overlays, brush raycasts/snaps, PCG previews and hierarchy rows, while hidden/locked objects reject selection and edits. Validation checks socket IDs/owners/scales/rules and layer IDs/membership; undo covers socket add/remove/edit and layer changes. Headless tests cover connection rules, owner transforms, persistence, layer gating and validation; `BF_Editor_Level` passes 222 tests.
 
@@ -246,13 +248,13 @@ greenfield "Level Editing Extension" or a new "Level Authoring SDK".
 | Gizmo | `BF_Editor` owns one gizmo with World/Local space and translate/rotate/scale modes. An extension can publish exactly one external object through `set_gizmo_object`; the host mirrors mode, space and snap settings and calls begin/update/end. Host multi-selection translates, rotates and scales all selected entities under one grouped undo command (rotate/scale pivot at the selection bounds centre). Handle size is a persisted Editor Settings > Viewport multiplier (`gizmo_size`, 0.25..4) applied through `UI_Gizmo3D_State.size`. | Brushes, spline points/whole splines, prefab instance placements and PCG generator bounds use the external gizmo. |
 | Viewport | Perspective and orthographic camera support exists in `BF_GPU`. The editor camera has a perspective free-fly mode plus fixed-axis top/front/side views with a projection picker, MMB pan and keyboard/wheel zoom. Extensions can read `active_camera_view_proj`, the viewport rect/pointer, and call `frame_bounds` / `set_camera_pose`. | Perspective pan is still ortho-only; split panes still need per-index pick/gizmo/icon providers and a renderer multi-view pass. |
 | Overlays | Layered line buffers (`overlay_layer_lines_set/clear`, layers 0–7) and layered mesh buffers (`overlay_layer_mesh_set/clear`, layers 0–7) work outside `ODIN_DEBUG`. Terrain uses mesh layer 0; brushes use mesh layer 1; splines use line layer 1 (curves, handles, point markers); PCG uses line layer 2 (points/normals/bounds) and mesh layer 2 (point markers); foliage uses mesh and line layer 3; sockets use line layer 4. | Hidden layers skip overlay output. |
-| Undo | `BF_Editor/undo.odin` is a bounded stack for MapDB entity commands, authored component/system edits and opaque extension commands. `BF_Editor_Level/Undo.odin` pushes terrain (including clear deformation and spline terrain flattening), splat, decal stamp/clear/track, brush-add, brush-remove, grouped brush properties/transforms/visibility/face edits, multi-brush delete, grouped brush replacements (clip/subtract/union/intersect/hollow), spline add/remove/edit, PCG generator add/remove/edit (including asset and output-policy edits), grouped PCG generator transforms, PCG commit entity create/remove records, prefab instance add/remove/edit (including instance-local override rebuilds), socket add/remove/edit and layer changes through `push_external_command`; shared prefab/PCG gizmo drags and viewport brush/handle drags use grouped commands keyed by stable IDs. | Terrain lifecycle/resize is not undoable yet. |
+| Undo | `BF_Editor/undo.odin` is a bounded stack for MapDB entity commands, authored component/system edits and opaque extension commands. `BF_Editor_Level/Undo.odin` pushes terrain (including clear deformation, spline corridor modes/splat painting and region lifecycle/resize snapshots), splat, decal stamp/clear/track, brush-add, brush-remove, grouped brush properties/transforms/visibility/face edits, multi-brush delete, grouped brush replacements (clip/subtract/union/intersect/hollow), spline add/remove/edit, PCG generator add/remove/edit (including asset and output-policy edits), grouped PCG generator transforms, PCG commit entity create/remove records, prefab instance add/remove/edit (including instance-local override rebuilds), socket add/remove/edit and layer changes through `push_external_command`; shared prefab/PCG gizmo drags and viewport brush/handle drags use grouped commands keyed by stable IDs. | Terrain lifecycle/resize undo uses bounded region snapshots; tiled regions are skipped and keep their existing non-undoable behavior. |
 | Asset browser | `BF_Editor/browser.odin`: one directory; `.bmodel` tiles place directly on the y = 0 plane at the cursor or at the origin from toolbar Place, and `.bprefab` entries route through extension point v21 `set_asset_drop_handler` to create persisted prefab instances at the cursor/origin with undo. | Surface alignment, array placement and replace-preserving-transform remain; sparse per-node `.bprefab` component overrides and instance-local overrides (section 21, panel edits Name/Asset/Transform) landed. Prefab instance placement/editing also lives in the Level Tools Prefabs section. |
 | Asset DB | `Core/asset_db.odin`: identity by `(Asset_Type, normalized source)`. `Map_DB_Entity_Desc` / `Info` carry `asset_id` plus `asset_source`; `.bmap` has an additive `ENTITY_ASSETS` section and prefab unpack preserves them. | No graph or socket asset types. Foliage species stay tool-local. |
 | Asset cooking | `Engine/src/Tools/asset_cook` is a public glTF-independent cook package (`cook_write_bmesh/bmodel/bsk/banim`, quantization, optimization, LOD, meshlets, `Cook_Model_Node`); `asset_converter` imports it and `BF_Foliage` bakes static/skeletal foliage through it. `.blevel`/`.bprefab` and cook output share `Shared/Asset_Formats/container.odin`. Runtime only reads the formats. | Location decision: the library landed under `Tools/asset_cook`, not `Shared/Asset_Cook`. |
 | Graphs | CalcUI `NodeGraph` in `BF_UI/CalcUI/src/GUI/NodeGraph`; `Graph.odin` and `Material_Graph.odin` register node catalogs and save `.bgraph` text files. Node constants are `Graph_Config_Entry` values and are editable in the node body. | Reuse this for PCG. Do not write a second graph editor, and keep constants editable in the node. |
 | Scheduler | `BF_DAG` builds a frame DAG from registered systems; exposes `parallel_for`, external job/sync nodes (`external_create/signal/reset/wait_for_system_name`) and pre-frame hooks. `Core.EDITOR_ACCESS_LEVEL_PCG` orders `BF_Editor_Level.PCGStep` after the level UI step. | PCG uses one `Editor_Job` per generator; foliage jobs attach through external nodes. Work is not submitted into the frame DAG itself. |
-| Missing systems | Splines (with mesh snapping, split/join and spline-driven terrain flattening), the PCG foundation, manual overrides, commit undo and bounded entity commit landed in `BF_Editor_Level`; prefab instances place/persist from the Level Tools panel and Asset Browser drag/drop/Place; the Prefabs section also authors `.bprefab` drafts (new/load/add node/save/unpack) and edits instance-local Name/Asset/Transform overrides; the `BF_Foliage` extension landed. Runtime named-socket attachment/resolution exists (`Core/socket.odin`, `BF_GPU/Socket.odin`, `.bmodel` node tables), and editor socket authoring/rules land in `Sockets.odin`/`Sockets_UI.odin`; brush viewport drags snap to socket positions, while socket snapping for other authoring objects and PCG socket assembly consumption remain. Editor-only layers land in `Layers.odin`/`Layers_UI.odin`. The `.bprefab` format, nesting, sparse per-node component overrides (Transform/Name/Asset/Bounds/Light), instance-local overrides and unpack-to-entities exist. `Validation.odin` checks level authoring data and references; there is no collision/nav/streaming build pipeline. | PCG evaluation/preview/commit/bake run in-package. Spline consumers can sample in-package. Foliage generator and static/skeletal bake landed. |
+| Missing systems | Splines (with mesh snapping, split/join and spline-driven terrain flatten/raise/carve and splat painting), the PCG foundation, manual overrides, commit undo and bounded entity commit landed in `BF_Editor_Level`; prefab instances place/persist from the Level Tools panel and Asset Browser drag/drop/Place; the Prefabs section also authors `.bprefab` drafts (new/load/add node/save/unpack) and edits instance-local Name/Asset/Transform overrides; the `BF_Foliage` extension landed. Runtime named-socket attachment/resolution exists (`Core/socket.odin`, `BF_GPU/Socket.odin`, `.bmodel` node tables), and editor socket authoring/rules land in `Sockets.odin`/`Sockets_UI.odin`; brush viewport drags snap to socket positions, while socket snapping for other authoring objects and PCG socket assembly consumption remain. Editor-only layers land in `Layers.odin`/`Layers_UI.odin`. The `.bprefab` format, nesting, sparse per-node component overrides (Transform/Name/Asset/Bounds/Light), instance-local overrides and unpack-to-entities exist. `Validation.odin` checks level authoring data and references; there is no collision/nav/streaming build pipeline. | PCG evaluation/preview/commit/bake run in-package. Spline consumers can sample in-package. Foliage generator and static/skeletal bake landed. |
 
 ## 3. Non-negotiable architecture corrections
 
@@ -701,15 +703,15 @@ uses these samples in `Spline_Terrain.odin`.
   There is no RTIN module or method. Do not plan against one.
 - `.blevel` persists terrain, splat, regions, terrain metadata, deformation base/surface
   rules and post; keep new fields in new sections or bump the version.
-- Authoring gaps remaining: terrain lifecycle/resize undo, decal per-region layers and
-  textured decals, and the §21.3/§21.6 panel and viewport leftovers. Lifecycle controls,
+- Authoring gaps remaining: decal per-region layers and textured decals, and the
+  §21.3/§21.6 panel and viewport leftovers. Lifecycle controls,
   region management, sculpt settings, splat resolution/invert, material graph binding,
   brush preview toggles and terrain-grid/collider controls have landed; the Splines
-  section now flattens the active terrain along a spline corridor with surface softness
-  and an undoable delta checkpoint.
+  section applies Flatten/Raise/Carve terrain modes and paints splat layers along a
+  spline corridor with surface softness and undoable checkpoints.
 - Keep sculpt/paint operations through `level_terrain_sculpt`, `level_splat_paint` and
-  the stroke step. Spline-driven terrain flattening has landed; further spline-driven
-  landscape operations (raise/carve modes, texture weighting) remain future work.
+  the stroke step. Spline-driven terrain flatten/raise/carve and splat-layer painting
+  have landed.
 - The Core `Level_Service_ABI` terrain queries have landed; do not expand them for splines
   or generators while PCG is in the same package.
 
@@ -863,16 +865,17 @@ component/system edits use grouped undo commands. Direct Geometry-mode brush
 viewport drags and vertex/edge handle drags use one grouped command keyed by stable brush
 IDs. Decal stamp, clear and track drags use one undo command each; PCG commit undo removes
 created entities, restores removed stale entities through the commit hooks and restores
-committed mappings and overrides. Spline terrain flattening pushes one terrain undo
-command; prefab instance-local override edits rebuild entities and push the prefab edit
-command.
+committed mappings and overrides. Spline terrain mode and splat painting push terrain and
+splat undo commands; terrain region add/remove/duplicate/resize, blank-terrain creation
+and deletion push bounded region-snapshot commands; prefab instance-local override edits
+rebuild entities and push the prefab edit command.
 
 Remaining work:
 
 1. Keep the external-command bridge as the single interleaved stack; do not add a second
    level-owned undo stack.
-2. Future authoring edits (terrain lifecycle/resize) should use the same grouped
-   command pattern.
+2. Future authoring edits should use the same grouped command pattern; terrain
+   lifecycle/resize now do so through bounded region snapshots.
 
 Recommended command representation for extension data:
 
@@ -1044,13 +1047,20 @@ Do not describe collision/LOD/streaming generation as if it already exists.
 - [done] Micro-decal API and persistent decal authoring (shoulder, Track Drag, undo,
   `.blevel` section 16 replay), per-level post override, Environment/Post/Chunks/Terrain
   panel sections, splat layers/names/base layer.
-- [done] Spline-driven terrain flattening: `level_spline_flatten_terrain` blends the active
-  terrain toward the spline height along its width with smoothstep falloff and surface
-  softness, with width/strength/offset controls and terrain undo.
-- Remaining: further spline-driven landscape operations (raise/carve, splat driving),
-  terrain lifecycle/resize undo.
-- Remaining panel gaps are in §21.3. Methods are Default/Voxel/Marching_Cubes/Dual_Contour;
-  only Default is implemented, and there is no RTIN module.
+- [done] Spline-driven terrain modes and splat painting: `level_spline_apply_terrain`
+  blends the active terrain toward the spline height along its width with smoothstep
+  falloff and surface softness for Flatten, Raise (raise-only) and Carve (carve-only)
+  modes; `level_spline_paint_splat` paints a splat layer along the corridor
+  deterministically with the same falloff. The Splines section exposes mode, width,
+  strength, offset, `Apply Spline to Terrain`, splat layer id and `Paint Splat to
+  Spline` with terrain/splat undo and a delta checkpoint for terrain modes.
+- [done] Terrain lifecycle/resize undo: `LEVEL_TERRAIN_DOC_SNAPSHOT` deep-copies regions
+  (bounded by `LEVEL_TERRAIN_UNDO_STATE_MAX_BYTES`, reusing matching MapDB nodes) and
+  `LEVEL_UNDO_TERRAIN_STATE` backs New Blank Terrain, Add/Remove/Duplicate/Resize Region
+  and Delete Terrain.
+- Remaining: further spline-driven landscape operations. Remaining panel gaps are in
+  §21.3. Methods are Default/Voxel/Marching_Cubes/Dual_Contour; only Default is
+  implemented, and there is no RTIN module.
 
 ### Phase 6 — PCG foundation [foundation landed]
 
@@ -1284,7 +1294,7 @@ Remaining:
    icons and split viewports. Tracked in §21.
 5. Spline authoring completion — only branching/connected networks remain (mesh snapping,
    split/join, local transform/parent/tags UI and multi-point group selection landed;
-   spline-driven terrain flattening landed in Phase 5).
+   spline-driven terrain flatten/raise/carve modes and splat painting landed in Phase 5).
 6. PCG completion — `parallel_for` point batching and per-point asset preview
    thumbnails (asset baking landed).
 7. Foliage polish — automatic Asset Browser refresh after bake landed; additional
