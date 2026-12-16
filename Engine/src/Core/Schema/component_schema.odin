@@ -271,4 +271,14 @@ component_schema_register_builtins :: proc(registry: ^Component_Schema_Registry)
 			Core.component_field_f32("look_pitch", "Look Pitch", 0, -1.5, 1.5, 0.01),
 		},
 	})
+
+	component_schema_register(registry, Core.Component_Schema{
+		key = "script",
+		display_name = "Script",
+		category = "Scripting",
+		ecs_name = "Script",
+		fields = []Core.Component_Field_Desc {
+			Core.component_field_string("graph_path", "Graph Path", .String, ""),
+		},
+	})
 }

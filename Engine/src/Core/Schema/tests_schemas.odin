@@ -19,7 +19,7 @@ schema_registry_registers_builtins_and_archetype :: proc(t: ^testing.T) {
 	testing.expect(t, schema_registry_init(&registry, context.allocator))
 	defer schema_registry_destroy(&registry)
 
-	for key in ([]string{"transform", "replication", "render_model", "light", "camera", "spring_arm", "character_mover", "character_move_intent"}) {
+	for key in ([]string{"transform", "replication", "render_model", "light", "camera", "spring_arm", "character_mover", "character_move_intent", "script"}) {
 		testing.expectf(t, component_schema_find(&registry.components, key) != nil, "missing component schema %s", key)
 	}
 	render_model := component_schema_find(&registry.components, "render_model")
