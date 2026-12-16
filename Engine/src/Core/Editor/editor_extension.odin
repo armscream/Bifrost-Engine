@@ -6,7 +6,7 @@ import UI "../UI"
 import Core ".."
 
 EDITOR_EXTENSION_POINT_SERVICE_NAME :: "BF_Editor.ExtensionPoint"
-EDITOR_EXTENSION_POINT_VERSION      :: u32(16)
+EDITOR_EXTENSION_POINT_VERSION      :: u32(18)
 
 @(private)
 editor_extension_point :: proc() -> ^Editor_Extension_Point {
@@ -97,6 +97,8 @@ Editor_Gizmo_Object_Begin :: proc "c" (user: rawptr)
 Editor_Gizmo_Object_Update :: proc "c" (user: rawptr, state: ^UI.UI_Gizmo3D_State)
 
 Editor_Gizmo_Object_End :: proc "c" (user: rawptr)
+
+Editor_Cancel_Action :: proc "c" (user: rawptr)
 
 Editor_Pick_Provider :: proc "c" (
 	user: rawptr,
@@ -229,5 +231,14 @@ Editor_Extension_Point :: struct {
 		instance: rawptr,
 		entity_index: u32,
 		system_key: Editor_String,
+	) -> bool,
+
+	// set_cancel_handler registers one extension callback for Escape. The editor
+	// cancels its own drags first, then forwards so extension-owned strokes and
+	// gizmo edits can roll back too.
+	set_cancel_handler: proc "c" (
+		instance: rawptr,
+		user: rawptr,
+		callback: Editor_Cancel_Action,
 	) -> bool,
 }

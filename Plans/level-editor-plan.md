@@ -7,7 +7,9 @@
 **UI:** `Engine/src/Modules/BF_UI` (module) + vendored CalcUI
 **Status:** current as of 2026-12-15.
 
-**Landed (2026-12-15, latest):** Brush face editing and hollow — the Geometry section adds a face selector plus per-face material, planar UV axes/scale/offset/rotation and flag fields for the single selected brush, edited through the coalesced brush undo session (`level_brush_face_index_by_id` resolves stable face IDs). `level_brush_hollow` subtracts a plane-inset inner solid from a convex brush into convex wall pieces while preserving outer face metadata; Stairs is reported unsupported. The Geometry section adds Hollow Brush with a wall thickness field and grouped replace undo. Headless tests cover face lookup, hollow shell volume and metadata, invalid/unsupported hollow input, and hollow undo/redo. Remaining brush work: vertex/edge editing, extrude/inset, primitive viewport editing and mesh/collision output.
+**Landed (2026-12-15, latest):** Editor viewport and hotkey UX — `BF_Editor` adds configurable focus/frame (`F`/`Home`), camera-view (numpad perspective/top/front/side), gizmo space (`Ctrl+G`), pivot (`Period`), select-all (`Ctrl+A`) and Escape-cancel bindings, broadens the shortcut parser to punctuation, numpad and F13–F24, and refreshes Edit menu accelerator labels from the current bindings. The viewport overlay gains a second row for gizmo World/Local space and the translation pivot (bounds centre/origin), middle-mouse pan now works in perspective, and Editor Settings gains a Viewport section persisting camera speed, mouse sensitivity and rotate/scale snap intervals in `editor.toml` `[viewport]`. Escape rolls back entity body/gizmo drags and drops the open transform undo command; editor extension point v18 adds `set_cancel_handler`, and `BF_Editor_Level` registers a handler that cancels sculpt/splat strokes and brush/spline gizmo drags plus terrain brush radius/strength/tool hotkeys (`[`/`]`, `Shift+[`/`Shift+]`, `B`/`Shift+B`). `BF_Editor` hotkey parser tests and the full 175-test level suite pass.
+
+**Landed (2026-12-15, earlier):** Brush face editing and hollow — the Geometry section adds a face selector plus per-face material, planar UV axes/scale/offset/rotation and flag fields for the single selected brush, edited through the coalesced brush undo session (`level_brush_face_index_by_id` resolves stable face IDs). `level_brush_hollow` subtracts a plane-inset inner solid from a convex brush into convex wall pieces while preserving outer face metadata; Stairs is reported unsupported. The Geometry section adds Hollow Brush with a wall thickness field and grouped replace undo. Headless tests cover face lookup, hollow shell volume and metadata, invalid/unsupported hollow input, and hollow undo/redo. Remaining brush work: vertex/edge editing, extrude/inset, primitive viewport editing and mesh/collision output.
 
 **Landed (2026-12-15, earlier):** Terrain authoring panel completion (§21.3) —
 `Level Tools` now exposes terrain lifecycle (`New Blank Terrain`, undoable
@@ -1013,9 +1015,10 @@ Configurable hotkeys [done]:
 
 Remaining (detailed in §21):
 
-- [ ] Menu accelerator labels and per-debug-view popup row tooltips.
-- [ ] Focus/frame, camera-view, gizmo-space/pivot/grid, terrain-brush and Escape-cancel
-  hotkeys; broader key parser.
+- [done] Menu accelerator labels driven by the current bindings; per-debug-view popup row
+  tooltips remain.
+- [done] Focus/frame, camera-view, gizmo-space/pivot, terrain-brush and Escape-cancel hotkeys;
+  broader punctuation/numpad/F13–F24 key parser. Grid toggle remains.
 - [ ] Remaining terrain, splat and geometry authoring controls.
 - [x] Inspector light editing (builtin `light` component schema plus MapDB legacy-component
   bridge; add/set/get/remove and streaming covered by tests).
@@ -1096,8 +1099,8 @@ controls.
 
 - [done] Viewport overlay: projection combo, the View/debug-view button (now shows the active
   view name and updates when the debug view changes externally), the Transform combo, the
-  Snap combo (states the menu only sets the translate step and Ctrl snaps with fixed
-  rotation/scale defaults), and Culling Bounds Freeze.
+  Snap combo (sets the translate step; Ctrl snaps and rotation/scale intervals live in
+  Editor Settings > Viewport), the gizmo space/pivot row, and Culling Bounds Freeze.
 - [done] Menu items (Project, Edit, Asset, Tools), Tools visibility checkboxes, Play (no
   rebuild), Reset Layout, and Asset Browser filter/Place/Refresh controls.
 - [done] Corrected misleading labels: the `.bmat` button now says `Pick Terrain Base Colour...`
@@ -1107,15 +1110,20 @@ controls.
 - Newly added controls keep the same ABI path (`set_tooltip`, cloned text).
 - Remaining nice-to-have: per-debug-view popup row tooltips.
 
-### 21.2 Hotkeys still to add or fix
+### 21.2 Hotkeys still to add or fix [mostly landed]
 
-- Focus/frame selection and frame-all.
-- Camera-view shortcuts (perspective/Top/Front/Side) and debug-view/mode shortcuts.
-- Gizmo space (World/Local), pivot mode and grid toggle.
-- Terrain brush selection and brush size/strength (`[` / `]`).
-- Escape to cancel a gizmo drag or terrain stroke.
-- Menu accelerator labels driven by the current binding.
-- Broaden the parser to punctuation and numpad keys, or correct the on-screen hint.
+- [done] Focus/frame selection (`F`) and frame-all (`Home`).
+- [done] Camera-view shortcuts (numpad perspective/Top/Front/Side); debug-view next/prev/off
+  remain the existing Core F1/F2/F3 bindings and are not editor-configurable yet.
+- [done] Gizmo space World/Local toggle (`Ctrl+G`) and translation pivot toggle (`Period`).
+  Grid toggle remains.
+- [done] Terrain brush cycling (`B` / `Shift+B`) and radius/strength (`[` / `]`,
+  `Shift+[` / `Shift+]`).
+- [done] Escape cancels entity body/gizmo drags, terrain and splat strokes, and brush/spline
+  gizmo drags through extension point v18 `set_cancel_handler`.
+- [done] Edit menu accelerator labels follow the current bindings and relayout on change.
+- [done] Parser supports punctuation, numpad keys and F13–F24.
+- Remaining: grid toggle and configurable debug-view shortcuts.
 
 ### 21.3 Level Tools panel — terrain authoring [mostly landed]
 
@@ -1200,20 +1208,21 @@ controls.
 - [done] Show the active debug-view name on the View button, mirror external debug-view
   changes back into the label, and tooltip the overlay controls (projection, View,
   transform, snap, Culling Bounds freeze). Per-debug-view popup row tooltips remain.
-- Gizmo space World/Local toggle (`gizmo_space` currently fixed World).
-- Pivot mode choice (currently the selection bounds centre).
-- Multi-selection rotate/scale currently affects only the primary; extend to all and
-  indicate it.
-- Rotate/scale snap intervals (`snap_rotate_deg`, `snap_scale` exist in editor state with
-  defaults 15 / 0.1; no UI).
-- Gizmo size control.
-- Focus/frame-selected and frame-all; on-screen camera hints.
-- Perspective pan (ortho-only today).
-- Camera speed and mouse sensitivity settings (fixed 12.0 / 0.003). Camera movement keys
-  are now configurable `.Camera` hotkey rows; wheel zoom is landed.
-- Selection: marquee/box select, select-all, overlap cycling, hierarchy multi-select and
-  isolate/hide.
-- Viewport context menu (delete/duplicate/visibility).
+- [done] Gizmo space World/Local toggle in the overlay second row (and `Ctrl+G`).
+- [done] Translation pivot choice (bounds centre or object origin) in the overlay and
+  `Period` toggle. Rotation/scale still pivot at the entity origin.
+- [done] Rotate/scale snap intervals in Editor Settings > Viewport, persisted in
+  `editor.toml` `[viewport]` (defaults 15 degrees / 0.1).
+- [done] Focus/frame-selected and frame-all hotkeys; on-screen camera hints remain.
+- [done] Perspective middle-mouse pan (orthographic pan remains).
+- [done] Camera speed and mouse sensitivity settings in Editor Settings > Viewport,
+  persisted in `editor.toml` `[viewport]`; camera movement keys stay configurable
+  `.Camera` hotkey rows and wheel zoom is landed.
+- [done] Select-all (`Ctrl+A`). Remaining selection work: marquee/box select, overlap
+  cycling, hierarchy multi-select and isolate/hide.
+- Remaining: multi-selection rotate/scale across all selected objects, gizmo size control,
+  on-screen camera hints, selection marquee/cycling/isolate and a viewport context menu
+  (delete/duplicate/visibility).
 
 ### 21.7 Scene object icons (viewport and hierarchy) [foundation landed]
 
