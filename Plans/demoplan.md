@@ -267,6 +267,9 @@ To make characters and cameras component/system-based and editor-visible:
     `Character_Mover` + `Transform`; `Character_Movement` consumes
     `Character_Move_Intent` + `Character_Mover`)
   - execution stage (`.Update` / `.FixedUpdate` / `.PostUpdate`)
+  - execution domain (`.Game` / `.Editor` / `.Any`); game-only entity systems and
+    their ECS stage runners mark `.Game` so the scheduler omits them from
+    editor builds (PIE still includes them)
   - map-scope defaults
   - runtime binding to a scheduler system registered for that key; modules
     register their schema entries and systems at load time
@@ -934,10 +937,12 @@ sections + generated system sections:
     world, not an empty listen-server local client world.
   - `CCdemo` boots, terrain collides, multiple Ch36 characters stream/spawn
     as ECS entities.
-  - Ch36 characters play the `Idle` clip while stationary and switch to the
-    `Run` (walk) clip while moving (horizontal speed threshold ignores settling
+  - Ch36 characters hold the `Run` clip's frame 0 paused while stationary
+    (the cooked `Idle.bANIM` is a static T-pose rest pose) and play the `Run`
+    (walk) clip while moving (horizontal speed threshold ignores settling
     jitter; the clip playback rate scales with horizontal speed within the
-    configured limits).
+    configured limits). Stationary characters do not inherit horizontal drift
+    from ground-snap sliding on sloped terrain.
   - client can take control of a character; controls do nothing when not
     possessed.
   - WASD moves the possessed character on terrain, character rotates to
@@ -1139,4 +1144,20 @@ tool visibility, travel-busy hide) and Core/BF_DAG/BF_MapDB tests landed.
   -define:ODIN_TEST_THREADS=1` (6 tests), BF_GPU hidden-bone test,
   `./rune.exe build DEBUG`, and menu/gameplay captures pass; Ch36 characters
   animate with the walking clip and AI characters show health bars.
-- **Next:** none — stage 12 verified.
+- **Stage 12 revision — control release, slope drift, editor domain gating: done.**
+  `BF_Input` now clears latched raw key/mouse levels on `Window_Focus_Lost` and
+  `BF_GPU` forwards key-up events even when UI keyboard capture starts between
+  press and release, so actions cannot stick after a press. `Character_Movement`
+  locks horizontal position when movement intent is zero so downward ground-snap
+  sliding along sloped terrain no longer drifts or keeps `Run` active after input
+  release; a sloped-terrain regression test covers stationary capsules. Demo
+  animation explicitly anchors and pauses `Run` at frame 0 while idle (`Idle.bANIM`
+  is a static T-pose). ECS schema systems and stage runners mark `.Game` so AI
+  movement systems are skipped in editor builds until PIE, matching the DAG domain
+  filter; `Project.DemoAnimation` remains `.Any` so editor previews show the
+  standing pose. WASD project axes remain inverted relative to raw `BF_Input`
+  levels, health bars/first-person head hiding and the Play -> Maps menu flow are
+  unchanged. Added BF_Input focus-loss and BF_ECS slope regression tests; BF_Input
+  (10), BF_ECS (23), Project (6) tests, BF_GPU/Project checks, and Debug capture
+  pass. Fixes the lingering movement / always-running-animation failure.
+- **Next:** none — stage 12 revision verified.

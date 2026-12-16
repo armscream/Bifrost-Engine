@@ -29,12 +29,19 @@ on_init :: proc() {
 	if !Engine.bind_entity_system_runtime("ai_wander", "Project.AIWander", ai_wander_execute) {
 		log.warn("[Project] failed to bind ai_wander entity system runtime")
 	}
+	project_demo_animation_init()
+	if !Core.engine_register_system(
+		"Project.DemoAnimation",
+		project_demo_animation_system,
+		Core.System_Info{stage = .PreRender, domain = .Any},
+	) {
+		log.warn("[Project] failed to register Project.DemoAnimation")
+	}
 	when !RUN_EDITOR {
 		project_demo_input_init()
 		project_demo_hud_init()
 		project_demo_map_init()
 		project_main_menu_init()
-		project_demo_animation_init()
 
 		if !Core.engine_register_system(
 			"Project.PlayerInput",
@@ -42,13 +49,6 @@ on_init :: proc() {
 			Core.System_Info{stage = .PreUpdate, domain = .Game},
 		) {
 			log.warn("[Project] failed to register Project.PlayerInput")
-		}
-		if !Core.engine_register_system(
-			"Project.DemoAnimation",
-			project_demo_animation_system,
-			Core.System_Info{stage = .PreRender, domain = .Game},
-		) {
-			log.warn("[Project] failed to register Project.DemoAnimation")
 		}
 		if !Core.engine_register_system(
 			"Project.DemoHUD",
@@ -96,7 +96,7 @@ on_shutdown :: proc() {
 		project_main_menu_shutdown()
 		project_demo_shutdown()
 		project_demo_hud_shutdown()
-		project_demo_animation_shutdown()
 	}
+	project_demo_animation_shutdown()
 	project_ai_wander_destroy()
 }

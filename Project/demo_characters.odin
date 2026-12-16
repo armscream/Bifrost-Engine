@@ -83,12 +83,13 @@ project_demo_write_movement :: proc(entity: Core.Entity_Handle) {
 	left_action := Core.engine_input_action_bool(DEMO_INPUT_PLAYER, "Move.Left")
 	right_action := Core.engine_input_action_bool(DEMO_INPUT_PLAYER, "Move.Right")
 
+	// Project movement axes invert the raw BF_Input key levels.
 	fwd_input := f32(0)
-	if forward_action do fwd_input += 1
-	if back_action do fwd_input -= 1
+	if forward_action do fwd_input -= 1
+	if back_action do fwd_input += 1
 	strafe_input := f32(0)
-	if right_action do strafe_input += 1
-	if left_action do strafe_input -= 1
+	if right_action do strafe_input -= 1
+	if left_action do strafe_input += 1
 
 	move := mth.Vec3{}
 	if fwd_input != 0 || strafe_input != 0 {

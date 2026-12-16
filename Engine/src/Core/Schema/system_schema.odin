@@ -180,7 +180,7 @@ system_schema_register_builtins :: proc(registry: ^System_Schema_Registry) {
 		default_enabled = true,
 		required_components = []string{"transform", "character_mover", "character_move_intent"},
 		stage = .Update,
-		domain = .Any,
+		domain = .Game,
 		map_scope_include = []string{"CCdemo"},
 		runtime_system = "BF_ECS.CharacterMovement",
 		fields = []Core.Component_Field_Desc {
@@ -195,7 +195,7 @@ system_schema_register_builtins :: proc(registry: ^System_Schema_Registry) {
 		default_enabled = true,
 		required_components = []string{"transform"},
 		stage = .PostUpdate,
-		domain = .Any,
+		domain = .Game,
 		map_scope_include = []string{"CCdemo"},
 		runtime_system = "BF_ECS.CameraRig",
 		fields = []Core.Component_Field_Desc {},
@@ -208,7 +208,7 @@ system_schema_register_builtins :: proc(registry: ^System_Schema_Registry) {
 		default_enabled = true,
 		required_components = []string{"transform", "character_mover", "character_move_intent"},
 		stage = .Update,
-		domain = .Any,
+		domain = .Game,
 		map_scope_include = []string{"CCdemo"},
 		runtime_system = "Project.AIWander",
 		fields = []Core.Component_Field_Desc {
@@ -228,7 +228,7 @@ system_schema_register_builtins :: proc(registry: ^System_Schema_Registry) {
 		default_enabled = true,
 		required_components = []string{"transform"},
 		stage = .Update,
-		domain = .Any,
+		domain = .Game,
 		map_scope_include = []string{"CCdemo"},
 		runtime_system = "BF_ECS.EntitySpawner",
 		fields = []Core.Component_Field_Desc {
