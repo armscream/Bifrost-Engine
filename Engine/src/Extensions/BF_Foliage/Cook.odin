@@ -83,6 +83,7 @@ foliage_cook_material_submeshes :: proc(
 	rig: ^Foliage_Rig,
 	lod_limit: int,
 	allocator: mem.Allocator,
+	cancel: ^b32 = nil,
 ) -> (
 	submeshes: [dynamic]cook.Cook_Submesh,
 	model_meshes: [dynamic]cook.Cook_Model_Mesh,
@@ -97,6 +98,7 @@ foliage_cook_material_submeshes :: proc(
 	if lod_count <= 0 do return nil, nil, bound_min, bound_max, 0, 0, false
 
 	for material_index in 0 ..< FOLIAGE_MATERIAL_COUNT {
+		if foliage_generation_cancelled(cancel) do break
 		total_vertices := 0
 		for lod_index in 0 ..< lod_count {
 			total_vertices += len(generation.lods[lod_index].submeshes[material_index].vertices)
@@ -397,11 +399,16 @@ foliage_cook_bake :: proc(
 	mesh_path, model_path, skeleton_path, animation_path: string,
 	model_name, mesh_source, skeleton_source: string,
 	allocator: mem.Allocator = context.allocator,
+	cancel: ^b32 = nil,
 ) -> Foliage_Bake_Result {
 	result: Foliage_Bake_Result
 	old_allocator := context.allocator
 	context.allocator = allocator
 	defer context.allocator = old_allocator
+	if foliage_generation_cancelled(cancel) {
+		foliage_cook_set_error(&result, "cancelled", allocator)
+		return result
+	}
 	if species == nil || generation == nil || !generation.ok {
 		foliage_cook_set_error(&result, "no valid foliage generation", allocator)
 		return result
@@ -430,11 +437,15 @@ foliage_cook_bake :: proc(
 	if !species.output.write_lods do lod_limit = 1
 	submeshes, model_meshes, bound_min, bound_max, vertex_count, triangle_count, built :=
 		foliage_cook_material_submeshes(
-			species, generation, skinned, &rig, lod_limit, allocator,
+			species, generation, skinned, &rig, lod_limit, allocator, cancel,
 		)
 	defer {
 		foliage_cook_free_submeshes(&submeshes, allocator)
 		if model_meshes != nil do delete(model_meshes)
+	}
+	if foliage_generation_cancelled(cancel) {
+		foliage_cook_set_error(&result, "cancelled", allocator)
+		return result
 	}
 	if !built {
 		foliage_cook_set_error(&result, "foliage geometry is empty", allocator)
@@ -453,6 +464,10 @@ foliage_cook_bake :: proc(
 		ap_local = Core.DEFAULT_ASSET_PIPELINE_SETTINGS
 		ap = &ap_local
 	}
+	if foliage_generation_cancelled(cancel) {
+		foliage_cook_set_error(&result, "cancelled", allocator)
+		return result
+	}
 	write := cook.cook_write_bmesh(mesh_path, submeshes[:], ap, skinned)
 	if !write.ok {
 		foliage_cook_set_error(&result, write.message, allocator)
@@ -462,6 +477,10 @@ foliage_cook_bake :: proc(
 	model_name_effective := len(model_name) > 0 ? model_name : species.output.name
 	if len(model_name_effective) == 0 do model_name_effective = "foliage"
 	skeleton_ref := ""
+	if foliage_generation_cancelled(cancel) {
+		foliage_cook_set_error(&result, "cancelled", allocator)
+		return result
+	}
 	if skinned {
 		if source := cook.cook_write_bsk(skeleton_path, cook.Cook_Skeleton {
 			name   = model_name_effective,
@@ -484,6 +503,10 @@ foliage_cook_bake :: proc(
 		}
 	}
 
+	if foliage_generation_cancelled(cancel) {
+		foliage_cook_set_error(&result, "cancelled", allocator)
+		return result
+	}
 	model_ok, model_msg := cook.cook_write_bmodel(
 		model_path,
 		model_name_effective,
@@ -539,11 +562,16 @@ foliage_cook_write_part :: proc(
 	mesh_path, model_path, model_name, mesh_source, skeleton_ref: string,
 	ap: ^Core.Asset_Pipeline_Settings,
 	allocator: mem.Allocator,
+	cancel: ^b32 = nil,
 ) -> Foliage_Part_Cook_Result {
 	result: Foliage_Part_Cook_Result
 	old_allocator := context.allocator
 	context.allocator = allocator
 	defer context.allocator = old_allocator
+	if foliage_generation_cancelled(cancel) {
+		result.message = strings.clone("cancelled", allocator)
+		return result
+	}
 	if species == nil || generation == nil || !generation.ok {
 		result.message = strings.clone("no valid foliage generation", allocator)
 		return result
@@ -553,10 +581,16 @@ foliage_cook_write_part :: proc(
 		return result
 	}
 	submeshes, model_meshes, bound_min, bound_max, vertex_count, triangle_count, built :=
-		foliage_cook_material_submeshes(species, generation, skinned, rig, lod_limit, allocator)
+		foliage_cook_material_submeshes(
+			species, generation, skinned, rig, lod_limit, allocator, cancel,
+		)
 	defer {
 		foliage_cook_free_submeshes(&submeshes, allocator)
 		if model_meshes != nil do delete(model_meshes)
+	}
+	if foliage_generation_cancelled(cancel) {
+		result.message = strings.clone("cancelled", allocator)
+		return result
 	}
 	if !built {
 		result.message = strings.clone("foliage geometry is empty", allocator)
@@ -600,11 +634,16 @@ foliage_cook_bake_split :: proc(
 	skeleton_path, animation_path: string,
 	model_name, trunk_mesh_source, branch_mesh_source, skeleton_source: string,
 	allocator: mem.Allocator = context.allocator,
+	cancel: ^b32 = nil,
 ) -> Foliage_Bake_Result {
 	result: Foliage_Bake_Result
 	old_allocator := context.allocator
 	context.allocator = allocator
 	defer context.allocator = old_allocator
+	if foliage_generation_cancelled(cancel) {
+		foliage_cook_set_error(&result, "cancelled", allocator)
+		return result
+	}
 	if species == nil || generation == nil || !generation.ok {
 		foliage_cook_set_error(&result, "no valid foliage generation", allocator)
 		return result
@@ -644,6 +683,10 @@ foliage_cook_bake_split :: proc(
 	model_name_effective := len(model_name) > 0 ? model_name : species.output.name
 	if len(model_name_effective) == 0 do model_name_effective = "foliage"
 	skeleton_ref := ""
+	if foliage_generation_cancelled(cancel) {
+		foliage_cook_set_error(&result, "cancelled", allocator)
+		return result
+	}
 	if skinned {
 		if source := cook.cook_write_bsk(skeleton_path, cook.Cook_Skeleton {
 			name   = model_name_effective,
@@ -675,14 +718,22 @@ foliage_cook_bake_split :: proc(
 	}
 
 	if !trunk_reused {
-		part_generation := foliage_generate_part(species, .Trunk, allocator)
+		if foliage_generation_cancelled(cancel) {
+			foliage_cook_set_error(&result, "cancelled", allocator)
+			return result
+		}
+		part_generation := foliage_generate_part(species, .Trunk, allocator, cancel)
 		defer foliage_generation_free(&part_generation, allocator)
+		if foliage_generation_cancelled(cancel) {
+			foliage_cook_set_error(&result, "cancelled", allocator)
+			return result
+		}
 		name_buf: [256]u8
 		part_name := fmt.bprintf(name_buf[:], "%s_trunk", model_name_effective)
 		part := foliage_cook_write_part(
 			species, &part_generation, skinned, &rig, lod_limit,
 			trunk_mesh_path, trunk_model_path, part_name, trunk_mesh_source, skeleton_ref,
-			ap, allocator,
+			ap, allocator, cancel,
 		)
 		defer foliage_part_cook_result_destroy(&part, allocator)
 		if !part.ok {
@@ -701,14 +752,22 @@ foliage_cook_bake_split :: proc(
 	}
 
 	if !branch_reused {
-		part_generation := foliage_generate_part(species, .Branch, allocator)
+		if foliage_generation_cancelled(cancel) {
+			foliage_cook_set_error(&result, "cancelled", allocator)
+			return result
+		}
+		part_generation := foliage_generate_part(species, .Branch, allocator, cancel)
 		defer foliage_generation_free(&part_generation, allocator)
+		if foliage_generation_cancelled(cancel) {
+			foliage_cook_set_error(&result, "cancelled", allocator)
+			return result
+		}
 		name_buf: [256]u8
 		part_name := fmt.bprintf(name_buf[:], "%s_branch", model_name_effective)
 		part := foliage_cook_write_part(
 			species, &part_generation, skinned, &rig, lod_limit,
 			branch_mesh_path, branch_model_path, part_name, branch_mesh_source, skeleton_ref,
-			ap, allocator,
+			ap, allocator, cancel,
 		)
 		defer foliage_part_cook_result_destroy(&part, allocator)
 		if !part.ok {

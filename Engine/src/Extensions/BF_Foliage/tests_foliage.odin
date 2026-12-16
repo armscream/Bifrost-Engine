@@ -3,12 +3,14 @@
 // skeletal cook output.
 package BF_Foliage
 
+import "base:runtime"
 import "core:math"
 import "core:mem"
 import "core:os"
 import "core:path/filepath"
 import "core:strings"
 import "core:testing"
+import "core:time"
 
 import Core "../../Core"
 import CoreEditor "../../Core/Editor"
@@ -396,6 +398,106 @@ test_foliage_skeleton_is_deterministic :: proc(t: ^testing.T) {
 		testing.expect(t, fourth.segments[0].id != first.segments[0].id, "seed changes IDs")
 		testing.expect(t, fourth.segments[0].end != first.segments[0].end, "seed changes growth")
 	}
+}
+
+@(test)
+test_foliage_generation_cancellation :: proc(t: ^testing.T) {
+	species := foliage_species_default(.Tree, context.allocator)
+	defer foliage_species_free(&species, context.allocator)
+	cancel: b32 = true
+	generation := foliage_generate(&species, context.allocator, &cancel)
+	defer foliage_generation_free(&generation, context.allocator)
+	testing.expect(t, generation.cancelled)
+	testing.expect(t, !generation.ok)
+	testing.expect_value(t, len(generation.skeleton.segments), 0)
+	testing.expect_value(t, len(generation.lods), 0)
+}
+
+@(test)
+test_foliage_generation_stats_and_budget :: proc(t: ^testing.T) {
+	species := foliage_species_default(.Tree, context.allocator)
+	defer foliage_species_free(&species, context.allocator)
+	start := time.tick_now()
+	generation := foliage_generate(&species, context.allocator)
+	elapsed_ms := time.duration_milliseconds(time.tick_diff(start, time.tick_now()))
+	defer foliage_generation_free(&generation, context.allocator)
+	testing.expect(t, generation.ok)
+	testing.expect(t, generation.stats.memory_bytes > 0)
+	testing.expect_value(t, generation.stats.memory_bytes, foliage_generation_memory_bytes(&generation))
+	testing.expect(t, generation.stats.generation_ns >= 0)
+	testing.expect(t, elapsed_ms < 5000, "default tree generation stays within the benchmark budget")
+
+	single_lod := species
+	single_lod.lod.count = 1
+	generation_single := foliage_generate(&single_lod, context.allocator)
+	defer foliage_generation_free(&generation_single, context.allocator)
+	testing.expect(t, generation_single.ok)
+	testing.expect(
+		t, generation_single.stats.memory_bytes < generation.stats.memory_bytes,
+		"fewer LODs allocate less geometry memory",
+	)
+}
+
+@(test)
+test_foliage_job_snapshot_generate_and_cancel :: proc(t: ^testing.T) {
+	heap := runtime.heap_allocator()
+	species := foliage_species_default(.Tree, context.allocator)
+	defer foliage_species_free(&species, context.allocator)
+
+	job: Foliage_Job
+	job.kind = .Generate
+	job.species = foliage_species_clone(&species, heap)
+	job.editor.cancel = false
+	foliage_job_execute(&job)
+	testing.expect(t, job.have_generation)
+	testing.expect(t, job.generation.ok)
+	testing.expect(t, job.elapsed_ms >= 0)
+	foliage_job_reset(&job)
+	testing.expect_value(t, len(job.species.name), 0)
+	testing.expect_value(t, len(job.generation.lods), 0)
+
+	cancelled_bake: Foliage_Job
+	cancelled_bake.kind = .Bake
+	cancelled_bake.species = foliage_species_clone(&species, heap)
+	cancelled_bake.editor.cancel = true
+	foliage_job_execute(&cancelled_bake)
+	testing.expect(t, cancelled_bake.cancelled)
+	testing.expect(t, !cancelled_bake.have_bake)
+	foliage_job_reset(&cancelled_bake)
+}
+
+@(test)
+test_foliage_job_bake_context_and_execute :: proc(t: ^testing.T) {
+	heap := runtime.heap_allocator()
+	species := foliage_species_default(.Tree, context.allocator)
+	defer foliage_species_free(&species, context.allocator)
+	species.lod.count = 2
+	delete(species.output.name, context.allocator)
+	species.output.name = strings.clone("bf_foliage_job_bake", context.allocator)
+
+	temp_dir, temp_err := os.temp_directory(context.allocator)
+	if temp_err != nil do testing.fail_now(t, "no temp directory")
+	defer delete(temp_dir, context.allocator)
+	asset_root, join_err := filepath.join({temp_dir, "bf_foliage_job_bake"}, context.allocator)
+	if join_err != nil do testing.fail_now(t, "could not build temp asset root")
+	defer delete(asset_root, context.allocator)
+	defer _ = os.remove_all(asset_root)
+
+	job: Foliage_Job
+	job.kind = .Bake
+	job.species = foliage_species_clone(&species, heap)
+	testing.expect(
+		t, foliage_bake_context_init(&job.bake, &job.species, asset_root, heap),
+		"bake context resolves paths",
+	)
+	job.editor.cancel = false
+	foliage_job_execute(&job)
+	testing.expect(t, !job.cancelled)
+	testing.expect(t, job.have_bake)
+	testing.expect(t, job.bake_result.ok)
+	testing.expect(t, os.exists(job.bake.mesh_path), "job bake writes the mesh")
+	testing.expect(t, os.exists(job.bake.model_path), "job bake writes the model")
+	foliage_job_reset(&job)
 }
 
 @(test)

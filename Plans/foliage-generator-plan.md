@@ -5,9 +5,31 @@
 **Owner:** new `Engine/src/Extensions/BF_Foliage` extension
 **Consumes:** `BF_Editor`, `BF_UI`/CalcUI, `BF_GPU`, BF_DAG external jobs
 **Status:** current as of 2026-12-16. Phases 0–7 core path, the dedicated foliage
-editor viewport, split trunk/branch output, variant comparison with parameter locks
-and `.bspecies` schema v2 migration are landed; remaining work is listed below.
+editor viewport, split trunk/branch output, variant comparison with parameter locks,
+`.bspecies` schema v2 migration, and cancellable background generation/bake jobs
+are landed; remaining work is listed below.
 **Revised (2026-12-16):** SpeedTree Modeler-style UX: a dedicated foliage editor viewport mode (close-up framing, ground plane, restores the previous level view on exit) and a toggle for separate trunk/branch meshes that variations can reuse.
+**Landed (2026-12-16):** cancellable background generation/bake jobs and generation
+metrics in `BF_Foliage`.
+- `Job.odin` adds a `BF_Foliage.JobStep` system (Update stage, editor domain) and two
+  persistent `Editor_Job` handles gated by the job external node while `BF_Foliage.Step`
+  stays responsive for UI sync and preview publish. Preview requests and bakes run
+  against heap-owned species snapshots; a newer preview cancels the running job, keeps
+  only the latest pending snapshot, and stale or cancelled results are discarded when
+  the job is consumed. Without a scheduler the same job path runs synchronously so
+  headless hosts still work. `foliage_bake_finish` installs the baked result on the
+  main thread, applies the LOD profile from the baked species snapshot, and refreshes
+  the Asset Browser. The panel adds Cancel Bake and a `generating...` status while a
+  preview request is in flight.
+- `foliage_generate`/`foliage_generate_part` and the cook entry points accept an
+  optional atomic cancel flag; skeleton, branch/leaf, LOD geometry, split part and cook
+  phases check it and unwind cleanly with `Foliage_Generation.cancelled`. Cancelled or
+  failed jobs leave the editor usable and never publish partial geometry.
+- `Foliage_Generation_Stats` records `generation_ns` and `memory_bytes`; the panel status
+  shows generation time and memory, and the headless benchmark test guards a generous
+  default-tree generation budget while asserting LOD memory accounting and behaviour.
+  Headless tests cover pre-cancelled generation, job snapshot generate/cancel, bake
+  context execution and stats/memory accounting.
 **Landed (2026-12-16):** seed/variant comparison, parameter locks and `.bspecies` schema v2
 migration in `BF_Foliage`.
 - `Foliage_Variation` (`count`, `spread`, per-parameter lock bit set) is stored in `.bspecies`
@@ -470,7 +492,10 @@ must not remain stuck on the foliage preview after exit.
 
 Budget expensive generation in a system step or a frame-budgeted state machine, or use
 `Core/editor_job.odin` for a long job that gates the consumer system. Do not block UI
-callbacks.
+callbacks. Landed: `BF_Foliage.JobStep` consumes persistent `Editor_Job` generation and
+bake jobs from heap-owned species snapshots, cancels superseded work, discards stale
+results, and offers Cancel Bake; synchronous fallback remains for hosts without a
+scheduler.
 
 ## 12. PCG handoff
 
@@ -594,9 +619,11 @@ counts, generation time and LOD behavior.
 ### Phase 10 — Hardening
 
 - [done] Serialization migration (`.bspecies` schema v1 → v2 defaults for variation data).
-- Cancellation and recovery.
-- Performance benchmarks.
-- Memory accounting.
+- [done] Cancellation and recovery (cancellable generation/cook paths, persistent
+  `Editor_Job` preview/bake jobs, stale-result discard, Cancel Bake, synchronous fallback).
+- [done] Performance benchmarks (timed generation stats, budget-guarded headless test).
+- [done] Memory accounting (`Foliage_Generation_Stats.memory_bytes`, panel readout,
+  LOD memory test).
 - Visual regression tests.
 
 ## 15. Acceptance criteria

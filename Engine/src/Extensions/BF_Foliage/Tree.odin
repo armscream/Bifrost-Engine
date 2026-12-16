@@ -75,6 +75,7 @@ foliage_skeleton_free :: proc(skeleton: ^Foliage_Skeleton, allocator: mem.Alloca
 @(private)
 Foliage_Build_State :: struct {
 	species:           ^Foliage_Species,
+	cancel:            ^b32,
 	allocator:         mem.Allocator,
 	skeleton:          ^Foliage_Skeleton,
 	max_depth:         u32,
@@ -164,6 +165,7 @@ foliage_build_segment_chain :: proc(
 	if foliage_vec_len(dir_base) <= 1e-6 do dir_base = {0, 1, 0}
 	dir_base = foliage_vec_norm(dir_base)
 	for i in 0 ..< seg_count {
+		if foliage_generation_cancelled(state.cancel) do break
 		t0 := f32(i) / f32(seg_count)
 		t1 := f32(i + 1) / f32(seg_count)
 		dir := foliage_trunk_direction(state.species, dir_base, seed_phase, t0)
@@ -263,6 +265,7 @@ foliage_spawn_branches :: proc(
 	}
 
 	for branch_index in 0 ..< effective {
+		if foliage_generation_cancelled(state.cancel) do return
 		if state.branch_started >= state.max_branches {
 			state.branch_overflow = true
 			state.skeleton.truncated_branches = true
@@ -367,6 +370,7 @@ foliage_build_leaves :: proc(state: ^Foliage_Build_State) {
 	if species.foliage.density <= 0 do return
 	skeleton := state.skeleton
 	for segment in skeleton.segments {
+		if foliage_generation_cancelled(state.cancel) do return
 		if segment.kind == .Root do continue
 		if segment.depth < species.foliage.start_depth do continue
 		expected := segment.length * species.foliage.density
@@ -381,6 +385,7 @@ foliage_build_leaves :: proc(state: ^Foliage_Build_State) {
 			count = 1
 		}
 		for j in 0 ..< count {
+			if foliage_generation_cancelled(state.cancel) do return
 			if len(state.skeleton.anchors) >= int(state.max_leaves) {
 				state.leaf_overflow = true
 				state.skeleton.truncated_leaves = true
@@ -427,12 +432,14 @@ foliage_build_leaves :: proc(state: ^Foliage_Build_State) {
 foliage_build_skeleton :: proc(
 	species: ^Foliage_Species,
 	allocator: mem.Allocator = context.allocator,
+	cancel: ^b32 = nil,
 ) -> Foliage_Skeleton {
 	skeleton: Foliage_Skeleton
 	if species == nil do return skeleton
 
 	state := Foliage_Build_State {
 		species      = species,
+		cancel       = cancel,
 		allocator    = allocator,
 		skeleton     = &skeleton,
 		max_depth    = min(species.branches.levels, species.limits.max_depth),
@@ -461,6 +468,7 @@ foliage_build_skeleton :: proc(
 	trunk_seed := foliage_part_seed(species, .Trunk)
 
 	for stem_index in 0 ..< stem_count {
+		if foliage_generation_cancelled(cancel) do break
 		stem_rng := foliage_rng_init(
 			trunk_seed, species.generator_version, 0x1000 + u64(stem_index), 0,
 		)
@@ -511,9 +519,10 @@ foliage_build_skeleton :: proc(
 		}
 	}
 
-	if species.roots.enabled && species.roots.count > 0 {
+	if species.roots.enabled && species.roots.count > 0 && !foliage_generation_cancelled(cancel) {
 		root_count := min(species.roots.count, state.max_branches + 1)
 		for i in 0 ..< root_count {
+			if foliage_generation_cancelled(cancel) do break
 			rng := foliage_rng_init(
 				trunk_seed, species.generator_version, 0x3000 + u64(i), 0,
 			)
@@ -546,7 +555,7 @@ foliage_build_skeleton :: proc(
 		}
 	}
 
-	foliage_build_leaves(&state)
+	if !foliage_generation_cancelled(cancel) do foliage_build_leaves(&state)
 	skeleton.truncated_segments = state.segment_overflow || skeleton.truncated_segments
 	skeleton.truncated_branches = state.branch_overflow || skeleton.truncated_branches
 	skeleton.truncated_leaves = state.leaf_overflow || skeleton.truncated_leaves

@@ -5,6 +5,8 @@ package BF_Foliage
 
 import "core:math"
 import "core:mem"
+import "core:sync"
+import "core:time"
 
 Foliage_Material :: enum u8 {
 	Bark,
@@ -59,10 +61,13 @@ Foliage_Generation_Stats :: struct {
 	anchors:       int,
 	lod_vertices:  [FOLIAGE_MAX_LODS]int,
 	lod_triangles: [FOLIAGE_MAX_LODS]int,
+	memory_bytes:  int,
+	generation_ns: i64,
 }
 
 Foliage_Generation :: struct {
 	ok:                  bool,
+	cancelled:           bool,
 	skeleton:            Foliage_Skeleton,
 	lods:                [dynamic]Foliage_Lod_Geometry,
 	bounds_min:          [3]f32,
@@ -73,6 +78,36 @@ Foliage_Generation :: struct {
 	truncated_leaves:    bool,
 	truncated_vertices:  bool,
 	truncated_triangles: bool,
+}
+
+foliage_generation_cancelled :: proc(cancel: ^b32) -> bool {
+	return cancel != nil && sync.atomic_load(cancel) != false
+}
+
+@(private)
+foliage_generation_abort :: proc(
+	generation: ^Foliage_Generation,
+	allocator: mem.Allocator,
+	start_time: time.Tick,
+) {
+	foliage_generation_free(generation, allocator)
+	generation.cancelled = true
+	generation.stats.generation_ns = time.duration_nanoseconds(time.tick_diff(start_time, time.tick_now()))
+}
+
+foliage_generation_memory_bytes :: proc(generation: ^Foliage_Generation) -> int {
+	if generation == nil do return 0
+	bytes := 0
+	bytes += cap(generation.skeleton.segments) * size_of(Foliage_Segment)
+	bytes += cap(generation.skeleton.anchors) * size_of(Foliage_Leaf_Anchor)
+	bytes += cap(generation.lods) * size_of(Foliage_Lod_Geometry)
+	for &lod in generation.lods {
+		for &submesh in lod.submeshes {
+			bytes += cap(submesh.vertices) * size_of(Foliage_Vertex)
+			bytes += cap(submesh.indices) * size_of(u32)
+		}
+	}
+	return bytes
 }
 
 foliage_generation_free :: proc(
@@ -427,8 +462,9 @@ foliage_lod_compute_bounds :: proc(lod: ^Foliage_Lod_Geometry) {
 foliage_generate :: proc(
 	species: ^Foliage_Species,
 	allocator: mem.Allocator = context.allocator,
+	cancel: ^b32 = nil,
 ) -> Foliage_Generation {
-	return foliage_generate_filtered(species, .Combined, allocator)
+	return foliage_generate_filtered(species, .Combined, allocator, cancel)
 }
 
 // foliage_generate_part builds the shared skeleton but keeps geometry for only
@@ -438,8 +474,9 @@ foliage_generate_part :: proc(
 	species: ^Foliage_Species,
 	part: Foliage_Part,
 	allocator: mem.Allocator = context.allocator,
+	cancel: ^b32 = nil,
 ) -> Foliage_Generation {
-	return foliage_generate_filtered(species, part, allocator)
+	return foliage_generate_filtered(species, part, allocator, cancel)
 }
 
 @(private)
@@ -447,11 +484,21 @@ foliage_generate_filtered :: proc(
 	species: ^Foliage_Species,
 	part: Foliage_Part,
 	allocator: mem.Allocator = context.allocator,
+	cancel: ^b32 = nil,
 ) -> Foliage_Generation {
 	generation: Foliage_Generation
 	if species == nil do return generation
+	start_time := time.tick_now()
+	if foliage_generation_cancelled(cancel) {
+		generation.cancelled = true
+		return generation
+	}
 
-	generation.skeleton = foliage_build_skeleton(species, allocator)
+	generation.skeleton = foliage_build_skeleton(species, allocator, cancel)
+	if foliage_generation_cancelled(cancel) {
+		foliage_generation_abort(&generation, allocator, start_time)
+		return generation
+	}
 	generation.truncated_segments = generation.skeleton.truncated_segments
 	generation.truncated_branches = generation.skeleton.truncated_branches
 	generation.truncated_leaves = generation.skeleton.truncated_leaves
@@ -474,6 +521,10 @@ foliage_generate_filtered :: proc(
 	have_bounds := false
 
 	for lod_index in 0 ..< lod_count {
+		if foliage_generation_cancelled(cancel) {
+			foliage_generation_abort(&generation, allocator, start_time)
+			return generation
+		}
 		append(&generation.lods, Foliage_Lod_Geometry{})
 		lod := &generation.lods[len(generation.lods) - 1]
 		for &submesh in lod.submeshes {
@@ -490,6 +541,10 @@ foliage_generate_filtered :: proc(
 		}
 		depth_limit := foliage_lod_depth_limit(species, &generation.skeleton, lod_index)
 		for &seg in generation.skeleton.segments {
+			if foliage_generation_cancelled(cancel) {
+				foliage_generation_abort(&generation, allocator, start_time)
+				return generation
+			}
 			if !foliage_part_includes_segment(part, seg.kind) do continue
 			if !foliage_lod_segment_included(&seg, lod_index, depth_limit) do continue
 			base_sides := 5
@@ -504,6 +559,10 @@ foliage_generate_filtered :: proc(
 
 		anchor_scale := foliage_lod_anchor_scale(lod_index)
 		for &anchor in generation.skeleton.anchors {
+			if foliage_generation_cancelled(cancel) {
+				foliage_generation_abort(&generation, allocator, start_time)
+				return generation
+			}
 			if anchor.depth > depth_limit do continue
 			if part != .Combined {
 				kind, found := segment_kinds[anchor.segment_id]
@@ -537,5 +596,7 @@ foliage_generate_filtered :: proc(
 		generation.bounds_max = {}
 	}
 	generation.ok = len(generation.skeleton.segments) > 0 && have_bounds
+	generation.stats.memory_bytes = foliage_generation_memory_bytes(&generation)
+	generation.stats.generation_ns = time.duration_nanoseconds(time.tick_diff(start_time, time.tick_now()))
 	return generation
 }

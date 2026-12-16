@@ -144,6 +144,16 @@ module_register :: proc(ctx: ^Core.Lib_Context) -> bool {
 		}) {
 			log.warn("[BF_Foliage] failed to register the foliage UI system")
 		}
+		if !api.add_system(ctx, Core.System_Registration {
+			name    = FOLIAGE_JOB_SYSTEM_NAME,
+			execute = foliage_job_step,
+			info    = Core.System_Info{
+				stage  = .Update,
+				domain = .Editor,
+			},
+		}) {
+			log.warn("[BF_Foliage] failed to register the foliage job system")
+		}
 	}
 	return true
 }
