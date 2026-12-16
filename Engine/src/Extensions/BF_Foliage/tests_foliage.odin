@@ -175,6 +175,188 @@ test_foliage_species_file_roundtrip :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_foliage_variants_and_locks :: proc(t: ^testing.T) {
+	base := foliage_species_default(.Tree, context.allocator)
+	defer foliage_species_free(&base, context.allocator)
+	base.variation.count = 4
+	base.variation.spread = 0.6
+	base.seed_policy = .Fixed
+	base_height := base.trunk.height
+	base_angle := base.branches.angle_deg
+
+	v1 := foliage_variant_species(&base, 1, context.allocator)
+	defer foliage_species_free(&v1, context.allocator)
+	v1_again := foliage_variant_species(&base, 1, context.allocator)
+	defer foliage_species_free(&v1_again, context.allocator)
+	testing.expect_value(t, v1.trunk.height, v1_again.trunk.height)
+	testing.expect_value(t, v1.trunk.radius, v1_again.trunk.radius)
+	testing.expect_value(t, v1.branches.count, v1_again.branches.count)
+	testing.expect_value(t, v1.branches.angle_deg, v1_again.branches.angle_deg)
+	testing.expect_value(t, v1.foliage.density, v1_again.foliage.density)
+	testing.expect_value(t, v1.foliage.color, v1_again.foliage.color)
+	testing.expect_value(t, v1.seed, base.seed)
+	testing.expect(
+		t,
+		v1.trunk.height != base_height || v1.trunk.radius != base.trunk.radius ||
+		v1.foliage.density != base.foliage.density,
+		"variant changes unlocked parameters",
+	)
+	testing.expect_value(t, base.trunk.height, base_height)
+	testing.expect_value(t, base.branches.angle_deg, base_angle)
+
+	v0 := foliage_variant_species(&base, 0, context.allocator)
+	defer foliage_species_free(&v0, context.allocator)
+	testing.expect_value(t, v0.trunk.height, base.trunk.height)
+	testing.expect_value(t, v0.branches.angle_deg, base.branches.angle_deg)
+	testing.expect_value(t, v0.seed, base.seed)
+
+	v2 := foliage_variant_species(&base, 2, context.allocator)
+	defer foliage_species_free(&v2, context.allocator)
+	testing.expect(
+		t,
+		v2.trunk.height != v1.trunk.height || v2.foliage.density != v1.foliage.density,
+		"different variant indexes resolve different streams",
+	)
+
+	locked := foliage_species_clone(&base, context.allocator)
+	defer foliage_species_free(&locked, context.allocator)
+	raw := transmute(u64)locked.variation.locks
+	raw |= u64(1) << u64(Foliage_Parameter.Trunk_Height)
+	raw |= u64(1) << u64(Foliage_Parameter.Branch_Angle)
+	locked.variation.locks = transmute(Foliage_Parameter_Locks)raw
+	lv1 := foliage_variant_species(&locked, 1, context.allocator)
+	defer foliage_species_free(&lv1, context.allocator)
+	testing.expect_value(t, lv1.trunk.height, base.trunk.height)
+	testing.expect_value(t, lv1.branches.angle_deg, base.branches.angle_deg)
+	testing.expect_value(t, lv1.foliage.density, v1.foliage.density)
+	testing.expect_value(t, lv1.branches.count, v1.branches.count)
+	testing.expect_value(t, lv1.foliage.color, v1.foliage.color)
+
+	varied := foliage_species_clone(&base, context.allocator)
+	defer foliage_species_free(&varied, context.allocator)
+	varied.seed_policy = .Vary
+	vv1 := foliage_variant_species(&varied, 1, context.allocator)
+	defer foliage_species_free(&vv1, context.allocator)
+	vv2 := foliage_variant_species(&varied, 2, context.allocator)
+	defer foliage_species_free(&vv2, context.allocator)
+	testing.expect(t, vv1.seed != varied.seed)
+	testing.expect(t, vv2.seed != varied.seed)
+	testing.expect(t, vv1.seed != vv2.seed)
+	testing.expect(t, vv1.seed != v1.seed, "Vary policy derives a variant seed")
+	testing.expect_value(t, vv1.trunk.height, v1.trunk.height)
+
+	applied := foliage_species_clone(&base, context.allocator)
+	defer foliage_species_free(&applied, context.allocator)
+	applied_id := CoreEditor.Level_Object_ID(0xABCDEF)
+	applied.id = applied_id
+	foliage_species_adopt_variant_parameters(&applied, &v1)
+	testing.expect_value(t, applied.trunk.height, v1.trunk.height)
+	testing.expect_value(t, applied.trunk.radius, v1.trunk.radius)
+	testing.expect_value(t, applied.branches.count, v1.branches.count)
+	testing.expect_value(t, applied.branches.angle_deg, v1.branches.angle_deg)
+	testing.expect_value(t, applied.foliage.color, v1.foliage.color)
+	testing.expect_value(t, applied.seed, v1.seed)
+	testing.expect_value(t, applied.id, applied_id)
+	testing.expect_value(t, applied.variation.count, base.variation.count)
+	testing.expect_value(t, applied.variation.spread, base.variation.spread)
+	testing.expect_value(t, applied.output.name, base.output.name)
+
+	invalid_count := foliage_species_clone(&base, context.allocator)
+	defer foliage_species_free(&invalid_count, context.allocator)
+	invalid_count.variation.count = 0
+	validation := foliage_species_validate(&invalid_count, context.allocator)
+	defer foliage_validation_free(&validation, context.allocator)
+	testing.expect(t, !validation.ok, "zero variant count is rejected")
+	invalid_count.variation.count = 2
+	invalid_count.variation.spread = 1.5
+	validation_spread := foliage_species_validate(&invalid_count, context.allocator)
+	defer foliage_validation_free(&validation_spread, context.allocator)
+	testing.expect(t, !validation_spread.ok, "out-of-range variation spread is rejected")
+}
+
+@(test)
+test_foliage_variation_roundtrip_and_schema_migration :: proc(t: ^testing.T) {
+	species := foliage_species_default(.Tree, context.allocator)
+	defer foliage_species_free(&species, context.allocator)
+	species.variation.count = 6
+	species.variation.spread = 0.75
+	raw := transmute(u64)species.variation.locks
+	raw |= u64(1) << u64(Foliage_Parameter.Trunk_Height)
+	raw |= u64(1) << u64(Foliage_Parameter.Leaf_Color)
+	species.variation.locks = transmute(Foliage_Parameter_Locks)raw
+	species.trunk.height = 7.5
+
+	v2_path := foliage_test_temp_path(t, "bf_foliage_variation_v2.bspecies")
+	defer {
+		_ = os.remove(v2_path)
+		delete(v2_path, context.allocator)
+	}
+	testing.expect(t, foliage_species_save(v2_path, &species, context.allocator))
+	loaded, ok := foliage_species_load(v2_path, context.allocator)
+	testing.expect(t, ok, "variation roundtrips")
+	if ok {
+		defer foliage_species_free(&loaded, context.allocator)
+		testing.expect_value(t, loaded.schema_version, FOLIAGE_SPECIES_SCHEMA_VERSION)
+		testing.expect_value(t, loaded.variation.count, 6)
+		testing.expect_value(t, loaded.variation.spread, 0.75)
+		testing.expect_value(t, loaded.variation.locks, species.variation.locks)
+		testing.expect_value(t, loaded.trunk.height, 7.5)
+	}
+
+	// Rewrite the same preset as schema v1 without the additive variation section
+	// and verify the loader migrates it to the current schema with defaults.
+	saved_data, read_err := os.read_entire_file(v2_path, context.allocator)
+	testing.expect(t, read_err == nil)
+	if read_err != nil do return
+	defer delete(saved_data, context.allocator)
+	container, parsed := formats.container_parse(saved_data, FOLIAGE_FILE_MAGIC, context.allocator)
+	testing.expect(t, parsed)
+	if !parsed do return
+	defer formats.container_destroy(&container, context.allocator)
+
+	doc := formats.container_section(&container, FOLIAGE_SECTION_DOC)
+	testing.expect(t, len(doc) >= 4)
+	if len(doc) < 4 do return
+	doc_v1 := make([]u8, len(doc), context.allocator)
+	defer delete(doc_v1, context.allocator)
+	copy(doc_v1, doc)
+	doc_v1[0] = 1
+	doc_v1[1] = 0
+	doc_v1[2] = 0
+	doc_v1[3] = 0
+
+	sections: [dynamic]formats.Container_Section_Data
+	defer delete(sections)
+	for section in container.sections {
+		if section.id == FOLIAGE_SECTION_VARIATION do continue
+		if section.id == FOLIAGE_SECTION_DOC {
+			append(&sections, formats.Container_Section_Data{id = section.id, data = doc_v1})
+		} else {
+			append(&sections, formats.Container_Section_Data{id = section.id, data = section.data})
+		}
+	}
+	v1_path := foliage_test_temp_path(t, "bf_foliage_variation_v1.bspecies")
+	defer {
+		_ = os.remove(v1_path)
+		delete(v1_path, context.allocator)
+	}
+	testing.expect(t, formats.container_write_file(
+		v1_path, FOLIAGE_FILE_MAGIC, FOLIAGE_FILE_VERSION, 0, sections[:], context.allocator,
+	))
+
+	migrated, migrated_ok := foliage_species_load(v1_path, context.allocator)
+	testing.expect(t, migrated_ok, "schema v1 preset loads")
+	if migrated_ok {
+		defer foliage_species_free(&migrated, context.allocator)
+		testing.expect_value(t, migrated.schema_version, FOLIAGE_SPECIES_SCHEMA_VERSION)
+		defaults := foliage_default_variation()
+		testing.expect_value(t, migrated.variation, defaults)
+		testing.expect_value(t, migrated.trunk.height, 7.5)
+		testing.expect_value(t, migrated.output.name, species.output.name)
+	}
+}
+
+@(test)
 test_foliage_skeleton_is_deterministic :: proc(t: ^testing.T) {
 	species := foliage_species_default(.Tree, context.allocator)
 	defer foliage_species_free(&species, context.allocator)

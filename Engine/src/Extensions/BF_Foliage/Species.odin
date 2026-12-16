@@ -9,8 +9,9 @@ import "core:strings"
 import Core "../../Core"
 import CoreEditor "../../Core/Editor"
 
-FOLIAGE_SPECIES_SCHEMA_VERSION :: u32(1)
+FOLIAGE_SPECIES_SCHEMA_VERSION :: u32(2)
 FOLIAGE_GENERATOR_VERSION :: u32(1)
+FOLIAGE_MAX_VARIANTS :: 8
 
 FOLIAGE_MAX_STEMS :: 64
 FOLIAGE_MAX_TRUNK_SEGMENTS :: 64
@@ -138,6 +139,77 @@ Foliage_Parts :: struct {
 	branch_reuse:            Foliage_Asset_Ref, // baked branch asset used instead of regenerating
 }
 
+Foliage_Parameter :: enum u8 {
+	Trunk_Height,
+	Trunk_Radius,
+	Trunk_Taper,
+	Trunk_Curvature,
+	Trunk_Lean,
+	Roots_Count,
+	Roots_Length,
+	Branch_Count,
+	Branch_Spacing,
+	Branch_Start_Height,
+	Branch_Angle,
+	Branch_Length,
+	Branch_Taper,
+	Branch_Curl,
+	Branch_Variation,
+	Leaf_Density,
+	Leaf_Cluster_Size,
+	Leaf_Size,
+	Card_Size,
+	Leaf_Droop,
+	Leaf_Color,
+}
+
+FOLIAGE_PARAMETER_COUNT :: 21
+FOLIAGE_PARAMETER_NAMES := [FOLIAGE_PARAMETER_COUNT]string {
+	"Trunk height",
+	"Trunk radius",
+	"Trunk taper",
+	"Trunk curvature",
+	"Trunk lean",
+	"Root count",
+	"Root length",
+	"Branch count",
+	"Branch spacing",
+	"Branch start height",
+	"Branch angle",
+	"Branch length",
+	"Branch taper",
+	"Branch curl",
+	"Branch variation",
+	"Leaf density",
+	"Leaf cluster size",
+	"Leaf size",
+	"Card size",
+	"Leaf droop",
+	"Leaf colour",
+}
+
+Foliage_Parameter_Locks :: bit_set[Foliage_Parameter; u64]
+
+Foliage_Variation :: struct {
+	count:  u32, // total compared variants including the base
+	spread: f32, // 0..1 variation strength
+	locks:  Foliage_Parameter_Locks,
+}
+
+foliage_default_variation :: proc() -> Foliage_Variation {
+	return Foliage_Variation{count = 4, spread = 0.35}
+}
+
+foliage_species_migrate :: proc(species: ^Foliage_Species, from_version: u32) -> bool {
+	if species == nil do return false
+	if from_version == 0 || from_version > FOLIAGE_SPECIES_SCHEMA_VERSION do return false
+	if from_version < 2 {
+		species.variation = foliage_default_variation()
+	}
+	species.schema_version = FOLIAGE_SPECIES_SCHEMA_VERSION
+	return true
+}
+
 Foliage_Output :: struct {
 	kind:            Foliage_Output_Kind,
 	name:            string, // owned model stem
@@ -206,6 +278,7 @@ Foliage_Species :: struct {
 	branches:          Foliage_Branches,
 	foliage:           Foliage_Leaves,
 	parts:             Foliage_Parts,
+	variation:         Foliage_Variation,
 	materials:         []Foliage_Asset_Ref,
 	output:            Foliage_Output,
 	lod:               Foliage_LOD,
@@ -314,6 +387,7 @@ foliage_species_default :: proc(
 			trunk_reuse = Foliage_Asset_Ref{kind = .Model},
 			branch_reuse = Foliage_Asset_Ref{kind = .Model},
 		},
+		variation = foliage_default_variation(),
 		output = foliage_default_output(profile, allocator),
 		lod = Foliage_LOD {
 			count     = 4,
@@ -665,6 +739,15 @@ foliage_species_validate :: proc(
 	}
 	if len(species.output.name) == 0 {
 		foliage_validation_add(&validation, .Warning, "output has no model name; a default name is used", allocator)
+	}
+	if species.variation.count == 0 || species.variation.count > FOLIAGE_MAX_VARIANTS {
+		foliage_validation_add(
+			&validation, .Error,
+			fmt.tprintf("variant count must be between 1 and %d", FOLIAGE_MAX_VARIANTS), allocator,
+		)
+	}
+	if !(species.variation.spread >= 0 && species.variation.spread <= 1) {
+		foliage_validation_add(&validation, .Error, "variation spread must be between 0 and 1", allocator)
 	}
 	if len(species.materials) > FOLIAGE_MAX_MATERIALS {
 		foliage_validation_add(&validation, .Error, "too many material references", allocator)

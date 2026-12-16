@@ -26,6 +26,7 @@ FOLIAGE_SECTION_COLLISION :: u32(9)
 FOLIAGE_SECTION_LIMITS    :: u32(10)
 FOLIAGE_SECTION_MATERIALS :: u32(11)
 FOLIAGE_SECTION_PARTS     :: u32(12)
+FOLIAGE_SECTION_VARIATION :: u32(13)
 
 FOLIAGE_FILE_MAX_STRING :: u32(1 << 20)
 FOLIAGE_FILE_MAX_LODS :: u32(4)
@@ -160,7 +161,7 @@ foliage_species_save :: proc(
 	allocator: mem.Allocator = context.allocator,
 ) -> bool {
 	if len(path) == 0 || species == nil do return false
-	if species.schema_version > FOLIAGE_SPECIES_SCHEMA_VERSION do return false
+	if species.schema_version == 0 || species.schema_version > FOLIAGE_SPECIES_SCHEMA_VERSION do return false
 
 	sections: [dynamic]FOLIAGE_SECTION_BUFFER
 	defer {
@@ -171,7 +172,7 @@ foliage_species_save :: proc(
 	{
 		w: FOLIAGE_WRITER
 		id := u128(species.id)
-		foliage_writer_u32(&w, species.schema_version)
+		foliage_writer_u32(&w, FOLIAGE_SPECIES_SCHEMA_VERSION)
 		foliage_writer_u64(&w, u64(id))
 		foliage_writer_u64(&w, u64(id >> 64))
 		foliage_writer_u8(&w, u8(species.generator))
@@ -294,6 +295,13 @@ foliage_species_save :: proc(
 			foliage_writer_string(&w, ref.source)
 		}
 		foliage_writer_section(&sections, FOLIAGE_SECTION_MATERIALS, &w)
+	}
+	{
+		w: FOLIAGE_WRITER
+		foliage_writer_u32(&w, species.variation.count)
+		foliage_writer_f32(&w, species.variation.spread)
+		foliage_writer_u64(&w, transmute(u64)species.variation.locks)
+		foliage_writer_section(&sections, FOLIAGE_SECTION_VARIATION, &w)
 	}
 
 	container_sections := make([]formats.Container_Section_Data, len(sections), allocator)
@@ -498,6 +506,26 @@ foliage_species_load :: proc(
 				species.materials = refs
 			}
 		}
+	}
+	if schema_version >= 2 {
+		if r := foliage_reader_section(&container, FOLIAGE_SECTION_VARIATION); r.ok {
+			count := foliage_reader_u32(&r)
+			spread := foliage_reader_f32(&r)
+			locks_raw := foliage_reader_u64(&r)
+			if !r.ok || count == 0 || count > FOLIAGE_MAX_VARIANTS ||
+			   !(spread >= 0 && spread <= 1) {
+				parse_failed = true
+			} else {
+				species.variation = Foliage_Variation {
+					count  = count,
+					spread = spread,
+					locks  = transmute(Foliage_Parameter_Locks)locks_raw,
+				}
+			}
+		}
+	}
+	if !parse_failed && schema_version < FOLIAGE_SPECIES_SCHEMA_VERSION {
+		if !foliage_species_migrate(&species, schema_version) do parse_failed = true
 	}
 
 	if parse_failed {

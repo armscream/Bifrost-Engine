@@ -4,9 +4,26 @@
 **Primary language:** Odin
 **Owner:** new `Engine/src/Extensions/BF_Foliage` extension
 **Consumes:** `BF_Editor`, `BF_UI`/CalcUI, `BF_GPU`, BF_DAG external jobs
-**Status:** current as of 2026-12-16. Phases 0–7 core path plus the dedicated foliage
-editor viewport and split trunk/branch output are landed; remaining work is listed below.
+**Status:** current as of 2026-12-16. Phases 0–7 core path, the dedicated foliage
+editor viewport, split trunk/branch output, variant comparison with parameter locks
+and `.bspecies` schema v2 migration are landed; remaining work is listed below.
 **Revised (2026-12-16):** SpeedTree Modeler-style UX: a dedicated foliage editor viewport mode (close-up framing, ground plane, restores the previous level view on exit) and a toggle for separate trunk/branch meshes that variations can reuse.
+**Landed (2026-12-16):** seed/variant comparison, parameter locks and `.bspecies` schema v2
+migration in `BF_Foliage`.
+- `Foliage_Variation` (`count`, `spread`, per-parameter lock bit set) is stored in `.bspecies`
+  as additive section 13. Species schema is now 2; `foliage_species_migrate` upgrades schema
+  v1 presets with default variation settings on load while newer schema versions still fail
+  cleanly.
+- `foliage_variant_species` resolves deterministic variants from the base preset. Each
+  parameter draws from its own stream keyed by base seed, generator version, variant index
+  and parameter id, so locking one parameter does not reshuffle another. Locked parameters
+  stay verbatim, `Fixed` seed policy keeps the base seed and `Vary` derives a per-index seed;
+  index 0 is the base. `foliage_species_adopt_variant_parameters` commits a variant while
+  preserving the preset identity, output policy and variation settings.
+- The panel exposes variant count, variation spread, seed policy, Compare/Previous/Next/
+  Apply/Exit, variant status and a lock checkbox per parameter. Preview, skeleton overlay
+  and bake follow the previewed variant. Headless tests cover variant determinism, lock
+  isolation, seed policy, parameter adoption, roundtrip and v1 schema migration.
 **Landed (2026-12-16):** reduced skeletal LODs and LOD transition distances in `BF_Foliage`.
 - The skeletal rig builds a per-LOD joint remap: branches above the LOD depth limit and
   roots past LOD1 remap to their nearest retained ancestor joint, so higher LODs skin to
@@ -163,6 +180,7 @@ Foliage_Species :: struct {
     branches:       Foliage_Branches,
     foliage:        Foliage_Leaves,
     parts:          Foliage_Parts,
+    variation:      Foliage_Variation,
     materials:      []Foliage_Asset_Ref,
     output:         Foliage_Output,
     lod:            Foliage_LOD,
@@ -200,6 +218,10 @@ ownered asset-root-relative model sources; a non-empty reference skips writing t
 Skeletal reuse assumes the referenced asset shares the current species skeleton (validation
 warns when the rig may have changed).
 
+`Foliage_Variation` stores the variant comparison count, variation spread and per-parameter
+locks. It is additive `.bspecies` section 13 (schema version 2); schema v1 presets migrate
+to default variation settings on load.
+
 Keep profiles as data + algorithm selection. Do not add species inheritance in v1.
 
 ### What leaves the tool
@@ -225,6 +247,8 @@ persistent source (the MapDB entity boundary now carries both and `.bmap` persis
 - Changing an unrelated parameter must not reshuffle all IDs.
 - Trunk and branch generation use independent seed streams so a reused trunk or branch
   asset stays valid when the other part's parameters or seed change.
+- Variant parameters derive from independent per-parameter streams keyed by variant index,
+  so locking a parameter keeps it fixed without reshuffling other parameters.
 - Store resolved parameters and generator version with generated output provenance.
 
 ## 6. Tree and branching generation
@@ -536,7 +560,7 @@ counts, generation time and LOD behavior.
   framing, and restore previous level view/camera on exit.
 - SpeedTree Modeler-style layout with the viewport dominant and docked panels.
 - [done] Species preset library, inspector and diagnostics.
-- Seed/variant comparison and locked parameters (randomize seed landed; variants/locks remain).
+- [done] Seed/variant comparison and locked parameters.
 - [done] Combined vs separate trunk/branch mesh toggle and variation reuse slots.
 - [done] Output/LOD controls.
 
@@ -569,7 +593,7 @@ counts, generation time and LOD behavior.
 
 ### Phase 10 — Hardening
 
-- Serialization migration.
+- [done] Serialization migration (`.bspecies` schema v1 → v2 defaults for variation data).
 - Cancellation and recovery.
 - Performance benchmarks.
 - Memory accounting.

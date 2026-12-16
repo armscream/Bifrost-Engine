@@ -132,6 +132,15 @@ FOLIAGE_EDITOR_STATE :: struct {
 	library_last:   i32,
 	loaded_path:    string,
 
+	variation_species:   Foliage_Species,
+	variation_generation: Foliage_Generation,
+	variant_active:      bool,
+	variant_index:       u32,
+	variant_status_label: u64,
+	seed_policy_combo:   u64,
+	seed_policy_last:    i32,
+	lock_checks:         [FOLIAGE_PARAMETER_COUNT]u64,
+
 	species_name_box:  u64,
 	output_name_box:   u64,
 	seed_box:          u64,
@@ -177,6 +186,31 @@ FOLIAGE_EDITOR: FOLIAGE_EDITOR_STATE
 @(private)
 foliage_widgets :: proc() -> ^CoreUI.UI_Widget_Service {
 	return EXT.widgets
+}
+
+foliage_active_species :: proc() -> ^Foliage_Species {
+	if FOLIAGE_EDITOR.variant_active do return &FOLIAGE_EDITOR.variation_species
+	return &FOLIAGE_EDITOR.species
+}
+
+foliage_active_generation :: proc() -> ^Foliage_Generation {
+	if FOLIAGE_EDITOR.variant_active do return &FOLIAGE_EDITOR.variation_generation
+	return &FOLIAGE_EDITOR.generation
+}
+
+@(private)
+foliage_variant_clear :: proc() {
+	allocator := EXT.allocator
+	if allocator.procedure == nil do allocator = context.allocator
+	foliage_species_free(&FOLIAGE_EDITOR.variation_species, allocator)
+	foliage_generation_free(&FOLIAGE_EDITOR.variation_generation, allocator)
+	FOLIAGE_EDITOR.variation_species = {}
+	FOLIAGE_EDITOR.variation_generation = {}
+	FOLIAGE_EDITOR.variant_active = false
+	FOLIAGE_EDITOR.variant_index = 0
+	if FOLIAGE_EDITOR.variant_status_label != 0 {
+		foliage_set_text(FOLIAGE_EDITOR.variant_status_label, "")
+	}
 }
 
 foliage_panel_visible :: proc() -> bool {
@@ -607,6 +641,17 @@ foliage_controls_from_species :: proc() {
 		FOLIAGE_EDITOR.output_kind_last = i32(species.output.kind)
 		foliage_set_selected(FOLIAGE_EDITOR.output_kind_combo, FOLIAGE_EDITOR.output_kind_last)
 	}
+	if FOLIAGE_EDITOR.seed_policy_combo != 0 {
+		FOLIAGE_EDITOR.seed_policy_last = i32(species.seed_policy)
+		foliage_set_selected(FOLIAGE_EDITOR.seed_policy_combo, FOLIAGE_EDITOR.seed_policy_last)
+	}
+	for param in 0 ..< FOLIAGE_PARAMETER_COUNT {
+		if FOLIAGE_EDITOR.lock_checks[param] == 0 do continue
+		foliage_set_checked(
+			FOLIAGE_EDITOR.lock_checks[param],
+			Foliage_Parameter(param) in species.variation.locks,
+		)
+	}
 	if FOLIAGE_EDITOR.parts_split_check != 0 {
 		foliage_set_checked(FOLIAGE_EDITOR.parts_split_check, species.parts.separate_trunk_branches)
 	}
@@ -643,13 +688,13 @@ foliage_clear_preview_publish :: proc() {
 
 @(private)
 foliage_preview_bounds :: proc() -> (bounds_min, bounds_max: [3]f32) {
-	generation := &FOLIAGE_EDITOR.generation
+	generation := foliage_active_generation()
 	if generation.ok && generation.bounds_max.x > generation.bounds_min.x &&
 	   generation.bounds_max.y > generation.bounds_min.y &&
 	   generation.bounds_max.z > generation.bounds_min.z {
 		return generation.bounds_min, generation.bounds_max
 	}
-	species := &FOLIAGE_EDITOR.species
+	species := foliage_active_species()
 	height := max(species.trunk.height, f32(0.5))
 	radius := max(species.trunk.radius * 2.0, height * 0.3)
 	return {-radius, 0, -radius}, {radius, height, radius}
@@ -756,7 +801,7 @@ foliage_rebuild_preview_buffers :: proc() {
 	clear(&FOLIAGE_EDITOR.preview_line_verts)
 	bounds_min, bounds_max := foliage_preview_bounds()
 	foliage_append_ground_plane(bounds_min, bounds_max)
-	generation := &FOLIAGE_EDITOR.generation
+	generation := foliage_active_generation()
 	if !generation.ok || len(generation.lods) == 0 do return
 	lod_index := int(clamp(FOLIAGE_EDITOR.preview_lod, 0, i32(len(generation.lods) - 1)))
 	lod := &generation.lods[lod_index]
@@ -779,7 +824,9 @@ foliage_rebuild_preview_buffers :: proc() {
 	}
 
 	line_cap := FOLIAGE_PREVIEW_LINE_CAP
-	depth_limit := foliage_lod_depth_limit(&FOLIAGE_EDITOR.species, &generation.skeleton, u32(lod_index))
+	depth_limit := foliage_lod_depth_limit(
+		foliage_active_species(), &generation.skeleton, u32(lod_index),
+	)
 	for &segment in generation.skeleton.segments {
 		if !foliage_lod_segment_included(&segment, u32(lod_index), depth_limit) do continue
 		if len(FOLIAGE_EDITOR.preview_line_verts) + 2 > line_cap do break
@@ -799,8 +846,10 @@ foliage_rebuild_preview_buffers :: proc() {
 
 @(private)
 foliage_validate_and_report :: proc() {
-	validation := foliage_species_validate(&FOLIAGE_EDITOR.species, EXT.allocator)
-	defer foliage_validation_free(&validation, EXT.allocator)
+	allocator := EXT.allocator
+	if allocator.procedure == nil do allocator = context.allocator
+	validation := foliage_species_validate(&FOLIAGE_EDITOR.species, allocator)
+	defer foliage_validation_free(&validation, allocator)
 
 	builder: strings.Builder
 	defer strings.builder_destroy(&builder)
@@ -819,8 +868,10 @@ foliage_validate_and_report :: proc() {
 	}
 
 	if !validation.ok {
-		foliage_generation_free(&FOLIAGE_EDITOR.generation, EXT.allocator)
+		foliage_generation_free(&FOLIAGE_EDITOR.generation, allocator)
 		FOLIAGE_EDITOR.generation = {}
+		foliage_generation_free(&FOLIAGE_EDITOR.variation_generation, allocator)
+		FOLIAGE_EDITOR.variation_generation = {}
 		if FOLIAGE_EDITOR.status_label != 0 {
 			foliage_set_text(FOLIAGE_EDITOR.status_label, "Foliage: fix the validation errors")
 		}
@@ -828,10 +879,34 @@ foliage_validate_and_report :: proc() {
 		return
 	}
 
-	foliage_generation_free(&FOLIAGE_EDITOR.generation, EXT.allocator)
-	FOLIAGE_EDITOR.generation = foliage_generate(&FOLIAGE_EDITOR.species, EXT.allocator)
-	if FOLIAGE_EDITOR.preview_lod >= i32(len(FOLIAGE_EDITOR.generation.lods)) {
-		FOLIAGE_EDITOR.preview_lod = max(i32(len(FOLIAGE_EDITOR.generation.lods)) - 1, 0)
+	if FOLIAGE_EDITOR.variant_active {
+		count := clamp(FOLIAGE_EDITOR.species.variation.count, 1, FOLIAGE_MAX_VARIANTS)
+		if FOLIAGE_EDITOR.variant_index >= count {
+			FOLIAGE_EDITOR.variant_index = count - 1
+		}
+		foliage_generation_free(&FOLIAGE_EDITOR.generation, allocator)
+		FOLIAGE_EDITOR.generation = {}
+		foliage_species_free(&FOLIAGE_EDITOR.variation_species, allocator)
+		FOLIAGE_EDITOR.variation_species = foliage_variant_species(
+			&FOLIAGE_EDITOR.species, FOLIAGE_EDITOR.variant_index, allocator,
+		)
+		foliage_generation_free(&FOLIAGE_EDITOR.variation_generation, allocator)
+		FOLIAGE_EDITOR.variation_generation = foliage_generate(
+			&FOLIAGE_EDITOR.variation_species, allocator,
+		)
+	} else {
+		foliage_generation_free(&FOLIAGE_EDITOR.variation_generation, allocator)
+		FOLIAGE_EDITOR.variation_generation = {}
+		foliage_species_free(&FOLIAGE_EDITOR.variation_species, allocator)
+		FOLIAGE_EDITOR.variation_species = {}
+		foliage_generation_free(&FOLIAGE_EDITOR.generation, allocator)
+		FOLIAGE_EDITOR.generation = foliage_generate(&FOLIAGE_EDITOR.species, allocator)
+	}
+
+	generation := foliage_active_generation()
+	species := foliage_active_species()
+	if FOLIAGE_EDITOR.preview_lod >= i32(len(generation.lods)) {
+		FOLIAGE_EDITOR.preview_lod = max(i32(len(generation.lods)) - 1, 0)
 		if FOLIAGE_EDITOR.preview_lod_combo != 0 {
 			foliage_set_selected(FOLIAGE_EDITOR.preview_lod_combo, FOLIAGE_EDITOR.preview_lod)
 			FOLIAGE_EDITOR.preview_lod_last = FOLIAGE_EDITOR.preview_lod
@@ -839,17 +914,32 @@ foliage_validate_and_report :: proc() {
 	}
 	foliage_rebuild_preview_buffers()
 
+	if FOLIAGE_EDITOR.variant_status_label != 0 {
+		if FOLIAGE_EDITOR.variant_active {
+			count := clamp(FOLIAGE_EDITOR.species.variation.count, 1, FOLIAGE_MAX_VARIANTS)
+			foliage_set_text(
+				FOLIAGE_EDITOR.variant_status_label,
+				fmt.tprintf(
+					"Variant %d/%d | seed %v",
+					FOLIAGE_EDITOR.variant_index + 1, count, species.seed,
+				),
+			)
+		} else {
+			foliage_set_text(FOLIAGE_EDITOR.variant_status_label, "Base species")
+		}
+	}
+
 	if FOLIAGE_EDITOR.status_label != 0 {
-		gen := &FOLIAGE_EDITOR.generation
-		stats := &gen.stats
+		stats := &generation.stats
 		text := fmt.tprintf(
 			"Foliage %s: %d seg, %d branches, %d anchors | LOD0 %d v / %d tri",
-			foliage_profile_name(FOLIAGE_EDITOR.species.generator),
+			foliage_profile_name(species.generator),
 			stats.segments, stats.branches, stats.anchors,
 			stats.lod_vertices[0], stats.lod_triangles[0],
 		)
-		if gen.truncated_segments || gen.truncated_branches || gen.truncated_leaves ||
-		   gen.truncated_vertices || gen.truncated_triangles {
+		if generation.truncated_segments || generation.truncated_branches ||
+		   generation.truncated_leaves || generation.truncated_vertices ||
+		   generation.truncated_triangles {
 			text = fmt.tprintf("%s (truncated by limits)", text)
 		}
 		foliage_set_text(FOLIAGE_EDITOR.status_label, text)
@@ -863,6 +953,7 @@ foliage_load_species_path :: proc(path: string) -> bool {
 		foliage_log(fmt.tprintf("foliage: could not load %s\n", filepath.base(path)), reveal = true)
 		return false
 	}
+	foliage_variant_clear()
 	foliage_species_free(&FOLIAGE_EDITOR.species, EXT.allocator)
 	FOLIAGE_EDITOR.species = loaded
 	if FOLIAGE_EDITOR.species.id == 0 {
@@ -887,6 +978,7 @@ foliage_log :: proc(text: string, reveal := false) {
 
 @(private)
 foliage_new_species :: proc(profile: Foliage_Profile) {
+	foliage_variant_clear()
 	foliage_species_free(&FOLIAGE_EDITOR.species, EXT.allocator)
 	FOLIAGE_EDITOR.species = foliage_species_default(profile, EXT.allocator)
 	FOLIAGE_EDITOR.next_id += 1
@@ -906,6 +998,7 @@ foliage_apply_profile :: proc(profile: Foliage_Profile) {
 	defaults.id = species.id
 	defaults.seed = species.seed
 	defaults.seed_policy = species.seed_policy
+	defaults.variation = species.variation
 	if len(species.name) > 0 {
 		if len(defaults.name) > 0 do delete(defaults.name, EXT.allocator)
 		defaults.name = strings.clone(species.name, EXT.allocator)
@@ -929,6 +1022,7 @@ foliage_apply_profile :: proc(profile: Foliage_Profile) {
 	species.parts.trunk_reuse.source = ""
 	species.parts.branch_reuse.source = ""
 	foliage_species_free(species, EXT.allocator)
+	foliage_variant_clear()
 	species^ = defaults
 	species.parts = kept_parts
 	defaults = {}
@@ -949,6 +1043,7 @@ foliage_duplicate_pressed :: proc "c" (user: rawptr, widget: u64) {
 	context = runtime.default_context()
 	_ = user
 	_ = widget
+	foliage_variant_clear()
 	clone := foliage_species_clone(&FOLIAGE_EDITOR.species, EXT.allocator)
 	FOLIAGE_EDITOR.next_id += 1
 	clone.id = CoreEditor.Level_Object_ID(FOLIAGE_EDITOR.next_id)
@@ -1025,6 +1120,86 @@ foliage_randomize_pressed :: proc "c" (user: rawptr, widget: u64) {
 }
 
 @(private)
+foliage_variant_activate :: proc(index: u32) {
+	count := clamp(FOLIAGE_EDITOR.species.variation.count, 1, FOLIAGE_MAX_VARIANTS)
+	FOLIAGE_EDITOR.variant_active = true
+	FOLIAGE_EDITOR.variant_index = index % count
+	FOLIAGE_EDITOR.preview_dirty = true
+	foliage_validate_and_report()
+}
+
+@(private)
+foliage_variant_compare_pressed :: proc "c" (user: rawptr, widget: u64) {
+	context = runtime.default_context()
+	_ = user
+	_ = widget
+	count := clamp(FOLIAGE_EDITOR.species.variation.count, 1, FOLIAGE_MAX_VARIANTS)
+	if count <= 1 {
+		foliage_log("foliage: raise Variant count above 1 to compare variants\n", reveal = true)
+		return
+	}
+	foliage_variant_activate(1)
+}
+
+@(private)
+foliage_variant_prev_pressed :: proc "c" (user: rawptr, widget: u64) {
+	context = runtime.default_context()
+	_ = user
+	_ = widget
+	if !FOLIAGE_EDITOR.variant_active {
+		foliage_variant_activate(1)
+		return
+	}
+	count := clamp(FOLIAGE_EDITOR.species.variation.count, 1, FOLIAGE_MAX_VARIANTS)
+	index := (FOLIAGE_EDITOR.variant_index + count - 1) % count
+	foliage_variant_activate(index)
+}
+
+@(private)
+foliage_variant_next_pressed :: proc "c" (user: rawptr, widget: u64) {
+	context = runtime.default_context()
+	_ = user
+	_ = widget
+	if !FOLIAGE_EDITOR.variant_active {
+		foliage_variant_activate(1)
+		return
+	}
+	count := clamp(FOLIAGE_EDITOR.species.variation.count, 1, FOLIAGE_MAX_VARIANTS)
+	foliage_variant_activate((FOLIAGE_EDITOR.variant_index + 1) % count)
+}
+
+@(private)
+foliage_variant_apply_pressed :: proc "c" (user: rawptr, widget: u64) {
+	context = runtime.default_context()
+	_ = user
+	_ = widget
+	if !FOLIAGE_EDITOR.variant_active do return
+	if FOLIAGE_EDITOR.preview_dirty do foliage_validate_and_report()
+	if !FOLIAGE_EDITOR.variation_generation.ok {
+		foliage_log("foliage: no valid variant to apply\n", reveal = true)
+		return
+	}
+	foliage_species_adopt_variant_parameters(
+		&FOLIAGE_EDITOR.species, &FOLIAGE_EDITOR.variation_species,
+	)
+	foliage_variant_clear()
+	foliage_controls_from_species()
+	foliage_validate_and_report()
+	foliage_log("foliage: applied variant parameters to the species\n", reveal = true)
+}
+
+@(private)
+foliage_variant_exit_pressed :: proc "c" (user: rawptr, widget: u64) {
+	context = runtime.default_context()
+	_ = user
+	_ = widget
+	if !FOLIAGE_EDITOR.variant_active do return
+	foliage_variant_clear()
+	FOLIAGE_EDITOR.preview_dirty = true
+	foliage_validate_and_report()
+}
+
+@(private)
 foliage_apply_baked_lod_profile :: proc(
 	model_source, trunk_source, branch_source: string,
 	result: ^Foliage_Bake_Result,
@@ -1033,7 +1208,7 @@ foliage_apply_baked_lod_profile :: proc(
 	renderer := EXT.renderer
 	if renderer == nil || renderer.set_asset_lod == nil do return
 	profile := Core.Asset_LOD_Settings{}
-	foliage_lod_populate_profile(&FOLIAGE_EDITOR.species, &profile)
+	foliage_lod_populate_profile(foliage_active_species(), &profile)
 	if is_split {
 		if !result.trunk_reused && len(trunk_source) > 0 {
 			_ = renderer.set_asset_lod(raw_data(trunk_source), u32(len(trunk_source)), &profile)
@@ -1053,7 +1228,9 @@ foliage_bake_pressed :: proc "c" (user: rawptr, widget: u64) {
 	_ = widget
 	allocator := EXT.allocator
 	if FOLIAGE_EDITOR.preview_dirty do foliage_validate_and_report()
-	if !FOLIAGE_EDITOR.generation.ok {
+	species := foliage_active_species()
+	generation := foliage_active_generation()
+	if !generation.ok {
 		foliage_log("foliage: nothing to bake (fix validation errors first)\n", reveal = true)
 		return
 	}
@@ -1084,7 +1261,7 @@ foliage_bake_pressed :: proc "c" (user: rawptr, widget: u64) {
 		}
 	}
 	stem := foliage_safe_stem(
-		len(FOLIAGE_EDITOR.species.output.name) > 0 ? FOLIAGE_EDITOR.species.output.name : FOLIAGE_EDITOR.species.name,
+		len(species.output.name) > 0 ? species.output.name : species.name,
 		allocator,
 	)
 	defer delete(stem, allocator)
@@ -1111,12 +1288,12 @@ foliage_bake_pressed :: proc "c" (user: rawptr, widget: u64) {
 	trunk_model_source := fmt.aprintf("foliage/models/%s_trunk.bmodel", stem, allocator = context.temp_allocator)
 	branch_model_source := fmt.aprintf("foliage/models/%s_branch.bmodel", stem, allocator = context.temp_allocator)
 	skeleton_source := fmt.aprintf("foliage/skeletons/%s.bSK", stem, allocator = context.temp_allocator)
-	is_split := FOLIAGE_EDITOR.species.parts.separate_trunk_branches
+	is_split := species.parts.separate_trunk_branches
 	result: Foliage_Bake_Result
 	if is_split {
 		result = foliage_cook_bake_split(
-			&FOLIAGE_EDITOR.species,
-			&FOLIAGE_EDITOR.generation,
+			species,
+			generation,
 			trunk_mesh_path, trunk_model_path,
 			branch_mesh_path, branch_model_path,
 			skeleton_path, animation_path,
@@ -1124,8 +1301,8 @@ foliage_bake_pressed :: proc "c" (user: rawptr, widget: u64) {
 		)
 	} else {
 		result = foliage_cook_bake(
-			&FOLIAGE_EDITOR.species,
-			&FOLIAGE_EDITOR.generation,
+			species,
+			generation,
 			mesh_path, model_path, skeleton_path, animation_path,
 			stem, mesh_source, skeleton_source, allocator,
 		)
@@ -1223,6 +1400,15 @@ foliage_sync_combos :: proc() -> bool {
 			foliage_set_selected(FOLIAGE_EDITOR.output_kind_combo, FOLIAGE_EDITOR.output_kind_last)
 		}
 	}
+	if idx := foliage_get_selected(FOLIAGE_EDITOR.seed_policy_combo); idx != FOLIAGE_EDITOR.seed_policy_last {
+		if idx >= 0 && idx <= i32(Foliage_Seed_Policy.Vary) {
+			FOLIAGE_EDITOR.seed_policy_last = idx
+			FOLIAGE_EDITOR.species.seed_policy = Foliage_Seed_Policy(idx)
+			changed = true
+		} else {
+			foliage_set_selected(FOLIAGE_EDITOR.seed_policy_combo, FOLIAGE_EDITOR.seed_policy_last)
+		}
+	}
 	if idx := foliage_get_selected(FOLIAGE_EDITOR.preview_lod_combo); idx != FOLIAGE_EDITOR.preview_lod_last {
 		if idx >= 0 && int(idx) < FOLIAGE_MAX_LODS {
 			FOLIAGE_EDITOR.preview_lod_last = idx
@@ -1279,6 +1465,23 @@ foliage_sync_checks :: proc() -> bool {
 			FOLIAGE_EDITOR.show_skeleton = on
 			FOLIAGE_EDITOR.preview_dirty = true
 		}
+	}
+	for param in 0 ..< FOLIAGE_PARAMETER_COUNT {
+		widget := FOLIAGE_EDITOR.lock_checks[param]
+		if widget == 0 do continue
+		on := foliage_get_checked(widget)
+		locks := &FOLIAGE_EDITOR.species.variation.locks
+		locked := Foliage_Parameter(param) in locks^
+		if on == locked do continue
+		raw := transmute(u64)locks^
+		bit := u64(1) << u64(param)
+		if on {
+			raw |= bit
+		} else {
+			raw &= ~bit
+		}
+		locks^ = transmute(Foliage_Parameter_Locks)raw
+		changed = true
 	}
 	return changed
 }
@@ -1491,6 +1694,58 @@ foliage_build_panel :: proc "c" (
 	FOLIAGE_EDITOR.output_name_box = foliage_labeled_text(column, "output_name", "Model name", FOLIAGE_EDITOR.species.output.name, 128)
 	FOLIAGE_EDITOR.seed_box = foliage_labeled_text(column, "seed", "Seed", "1337", 64)
 
+	foliage_group_label(column, "Variants")
+	foliage_uint_slider_row(
+		column, "variant_count", "Variant count",
+		CoreUI.UI_Slider_Opts{min = 1, max = f32(FOLIAGE_MAX_VARIANTS), value = f32(FOLIAGE_EDITOR.species.variation.count), step = 1},
+		"%.0f", &FOLIAGE_EDITOR.species.variation.count,
+	)
+	foliage_centered_slider_row(
+		column, "variant_spread", "Variation spread",
+		CoreUI.UI_Slider_Opts{min = 0, max = 1, value = FOLIAGE_EDITOR.species.variation.spread, step = 0.01},
+		"%.2f", &FOLIAGE_EDITOR.species.variation.spread,
+	)
+	foliage_label(column, "foliage.seed_policy.label", "Seed policy", &FOLIAGE_LABEL_STYLE)
+	seed_policy_names := [2]string{"Fixed", "Vary"}
+	seed_policy_items := make([]CoreUI.UI_Widget_String, 2, context.temp_allocator)
+	foliage_combo_items(seed_policy_names[:], seed_policy_items)
+	FOLIAGE_EDITOR.seed_policy_combo = foliage_combo(
+		column, "foliage.seed_policy", &FOLIAGE_CONTROL_STYLE, seed_policy_items,
+		i32(FOLIAGE_EDITOR.species.seed_policy),
+	)
+	FOLIAGE_EDITOR.seed_policy_last = i32(FOLIAGE_EDITOR.species.seed_policy)
+	foliage_tip(FOLIAGE_EDITOR.seed_policy_combo, "Fixed keeps the base seed across variants; Vary derives a new seed per variant index.")
+	variant_row := foliage_hbox(column, "foliage.variants.row", &FOLIAGE_ROW_STYLE)
+	foliage_button(variant_row, "foliage.variants.compare", "Compare", &FOLIAGE_CONTROL_STYLE, foliage_variant_compare_pressed)
+	foliage_button(variant_row, "foliage.variants.apply", "Apply", &FOLIAGE_CONTROL_STYLE, foliage_variant_apply_pressed)
+	foliage_button(variant_row, "foliage.variants.exit", "Exit", &FOLIAGE_CONTROL_STYLE, foliage_variant_exit_pressed)
+	variant_nav := foliage_hbox(column, "foliage.variants.nav", &FOLIAGE_ROW_STYLE)
+	foliage_button(variant_nav, "foliage.variants.prev", "Previous", &FOLIAGE_CONTROL_STYLE, foliage_variant_prev_pressed)
+	foliage_button(variant_nav, "foliage.variants.next", "Next", &FOLIAGE_CONTROL_STYLE, foliage_variant_next_pressed)
+	FOLIAGE_EDITOR.variant_status_label = foliage_label(column, "foliage.variants.status", "Base species", &FOLIAGE_NOTE_STYLE)
+	foliage_group_label(column, "Variation Locks")
+	for lock_offset in 0 ..< FOLIAGE_PARAMETER_COUNT {
+		if (lock_offset & 1) == 0 {
+			lock_row := foliage_hbox(
+				column, fmt.tprintf("foliage.locks.%d", lock_offset / 2), &FOLIAGE_ROW_STYLE,
+			)
+			for slot in 0 ..< 2 {
+				index := lock_offset + slot
+				if index >= FOLIAGE_PARAMETER_COUNT do break
+				param := Foliage_Parameter(index)
+				widget := foliage_check(
+					lock_row,
+					fmt.tprintf("foliage.lock.%d", index),
+					FOLIAGE_PARAMETER_NAMES[index],
+					&FOLIAGE_CHECK_STYLE,
+					param in FOLIAGE_EDITOR.species.variation.locks,
+				)
+				foliage_tip(widget, "Locked parameters stay fixed while previewing variants.")
+				FOLIAGE_EDITOR.lock_checks[index] = widget
+			}
+		}
+	}
+
 	foliage_label(column, "foliage.profile.label", "Profile", &FOLIAGE_LABEL_STYLE)
 	profile_items := make([]CoreUI.UI_Widget_String, FOLIAGE_PROFILE_COUNT, context.temp_allocator)
 	foliage_combo_items(FOLIAGE_PROFILE_NAMES[:], profile_items)
@@ -1603,6 +1858,8 @@ foliage_ui_free :: proc() {
 	foliage_clear_preview_publish()
 	foliage_species_free(&FOLIAGE_EDITOR.species, allocator)
 	foliage_generation_free(&FOLIAGE_EDITOR.generation, allocator)
+	foliage_species_free(&FOLIAGE_EDITOR.variation_species, allocator)
+	foliage_generation_free(&FOLIAGE_EDITOR.variation_generation, allocator)
 	foliage_library_free(allocator)
 	foliage_set_owned(&FOLIAGE_EDITOR.loaded_path, "", allocator)
 	delete(FOLIAGE_EDITOR.float_binds)
