@@ -1,6 +1,6 @@
 # BF_REP / BF_ENet Fix Plan
 
-Status: Phases 0–5 complete; in-editor PIE runs in the editor viewport with dynamic scheduler registration; separate PIE world/local-client rendering and in-process multi-window remain deferred.
+Status: Phases 0–5 complete; in-editor PIE runs in an isolated cloned world and renders the replicated local client view; in-process multi-window swapchains remain deferred.
 Scope: turn BF_REP into the replication **service** behind a first-class SDK `Replication` component, make BF_ENet/GNS a production-capable transport, and make editor `HEADLESS` / `LOCAL` multiplayer work with multiple windows talking over a simulated network.
 
 ---
@@ -614,6 +614,21 @@ Likely areas: `Engine/src/Modules/BF_Editor/`, `Project/rbs/`.
       explicit despawn lifecycle record is emitted as a delta instead of being
       discarded by a full baseline resync. Migration still bumps both chunks'
       epochs. BF_REP is now 61/61 and BF_ECS is 22/22 (single-threaded).
+  - Service metrics and replay hooks are exposed through Core replication ABI v3:
+    - `Replication_Service_Metrics` and `engine_replication_metrics` report
+      gather/interest/snapshot/delta/update timing, record/message/byte counters,
+      peak client bytes and per-client wire bytes per second.
+    - `engine_replication_replay_*` wrappers clear, record ticks/inputs/terrain,
+      export/import the deterministic replay log, play it through a Core-neutral
+      callback and query the event count. BF_REP records session ticks and
+      accepted terrain commands while replay is active.
+  - Chunk server performance controls now include `max_records_per_client`
+    (per-client per-update record cap) and descending `Replication_Entry.priority`
+    ordering for snapshots, selection reconciliation, dirty pending keys and
+    continuous entries. Metrics track interest-update time in the network server,
+    snapshot/delta build time, total update time and per-client send rate.
+  - Added a 250-client snapshot-budget soak and a record-cap/priority-ordering
+    test; BF_REP is now 63/63 and Core is 23/23 (single-threaded).
 
 ### Next
 

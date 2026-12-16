@@ -2,7 +2,7 @@ package Core
 
 REPLICATION_MAX_COMPONENTS :: 8
 REPLICATION_SERVICE_NAME :: "BF_REP.Service"
-REPLICATION_SERVICE_ABI_VERSION :: u32(2)
+REPLICATION_SERVICE_ABI_VERSION :: u32(3)
 
 // Input buttons use the same bit order as BF_REP's Rep_Input_Buttons.
 REPLICATION_INPUT_JUMP     :: u16(1 << 0)
@@ -348,6 +348,59 @@ Replication_Terrain_Backend :: struct {
 	load_page:             Replication_Terrain_Load_Page_Proc,
 }
 
+// -- Service metrics and deterministic replay hooks ---------------------------
+
+Replication_Service_Metrics :: struct {
+	ticks:                         u64,
+	gather_ns:                     u64,
+	gather_calls:                  u64,
+	interest_ns:                   u64,
+	interest_calls:                u64,
+	snapshot_build_ns:             u64,
+	snapshot_build_calls:          u64,
+	delta_build_ns:                u64,
+	delta_build_calls:             u64,
+	serialize_ns:                  u64,
+	serialize_calls:               u64,
+	update_ns:                     u64,
+	update_calls:                  u64,
+	records_out:                   u64,
+	messages_out:                  u64,
+	bytes_out:                     u64,
+	bytes_in:                      u64,
+	peak_client_bytes:             int,
+	wire_bytes_per_client_second:  f32,
+}
+
+Replication_Replay_Event_Kind :: enum u8 {
+	Tick = 0,
+	Input,
+	Terrain_Brush,
+}
+
+Replication_Replay_Input :: struct {
+	tick:   u64,
+	client: u32,
+	entity: Entity_Handle,
+	seq:    u64,
+	sample: Replication_Input_Sample,
+}
+
+Replication_Replay_Event :: struct {
+	kind:    Replication_Replay_Event_Kind,
+	tick:    u64,
+	client:  u32,
+	entity:  Entity_Handle,
+	seq:     u64,
+	sample:  Replication_Input_Sample,
+	terrain: Replication_Terrain_Command,
+}
+
+Replication_Replay_Event_Proc :: proc(
+	event: ^Replication_Replay_Event,
+	user_data: rawptr,
+) -> bool
+
 Replication_Service_ABI :: struct {
 	instance: rawptr,
 	destroy:  proc(instance: rawptr),
@@ -424,6 +477,18 @@ Replication_Service_ABI :: struct {
 	// is the listen host's client view.
 	session_world: proc(instance: rawptr) -> rawptr,
 	local_world:   proc(instance: rawptr) -> rawptr,
+
+	// ABI v3: service-level metrics and deterministic replay hooks. Appended
+	// after the v2 and world operations so older offsets remain valid.
+	metrics:                proc(instance: rawptr, out: ^Replication_Service_Metrics) -> bool,
+	replay_clear:           proc(instance: rawptr) -> bool,
+	replay_record_tick:     proc(instance: rawptr, tick: u64) -> bool,
+	replay_record_input:    proc(instance: rawptr, input: ^Replication_Replay_Input) -> bool,
+	replay_record_terrain:  proc(instance: rawptr, tick: u64, command: Replication_Terrain_Command) -> bool,
+	replay_export:          proc(instance: rawptr, buffer: []u8, out_size: ^int) -> bool,
+	replay_import:          proc(instance: rawptr, data: []u8) -> bool,
+	replay_play:            proc(instance: rawptr, callback: Replication_Replay_Event_Proc, user_data: rawptr) -> bool,
+	replay_event_count:     proc(instance: rawptr) -> int,
 }
 
 @(private)
@@ -724,4 +789,68 @@ engine_replication_terrain_apply_command :: proc(command: Replication_Terrain_Co
 	svc := replication_service()
 	if svc == nil || svc.terrain_apply_command == nil do return false
 	return svc.terrain_apply_command(svc.instance, command)
+}
+
+engine_replication_metrics :: proc(out: ^Replication_Service_Metrics) -> bool {
+	if out == nil do return false
+	svc := replication_service()
+	if svc == nil || svc.metrics == nil do return false
+	return svc.metrics(svc.instance, out)
+}
+
+engine_replication_replay_clear :: proc() -> bool {
+	svc := replication_service()
+	if svc == nil || svc.replay_clear == nil do return false
+	return svc.replay_clear(svc.instance)
+}
+
+engine_replication_replay_record_tick :: proc(tick: u64) -> bool {
+	svc := replication_service()
+	if svc == nil || svc.replay_record_tick == nil do return false
+	return svc.replay_record_tick(svc.instance, tick)
+}
+
+engine_replication_replay_record_input :: proc(input: Replication_Replay_Input) -> bool {
+	svc := replication_service()
+	if svc == nil || svc.replay_record_input == nil do return false
+	copy := input
+	return svc.replay_record_input(svc.instance, &copy)
+}
+
+engine_replication_replay_record_terrain :: proc(
+	tick: u64,
+	command: Replication_Terrain_Command,
+) -> bool {
+	svc := replication_service()
+	if svc == nil || svc.replay_record_terrain == nil do return false
+	return svc.replay_record_terrain(svc.instance, tick, command)
+}
+
+engine_replication_replay_export :: proc(buffer: []u8, out_size: ^int = nil) -> bool {
+	if out_size == nil do return false
+	svc := replication_service()
+	if svc == nil || svc.replay_export == nil do return false
+	return svc.replay_export(svc.instance, buffer, out_size)
+}
+
+engine_replication_replay_import :: proc(data: []u8) -> bool {
+	svc := replication_service()
+	if svc == nil || svc.replay_import == nil do return false
+	return svc.replay_import(svc.instance, data)
+}
+
+engine_replication_replay_play :: proc(
+	callback: Replication_Replay_Event_Proc,
+	user_data: rawptr = nil,
+) -> bool {
+	if callback == nil do return false
+	svc := replication_service()
+	if svc == nil || svc.replay_play == nil do return false
+	return svc.replay_play(svc.instance, callback, user_data)
+}
+
+engine_replication_replay_event_count :: proc() -> int {
+	svc := replication_service()
+	if svc == nil || svc.replay_event_count == nil do return 0
+	return svc.replay_event_count(svc.instance)
 }
