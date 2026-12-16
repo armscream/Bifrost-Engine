@@ -572,8 +572,8 @@ Likely areas: `Engine/src/Modules/BF_Editor/`, `Project/rbs/`.
     direct `host:port` add, row selection and Connect (configures Single
     External `--connect` play and launches the client). BF_Editor now depends on
     BF_ENet; editor tests pass (4 tests).
-  - In-editor PIE is now implemented over the editor's authoritative ECS world
-    and viewport. Core `Engine.Runtime` exposes between-frame dynamic scheduler
+  - In-editor PIE is now implemented with an isolated simulation world and local
+    client view. Core `Engine.Runtime` exposes between-frame dynamic scheduler
     add/remove/rebuild plus PIE request/state/error; the engine applies requests
     after scheduler wait, includes `.Game` systems while PIE is active, includes
     dynamic systems in the DAG build, and BF_DAG rebinds external waiters by
@@ -583,14 +583,40 @@ Likely areas: `Engine/src/Modules/BF_Editor/`, `Project/rbs/`.
     menu entry is enabled; Play/Stop drive the in-process session, status and
     errors stream to the terminal, and tests cover the PIE scheduler predicate,
     runtime dynamic systems and PIE session configuration (Engine 4 tests,
-    BF_Editor 5 tests). Separately, the viewport still renders the editor's
-    authoritative world; a separate PIE world/local client view and multiple
-    in-process window swapchains remain deferred.
+    BF_Editor 5 tests). Separately, the viewport renders a local client-view
+    world; in-process multi-window swapchains remain deferred.
+  - PIE world isolation and local-view rendering:
+    - Core appended world/session services to the ECS, replication and renderer
+      ABIs: `active_world`/`set_active_world`/`clone_world`/`destroy_world`,
+      `session_world`/`local_world`, and renderer `set_world`/`active_world`,
+      with matching `engine_*` SDK wrappers.
+    - BF_ECS `world_clone` deep-copies a scene (builtins, parent remap, chunk
+      metadata/membership and authored data) into a fresh world; `world_create`
+      no longer retains the input `settings.chunk_index` override pointer.
+    - BF_REP clones the active editor world for local-only PIE sessions, switches
+      the active ECS world to the clone, marks chunks replicated, auto-selects
+      `transform` (Dormant) and `render_model` (Static) per entity, allocates a
+      covering local-client interest radius, and restores/destroys the clone on
+      stop. Added a built-in `render_model` replication codec.
+    - BF_GPU switches renderer extraction onto the local client view world while
+      PIE runs, clears world-local GPU scene mirrors/caches and invalidates the
+      extraction plan cache; BF_REP client chunk membership marks replicated
+      chunks loaded/active/visible so extraction sees client entities.
+    - BF_Editor routes camera updates to a per-PIE camera entity in the rendered
+      local view world and restores the editor camera on stop.
+    - Tests cover world cloning (BF_ECS), GPU world-switch reset and extraction
+      cache invalidation (BF_GPU), and local-only session isolation/restoration
+      (BF_REP). Current validation: BF_ECS 22, BF_GPU 194, Core 23, Engine 4,
+      BF_Editor 5, BF_REP 60/61 (the pre-existing
+      `chunk_lifecycle_selection_ownership_and_despawn` failure reproduces at the
+      previous HEAD and is unrelated to this work).
 
 ### Next
 
-- Optional: separate PIE simulation world/local-client-view rendering and
-  in-process multi-window swapchains only if the per-process play model is no
-  longer acceptable.
+- Optional: in-process multi-window swapchains only if the per-process play
+  model is no longer acceptable.
+- Investigate the pre-existing BF_REP
+  `chunk_lifecycle_selection_ownership_and_despawn` failure (despawn delta
+  missing) separately.
 - Live two-window LOCAL smoke test with the real GNS library present remains a
   manual check.

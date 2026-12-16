@@ -418,6 +418,12 @@ Replication_Service_ABI :: struct {
 	terrain_set_server_backend: proc(instance: rawptr, backend: ^Replication_Terrain_Backend) -> bool,
 	terrain_set_client_backend: proc(instance: rawptr, backend: ^Replication_Terrain_Backend) -> bool,
 	terrain_apply_command: proc(instance: rawptr, command: Replication_Terrain_Command) -> bool,
+
+	// Session worlds for in-process local-host/PIE rendering. Appended so older
+	// offsets stay valid: the server world is authoritative and the local world
+	// is the listen host's client view.
+	session_world: proc(instance: rawptr) -> rawptr,
+	local_world:   proc(instance: rawptr) -> rawptr,
 }
 
 @(private)
@@ -459,6 +465,18 @@ engine_replication_stop :: proc() -> bool {
 	svc := replication_service()
 	if svc == nil || svc.stop == nil do return false
 	return svc.stop(svc.instance)
+}
+
+engine_replication_session_world :: proc() -> rawptr {
+	svc := replication_service()
+	if svc == nil || svc.session_world == nil do return nil
+	return svc.session_world(svc.instance)
+}
+
+engine_replication_local_world :: proc() -> rawptr {
+	svc := replication_service()
+	if svc == nil || svc.local_world == nil do return nil
+	return svc.local_world(svc.instance)
 }
 
 engine_replication_tick :: proc(dt: f32) -> bool {

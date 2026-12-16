@@ -27,6 +27,9 @@ PIE_Runtime_State :: struct {
 	error_len:       int,
 	config:          Core.Session_Config,
 	config_owned:    bool,
+	// Worlds captured before PIE swaps the renderer onto the local client view.
+	previous_render_world: rawptr,
+	previous_ecs_world:    rawptr,
 	pending_start:   bool,
 	pending_stop:    bool,
 	rebuild_pending: bool,
@@ -222,9 +225,12 @@ pie_apply_start :: proc(state: ^PIE_Runtime_State) {
 	config := state.config
 	sync.mutex_unlock(&state.mutex)
 
+	state.previous_render_world = Core.engine_renderer_active_world()
+	state.previous_ecs_world = Core.engine_ecs_active_world()
 	PIE_ACTIVE = true
 	if !Core.engine_replication_start_listen_server(config) {
 		_ = Core.engine_replication_stop()
+		pie_restore_render_world(state)
 		PIE_ACTIVE = false
 		_ = scheduler_build()
 		sync.mutex_lock(&state.mutex)
@@ -235,10 +241,26 @@ pie_apply_start :: proc(state: ^PIE_Runtime_State) {
 		log.warn("[Engine] PIE failed: session start failed")
 		return
 	}
+	// BF_REP built an isolated simulation world and its local client view;
+	// render the local view while the session is running.
+	if !pie_swap_render_world(state, Core.engine_replication_local_world()) {
+		_ = Core.engine_replication_stop()
+		pie_restore_render_world(state)
+		PIE_ACTIVE = false
+		_ = scheduler_build()
+		sync.mutex_lock(&state.mutex)
+		pie_config_release_locked(state)
+		pie_set_error(state, "local client view world unavailable")
+		state.rebuild_pending = false
+		sync.mutex_unlock(&state.mutex)
+		log.warn("[Engine] PIE failed: no local client view world")
+		return
+	}
 	// BF_REP registered its tick system dynamically during start; rebuild the
 	// DAG with .Game systems alongside the editor systems.
 	if !scheduler_build() {
 		_ = Core.engine_replication_stop()
+		pie_restore_render_world(state)
 		PIE_ACTIVE = false
 		_ = scheduler_build()
 		sync.mutex_lock(&state.mutex)
@@ -254,12 +276,40 @@ pie_apply_start :: proc(state: ^PIE_Runtime_State) {
 	state.state = .Running
 	state.rebuild_pending = false
 	sync.mutex_unlock(&state.mutex)
-	log.info("[Engine] PIE session running (in-process listen server)")
+	log.info("[Engine] PIE session running (in-process listen server, local client view)")
+}
+
+@(private)
+pie_swap_render_world :: proc(state: ^PIE_Runtime_State, world: rawptr) -> bool {
+	if world == nil do return false
+	if state.previous_render_world == nil {
+		log.warn("[Engine] PIE renderer unavailable; running without local client view rendering")
+		return true
+	}
+	ok := Core.engine_renderer_set_world(world)
+	if !ok {
+		log.warn("[Engine] PIE could not switch the renderer to the local client world")
+		return false
+	}
+	return true
+}
+
+@(private)
+pie_restore_render_world :: proc(state: ^PIE_Runtime_State) {
+	if state.previous_render_world != nil {
+		_ = Core.engine_renderer_set_world(state.previous_render_world)
+	}
+	if state.previous_ecs_world != nil {
+		_, _ = Core.engine_ecs_set_active_world(state.previous_ecs_world)
+	}
+	state.previous_render_world = nil
+	state.previous_ecs_world = nil
 }
 
 @(private)
 pie_apply_stop :: proc(state: ^PIE_Runtime_State) {
 	_ = Core.engine_replication_stop()
+	pie_restore_render_world(state)
 	PIE_ACTIVE = false
 	if GLOBAL_SCHEDULER_SERVICE != nil {
 		_ = scheduler_build()
@@ -317,6 +367,7 @@ engine_runtime_shutdown :: proc() {
 	if state == nil do return
 	if state.state == .Running || state.state == .Starting || state.state == .Stopping {
 		_ = Core.engine_replication_stop()
+		pie_restore_render_world(state)
 	}
 	PIE_ACTIVE = false
 	if RUNTIME_SERVICE_HANDLE != Core.INVALID_SERVICE_HANDLE {

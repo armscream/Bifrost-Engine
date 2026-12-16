@@ -204,6 +204,11 @@ Renderer_Service_ABI :: struct {
 		layer_count: u32,
 	) -> bool,
 	terrain_splat_clear: proc(),
+	// Extraction world selection, appended so the ABI is never reordered.
+	// In-editor PIE swaps the renderer onto the local client view world and
+	// restores the editor world when the session stops.
+	set_world:    proc(world: rawptr) -> bool,
+	active_world: proc() -> rawptr,
 }
 
 @(private)
@@ -441,5 +446,17 @@ engine_renderer_set_graphics_settings :: proc(settings: ^Graphics_Settings) -> b
 	if svc == nil || svc.set_graphics_settings == nil do return false
 	svc.set_graphics_settings(settings)
 	return true
+}
+
+engine_renderer_set_world :: proc(world: rawptr) -> bool {
+	svc := renderer_service()
+	if svc == nil || svc.set_world == nil do return false
+	return svc.set_world(world)
+}
+
+engine_renderer_active_world :: proc() -> rawptr {
+	svc := renderer_service()
+	if svc == nil || svc.active_world == nil do return nil
+	return svc.active_world()
 }
 

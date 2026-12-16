@@ -120,6 +120,14 @@ ECS_Service_ABI :: struct {
 	spawner_find_player_spawn: proc() -> Entity_Handle,
 	spawner_spawn_player:      proc(node: Entity_Handle) -> Entity_Handle,
 	spawner_stats:             proc(node: Entity_Handle, out: ^Spawner_Stats) -> bool,
+
+	// World lifecycle and activation (appended so older offsets stay valid).
+	// In-process PIE clones the editor world into an isolated simulation world,
+	// switches the active SDK world to it, and restores both on stop.
+	active_world:     proc() -> rawptr,
+	set_active_world: proc(world: rawptr) -> rawptr,
+	clone_world:      proc(source: rawptr) -> rawptr,
+	destroy_world:    proc(world: rawptr) -> bool,
 }
 
 @(private)
@@ -360,6 +368,32 @@ engine_ecs_replication_clear :: proc(entity: Entity_Handle) -> bool {
 	svc := ecs_service()
 	if svc == nil || svc.replication_entry_clear == nil do return false
 	return svc.replication_entry_clear(entity)
+}
+
+engine_ecs_active_world :: proc() -> rawptr {
+	svc := ecs_service()
+	if svc == nil || svc.active_world == nil do return nil
+	return svc.active_world()
+}
+
+engine_ecs_set_active_world :: proc(world: rawptr) -> (previous: rawptr, ok: bool) {
+	svc := ecs_service()
+	if svc == nil || svc.set_active_world == nil do return nil, false
+	return svc.set_active_world(world), true
+}
+
+engine_ecs_clone_world :: proc(source: rawptr) -> rawptr {
+	if source == nil do return nil
+	svc := ecs_service()
+	if svc == nil || svc.clone_world == nil do return nil
+	return svc.clone_world(source)
+}
+
+engine_ecs_destroy_world :: proc(world: rawptr) -> bool {
+	if world == nil do return false
+	svc := ecs_service()
+	if svc == nil || svc.destroy_world == nil do return false
+	return svc.destroy_world(world)
 }
 
 @(private)
