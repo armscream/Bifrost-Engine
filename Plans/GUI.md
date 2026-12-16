@@ -964,6 +964,57 @@ the frame-buffer flushes now cover only the written range.
 - Tests: BF_UI's `tests_widgets` covers the operations, layout setters and
   generic widget queries.
 
+## Wave 20 — node graph reroute, geometry and colour facade
+
+### 61. Node graph reroute and dynamic port helpers
+
+- `UI_Widget_Service` (v36) exposes the remaining NodeGraph editing helpers:
+  `node_graph_add_reroute`, `node_graph_insert_reroute_on_wire`,
+  `node_graph_set_reroute_conversion`, `node_graph_set_reroute_conversion_types`,
+  `node_graph_clear_reroute_conversion`, `node_graph_rebuild_ports`,
+  `node_graph_toggle_port_components`, dynamic-port helpers
+  (`node_graph_can_add_port`, `_add_node_port`, `_remove_last_port`,
+  `_can_remove_port`) and `node_graph_set_derived_value`.
+- Reroute conversion input lists use `UI_Widget_String` entries; strings are
+  borrowed for the call. `node_graph_toggle_port_components` folds vector pins
+  once their type components are registered in CalcUI.
+
+### 62. Node graph geometry queries
+
+- `node_graph_screen_pos` / `node_graph_graph_pos` convert between graph and
+  window coordinates using the widget's content rect,
+  `node_graph_node_rect` / `node_graph_port_pos` / `node_graph_region_rect`
+  return graph-space rects and positions, and `node_graph_node_at`,
+  `node_graph_wire_at` and `node_graph_port_at_position` hit-test window
+  coordinates (the existing index-based `node_graph_port_at` is unchanged).
+- Region queries `node_graph_region_title`, `_region_colour` and
+  `_region_move_contained` complete the region surface.
+
+### 63. Node graph colour and type queries
+
+- `node_graph_set_type_colour`, `node_graph_type_colour`,
+  `node_graph_port_colour`, `node_graph_wire_colour` and
+  `node_graph_effective_port_type` expose CalcUI's type-colour overrides and
+  resolved port/wire colours/reroute effective type. Colour outputs use
+  `[4]f32`; invalid nodes, ports, wires or regions return false.
+- CalcUI's node-graph parser no longer clones and discards a saved reroute
+  title or synthesises a `Node N` title for reroute nodes, fixing a leak when
+  a graph containing reroutes is saved and loaded.
+- Tests: BF_UI's `tests_widgets` covers reroute insertion and conversion
+  round-trips, conversion validation, dynamic ports, component folding,
+  derived values, geometry transforms/hit-testing, region queries and colour
+  resolution.
+
+## Files touched (Wave 20)
+
+| File | Change |
+| --- | --- |
+| `Engine/src/Core/UI/ui_widgets.odin` | v36 facade ABI: NodeGraph reroute, geometry, dynamic-port and colour query entries |
+| `Engine/src/Modules/BF_UI/CalcUI/src/GUI/NodeGraph/serialize.odin` | keep reroute nodes titleless and avoid leaking parsed reroute titles |
+| `Engine/src/Modules/BF_UI/Widgets.odin` | Wave 20 NodeGraph helper implementation |
+| `Engine/src/Modules/BF_UI/tests_widgets.odin` | Wave 20 node graph reroute, geometry and colour tests |
+| `Engine/src/Modules/BF_UI/README.md` | Wave 20 facade coverage status |
+
 ## Files touched (Wave 19)
 
 | File | Change |
@@ -1244,6 +1295,15 @@ the frame-buffer flushes now cover only the written range.
 
 ## Validation
 
+- Wave 20: `odin check src/GUI -no-entry-point` passes in CalcUI;
+  `odin check Engine/src/Core -no-entry-point`,
+  `odin check Engine/src/Modules/BF_UI -no-entry-point` and
+  `odin check Engine/src/Modules/BF_Editor -no-entry-point` pass (the editor
+  check reports only the existing schema warnings);
+  `odin test Engine/src/Modules/BF_UI -define:ODIN_TEST_THREADS=1` passes all 29
+  tests including the new NodeGraph reroute, geometry, region, colour and
+  derived-value cases, with no leak or bad-free reports. No interactive editor
+  run or GPU draw was performed.
 - Wave 18: `odin check src/GUI -no-entry-point` and `odin check src/Tests
   -no-entry-point` pass in CalcUI; `odin test src/Tests
   -define:ODIN_TEST_THREADS=1` passes all 40 tests including the new
@@ -1380,6 +1440,19 @@ the frame-buffer flushes now cover only the written range.
 
 ## Caveats from this wave
 
+- Wave 20 node graph geometry and hit-test helpers follow CalcUI's coordinate
+  conventions: `node_graph_node_rect`, `node_graph_port_pos` and
+  `node_graph_region_rect` return graph-space geometry, while
+  `node_graph_screen_pos` / `node_graph_graph_pos` and the hit tests
+  (`_node_at`, `_wire_at`, `_port_at_position`) use window coordinates and the
+  graph widget's content rect. `node_graph_set_reroute_conversion_types` takes
+  `UI_Widget_String` inputs borrowed for the call. Colour queries return false
+  for an invalid graph, node, port, wire or region; region title text is
+  copied into the caller buffer. `node_graph_port_at` still reads a port by
+  index; the position-based hit test is `node_graph_port_at_position`.
+  `node_graph_inspector_desc` / inspector action enumeration and creation-menu
+  helpers remain direct CalcUI access. `UI_Widget_Service` v36 is an ABI bump,
+  so consumers must be rebuilt.
 - Wave 19 built-in signals are keyed by widget and signal; connecting replaces
   any constructor callback already bound to the same signal for that widget,
   and disconnecting restores it where the constructor set one. Signal data text
@@ -1615,8 +1688,9 @@ the frame-buffer flushes now cover only the written range.
   scene items: parsed-document reuse, node/property/dock queries, built-in
   constructor override registration and structured diagnostics. Wave 19 closes
   the built-in widget-signal gap and the remaining widget operations, layout
-  controls and generic queries. `data_table_clear_rows` still clears only the
-  table's own rows; a table fed by a custom `Table_Source` keeps its source
-  data until `data_table_clear_source` or `data_table_set_source`. The extra
-  CalcUI NodeGraph reroute, geometry and colour query helpers remain direct
-  CalcUI access.
+  controls and generic queries. Wave 20 closes the extra CalcUI NodeGraph
+  reroute, dynamic-port, geometry and colour query helpers. NodeGraph
+  inspector description/action enumeration and creation-menu helpers remain
+  direct CalcUI access. `data_table_clear_rows` still clears only the table's
+  own rows; a table fed by a custom `Table_Source` keeps its source data until
+  `data_table_clear_source` or `data_table_set_source`.
