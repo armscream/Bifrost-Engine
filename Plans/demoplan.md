@@ -1117,4 +1117,26 @@ tool visibility, travel-busy hide) and Core/BF_DAG/BF_MapDB tests landed.
   Ch36 characters with the `Idle`/`Run` clips bound and moving characters play
   the `Run` walk cycle. Core tests (24, single-threaded), Project tests (3),
   and `odin check Project -no-entry-point` pass.
-- **Next:** none — stage 11 verified.
+- **Stage 12 — Main menu, AI health bars and first-person presentation: done.**
+  Added a game startup main menu overlay (`Project/main_menu.odin`) shown on an
+  empty world: Play button plus a save list discovered from
+  `<asset_root>/maps/*.bmap` and filtered to `CCdemo`; selecting an entry travels
+  asynchronously into that map, controls/HUD are suppressed while the menu is
+  active, and `BF_SKIP_MENU` / `BF_MAP` / `BF_MAP_PATH` bypass the menu. Added
+  first-person head hiding: Core animation ABI `set_hidden_bone` plus
+  `engine_anim_set_hidden_bone`/`engine_anim_clear_hidden_bone`, BF_GPU
+  `hidden_joint` on skin playback/instances with vertex rejection in the skinning
+  shader, and `Camera_Rig` hiding the first-person `Camera` socket bone while
+  `attach_mode == 1` (cleared for third-person, deactivation and destroy). Added
+  input mouse-position ABI/implementation for menu hit testing and fixed BF_UI
+  HUD label text ownership. Added health bars above non-possessed
+  `human-character` entities (full green until a health component exists). Fixed
+  idle T-pose presentation: the cooked `Idle.bANIM` is a static rest pose, so
+  `Project.DemoAnimation` holds `Run` frame 0 paused while stationary and plays
+  `Run` with speed-scaled playback while moving; Ch36 walk animation verified in
+  captures. Added Project menu/HUD/animation tests and a BF_GPU hidden-bone test.
+  Validation: `odin check Project -no-entry-point`, `odin test Project
+  -define:ODIN_TEST_THREADS=1` (6 tests), BF_GPU hidden-bone test,
+  `./rune.exe build DEBUG`, and menu/gameplay captures pass; Ch36 characters
+  animate with the walking clip and AI characters show health bars.
+- **Next:** none — stage 12 verified.

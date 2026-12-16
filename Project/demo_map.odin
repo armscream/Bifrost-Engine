@@ -27,8 +27,10 @@ project_demo_map_event :: proc "c" (event: Core.Map_Change_Event, user_data: raw
 	case .Map_Swapped:
 		st.travel_in_flight = false
 		st.map_swapped = true
+		project_main_menu_on_map_swapped()
 	case .Travel_Failed:
 		st.travel_in_flight = false
+		project_main_menu_on_travel_failed()
 	}
 }
 

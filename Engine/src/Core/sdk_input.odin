@@ -74,6 +74,7 @@ Input_Service_ABI :: struct {
 	action_triggered:      proc(player_index: u32, action: string) -> bool,
 	action_held_for:       proc(player_index: u32, action: string) -> f32,
 	mouse_wheel:           proc() -> (x, y: f32),
+	mouse_position:        proc() -> (x, y: f32),
 }
 
 @(private)
@@ -122,4 +123,10 @@ engine_input_mouse_captured :: proc() -> bool {
 	svc := input_service()
 	if svc == nil || svc.mouse_captured == nil do return false
 	return svc.mouse_captured()
+}
+
+engine_input_mouse_position :: proc() -> (x, y: f32) {
+	svc := input_service()
+	if svc == nil || svc.mouse_position == nil do return 0, 0
+	return svc.mouse_position()
 }

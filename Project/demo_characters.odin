@@ -20,6 +20,7 @@ PROJECT_DEMO_CONTROL := Demo_Control_State{
 }
 
 project_demo_controls_allowed :: proc() -> bool {
+	if PROJECT_MAIN_MENU.active do return false
 	if PROJECT_DEMO_MAP.travel_in_flight do return false
 	if !Core.engine_map_is_active(DEMO_MAP_NAME) do return false
 	return PROJECT_DEMO_CONTROL.possessed != Core.ENTITY_HANDLE_INVALID
@@ -61,6 +62,7 @@ project_demo_select_entity :: proc() -> Core.Entity_Handle {
 
 @(private = "file")
 project_demo_try_acquire :: proc() -> bool {
+	if PROJECT_MAIN_MENU.active do return false
 	if PROJECT_DEMO_MAP.travel_in_flight do return false
 	if !Core.engine_map_is_active(DEMO_MAP_NAME) do return false
 	st := &PROJECT_DEMO_CONTROL
@@ -117,6 +119,12 @@ project_demo_write_movement :: proc(entity: Core.Entity_Handle) {
 project_demo_control_tick :: proc() {
 	st := &PROJECT_DEMO_CONTROL
 	controller := Core.engine_controller_local()
+
+	if PROJECT_MAIN_MENU.active {
+		if st.possessed != Core.ENTITY_HANDLE_INVALID do project_demo_release_possession()
+		project_demo_input_deactivate()
+		return
+	}
 
 	if PROJECT_DEMO_MAP.map_swapped {
 		PROJECT_DEMO_MAP.map_swapped = false

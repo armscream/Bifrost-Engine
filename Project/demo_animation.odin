@@ -12,6 +12,9 @@ import Core "../Engine/src/Core"
 
 DEMO_ANIM_IDLE_CLIP :: "Idle"
 DEMO_ANIM_RUN_CLIP  :: "Run"
+// The cooked Idle clip is a static rest/T-pose, so idle holds the Run clip's
+// first frame instead of switching to Idle.
+DEMO_ANIM_IDLE_POSE_CLIP :: DEMO_ANIM_RUN_CLIP
 DEMO_ANIM_MOVE_SPEED :: f32(0.15)
 DEMO_ANIM_REFERENCE_SPEED :: f32(5.0)
 DEMO_ANIM_MIN_RUN_RATE :: f32(0.5)
@@ -130,11 +133,12 @@ project_demo_animation_tick :: proc() {
 		rate := project_demo_animation_rate_for_clip(desired, speed)
 		if !state.applied || state.clip != desired {
 			desc := Core.Animation_Playback_Desc {
-				clip  = desired == .Run ? DEMO_ANIM_RUN_CLIP : DEMO_ANIM_IDLE_CLIP,
+				clip  = desired == .Run ? DEMO_ANIM_RUN_CLIP : DEMO_ANIM_IDLE_POSE_CLIP,
 				loop  = true,
-				speed = rate,
+				speed = desired == .Run ? rate : 1,
 			}
 			if Core.engine_anim_play_clip(entity, &desc) {
+				if desired == .Idle do _ = Core.engine_anim_pause(entity, true)
 				state.clip = desired
 				state.applied = true
 				state.rate = rate

@@ -33,6 +33,7 @@ on_init :: proc() {
 		project_demo_input_init()
 		project_demo_hud_init()
 		project_demo_map_init()
+		project_main_menu_init()
 		project_demo_animation_init()
 
 		if !Core.engine_register_system(
@@ -56,9 +57,17 @@ on_init :: proc() {
 		) {
 			log.warn("[Project] failed to register Project.DemoHUD")
 		}
+		if !Core.engine_register_system(
+			"Project.MainMenu",
+			project_main_menu_system,
+			Core.System_Info{stage = .PreRender, domain = .Game},
+		) {
+			log.warn("[Project] failed to register Project.MainMenu")
+		}
 		_ = Core.engine_register_system_dependency("BF_Input.Update", "Project.PlayerInput")
 		when !Core.RUN_HEADLESS {
 			_ = Core.engine_register_system_dependency("Project.DemoHUD", "BF_UI.Frame")
+			_ = Core.engine_register_system_dependency("Project.MainMenu", "BF_UI.Frame")
 		}
 	}
 }
@@ -71,6 +80,10 @@ project_demo_animation_system :: proc(_raw: rawptr) {
 	project_demo_animation_tick()
 }
 
+project_main_menu_system :: proc(_raw: rawptr) {
+	project_main_menu_tick()
+}
+
 on_pre_tick :: proc(dt: f32, frame_index: u64) {
 	PROJECT_DEMO_FRAME_DT = dt
 	if frame_index % 60 == 0 do project_ai_prune_dead()
@@ -80,6 +93,7 @@ on_present :: proc(dt: f32, frame_index: u64) {}
 on_shutdown :: proc() {
 	when !RUN_EDITOR {
 		project_demo_map_shutdown()
+		project_main_menu_shutdown()
 		project_demo_shutdown()
 		project_demo_hud_shutdown()
 		project_demo_animation_shutdown()

@@ -76,6 +76,13 @@ Animation_Service_ABI :: struct {
 		bone: string,
 		out: ^[16]f32,
 	) -> bool,
+	// Hide vertices primarily weighted to `bone` for one entity; an empty bone
+	// clears the override. Appended so the ABI stays append-only.
+	set_hidden_bone: proc(
+		instance: rawptr,
+		entity: Entity_Handle,
+		bone: string,
+	) -> bool,
 }
 
 @(private)
@@ -168,6 +175,18 @@ engine_anim_bone_world :: proc(
 	}
 	if svc.bone_world == nil do return false
 	return svc.bone_world(svc.instance, entity, bone, out)
+}
+
+engine_anim_set_hidden_bone :: proc(entity: Entity_Handle, bone: string) -> bool {
+	svc := animation_service()
+	if entity == ENTITY_HANDLE_INVALID || svc == nil || svc.set_hidden_bone == nil {
+		return false
+	}
+	return svc.set_hidden_bone(svc.instance, entity, bone)
+}
+
+engine_anim_clear_hidden_bone :: proc(entity: Entity_Handle) -> bool {
+	return engine_anim_set_hidden_bone(entity, "")
 }
 
 engine_anim_bone_local :: proc(
