@@ -1,6 +1,6 @@
 # Character Controller Demo (`CCdemo`) — Design and Implementation Plan
 
-**Status:** stages 1-10 landed; CCdemo manual control and animation passes done
+**Status:** stages 1-11 landed; CCdemo manual control and Ch36 locomotion animation passes done
 **Level:** `Project/import/maps/CCdemo.bmap` (built from cropped `terraintest` terrain + `human-character` instances/`entity-spawn` node)
 **Related plans:** `Plans/box3d-physics-architecture-outline.md`,
 `Plans/box3d-physics-integration-plan.md`, `Plans/editorplan.md`,
@@ -885,6 +885,8 @@ sections + generated system sections:
    scripts/input/HUD/map, validation).
 10. [DONE] Direct animation playback SDK/service and Ch36 locomotion clip
     switching (Idle/Run), verified in the Ccdemo runtime.
+11. [DONE] Single-player offline default and speed-aware Ch36 walk playback
+    verification in `CCdemo`.
 
 ---
 
@@ -928,11 +930,14 @@ sections + generated system sections:
     `allow_player_spawn = false` excludes node from player spawn, `true`
     allows it.
 - Runtime:
+  - single-player builds default to `Offline`; `CCdemo` renders the active ECS
+    world, not an empty listen-server local client world.
   - `CCdemo` boots, terrain collides, multiple Ch36 characters stream/spawn
     as ECS entities.
   - Ch36 characters play the `Idle` clip while stationary and switch to the
-    `Run` clip while moving (horizontal speed threshold ignores settling
-    jitter).
+    `Run` (walk) clip while moving (horizontal speed threshold ignores settling
+    jitter; the clip playback rate scales with horizontal speed within the
+    configured limits).
   - client can take control of a character; controls do nothing when not
     possessed.
   - WASD moves the possessed character on terrain, character rotates to
@@ -1098,4 +1103,18 @@ tool visibility, travel-busy hide) and Core/BF_DAG/BF_MapDB tests landed.
   stationary possessed character to `Run`. Rebuilt Debug and captured
   `CCdemo`: stationary characters return to `Idle` and moving characters play
   `Run`. Core tests (23) and Project check pass.
-- **Next:** none — stage 10 verified.
+- **Stage 11 — Offline single-player default and Ch36 walk playback: done.**
+  Changed `DEFAULT_NETWORK_SETTINGS.default_mode` back to `.Offline` so normal
+  single-player game runs (including `CCdemo`) keep rendering the active ECS
+  world instead of switching the renderer to an unpopulated listen-server local
+  client world; `BF_REP` listen/client sessions remain opt-in through
+  `[network_settings]`, `--listen` or `--connect`. `Project.DemoAnimation` now
+  selects `Idle`/`Run` through tested helpers, scales the `Run` playback rate to
+  horizontal speed (`5 m/s` reference, clamped `0.5–2.0`) via
+  `engine_anim_set_speed`, and retries clip binding until the renderer exposes
+  the skin. Added Project animation-selection tests and a Core default-session
+  test. Verified Debug build/capture with default settings: `CCdemo` shows
+  Ch36 characters with the `Idle`/`Run` clips bound and moving characters play
+  the `Run` walk cycle. Core tests (24, single-threaded), Project tests (3),
+  and `odin check Project -no-entry-point` pass.
+- **Next:** none — stage 11 verified.

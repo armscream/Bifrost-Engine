@@ -244,7 +244,7 @@ DEFAULT_ECS_SETTINGS := ECS_Settings {
 }
 
 DEFAULT_NETWORK_SETTINGS := Network_Settings {
-	default_mode = .Listen_Server,
+	default_mode = .Offline,
 	port         = SESSION_DEFAULT_PORT,
 	max_players  = SESSION_DEFAULT_MAX_PLAYERS,
 	server_name  = "",

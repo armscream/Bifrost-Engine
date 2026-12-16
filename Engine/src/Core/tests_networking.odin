@@ -90,6 +90,12 @@ test_network_component_registry_dedupes_detects_collisions_and_hashes_independen
 }
 
 @(test)
+test_default_session_settings_are_single_player_offline :: proc(t: ^testing.T) {
+	testing.expect_value(t, DEFAULT_NETWORK_SETTINGS.default_mode, Session_Mode.Offline)
+	testing.expect_value(t, session_config_default().mode, Session_Mode.Offline)
+}
+
+@(test)
 test_session_config_parses_cli_and_environment :: proc(t: ^testing.T) {
 	config := session_config_parse_args([]string{
 		"--listen",

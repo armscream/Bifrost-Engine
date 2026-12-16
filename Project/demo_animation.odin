@@ -7,11 +7,15 @@
 
 package Project
 
+import "core:math"
 import Core "../Engine/src/Core"
 
 DEMO_ANIM_IDLE_CLIP :: "Idle"
 DEMO_ANIM_RUN_CLIP  :: "Run"
 DEMO_ANIM_MOVE_SPEED :: f32(0.15)
+DEMO_ANIM_REFERENCE_SPEED :: f32(5.0)
+DEMO_ANIM_MIN_RUN_RATE :: f32(0.5)
+DEMO_ANIM_MAX_RUN_RATE :: f32(2.0)
 
 Demo_Anim_Clip :: enum u8 {
 	Unknown,
@@ -24,6 +28,7 @@ Demo_Anim_Entity_State :: struct {
 	has_pos:  bool,
 	clip:     Demo_Anim_Clip,
 	applied:  bool,
+	rate:     f32,
 }
 
 Demo_Animation_State :: struct {
@@ -35,6 +40,30 @@ Demo_Animation_State :: struct {
 
 PROJECT_DEMO_ANIMATION := Demo_Animation_State{}
 PROJECT_DEMO_FRAME_DT: f32
+
+@(private)
+project_demo_animation_speed :: proc(last_pos, pos: [3]f32, dt: f32) -> f32 {
+	if dt <= 1e-5 do return 0
+	dx := pos[0] - last_pos[0]
+	dz := pos[2] - last_pos[2]
+	return f32(math.sqrt(f64(dx * dx + dz * dz))) / dt
+}
+
+@(private)
+project_demo_animation_clip_for_speed :: proc(speed: f32) -> Demo_Anim_Clip {
+	if speed > DEMO_ANIM_MOVE_SPEED do return .Run
+	return .Idle
+}
+
+@(private)
+project_demo_animation_rate_for_clip :: proc(clip: Demo_Anim_Clip, speed: f32) -> f32 {
+	if clip != .Run do return 1
+	return clamp(
+		speed / DEMO_ANIM_REFERENCE_SPEED,
+		DEMO_ANIM_MIN_RUN_RATE,
+		DEMO_ANIM_MAX_RUN_RATE,
+	)
+}
 
 project_demo_animation_init :: proc() {
 	st := &PROJECT_DEMO_ANIMATION
@@ -92,27 +121,26 @@ project_demo_animation_tick :: proc() {
 		if !has_state do state = Demo_Anim_Entity_State{}
 
 		pos := transform.position
-		moving := false
-		if state.has_pos && dt > 1e-5 {
-			dx := pos[0] - state.last_pos[0]
-			dz := pos[2] - state.last_pos[2]
-			speed_sq := (dx * dx + dz * dz) / (dt * dt)
-			moving = speed_sq > DEMO_ANIM_MOVE_SPEED * DEMO_ANIM_MOVE_SPEED
-		}
+		speed := f32(0)
+		if state.has_pos do speed = project_demo_animation_speed(state.last_pos, pos, dt)
 		state.last_pos = pos
 		state.has_pos = true
 
-		desired := moving ? Demo_Anim_Clip.Run : Demo_Anim_Clip.Idle
+		desired := project_demo_animation_clip_for_speed(speed)
+		rate := project_demo_animation_rate_for_clip(desired, speed)
 		if !state.applied || state.clip != desired {
 			desc := Core.Animation_Playback_Desc {
 				clip  = desired == .Run ? DEMO_ANIM_RUN_CLIP : DEMO_ANIM_IDLE_CLIP,
 				loop  = true,
-				speed = 1,
+				speed = rate,
 			}
 			if Core.engine_anim_play_clip(entity, &desc) {
 				state.clip = desired
 				state.applied = true
+				state.rate = rate
 			}
+		} else if desired == .Run && abs(state.rate - rate) > 0.02 {
+			if Core.engine_anim_set_speed(entity, rate) do state.rate = rate
 		}
 		st.states[entity] = state
 	}
