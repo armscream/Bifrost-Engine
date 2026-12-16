@@ -209,6 +209,18 @@ Renderer_Service_ABI :: struct {
 	// restores the editor world when the session stops.
 	set_world:    proc(world: rawptr) -> bool,
 	active_world: proc() -> rawptr,
+	// Shaped micro-decal stamp, appended so the ABI is never reordered. Same as
+	// terrain_decal_stamp with a 0..1 shoulder that flattens the falloff core.
+	terrain_decal_stamp_shaped: proc(
+		world_x: f32,
+		world_z: f32,
+		radius: f32,
+		normal_x: f32,
+		normal_z: f32,
+		depth: f32,
+		strength: f32,
+		shoulder: f32,
+	) -> bool,
 }
 
 @(private)
@@ -360,6 +372,24 @@ engine_terrain_decal_stamp :: proc(
 ) -> bool {
 	svc := renderer_service()
 	if svc == nil || svc.terrain_decal_stamp == nil do return false
+	return svc.terrain_decal_stamp(world_x, world_z, radius, normal_x, normal_z, depth, strength)
+}
+
+// engine_terrain_decal_stamp_shaped is the shoulder-aware sibling of
+// engine_terrain_decal_stamp. Older renderers without the shaped entry fall
+// back to the fixed smooth falloff.
+engine_terrain_decal_stamp_shaped :: proc(
+	world_x, world_z, radius: f32,
+	normal_x, normal_z, depth, strength, shoulder: f32,
+) -> bool {
+	svc := renderer_service()
+	if svc == nil do return false
+	if svc.terrain_decal_stamp_shaped != nil {
+		return svc.terrain_decal_stamp_shaped(
+			world_x, world_z, radius, normal_x, normal_z, depth, strength, shoulder,
+		)
+	}
+	if svc.terrain_decal_stamp == nil do return false
 	return svc.terrain_decal_stamp(world_x, world_z, radius, normal_x, normal_z, depth, strength)
 }
 
