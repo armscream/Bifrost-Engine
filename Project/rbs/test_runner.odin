@@ -22,6 +22,7 @@ TEST_PACKAGES := []string {
 	"../../Engine/src/Extensions/BF_Foliage",
 	"../../Engine/src/Modules/BF_ENet",
 	"../../Engine/src/Modules/BF_ECS",
+	"../../Engine/src/Modules/BF_Graph",
 	"../../Engine/src/Modules/BF_Agent",
 	"../../Engine/src/Modules/BF_MapDB",
 	"../../Engine/src/Modules/BF_Box3D_Physics",

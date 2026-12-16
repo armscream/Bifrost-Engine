@@ -1,0 +1,10 @@
+api_version = 1
+name = "BF_Graph"
+component_kind = "Module"
+type = "Scripting"
+version = { major = 0, minor = 0, patch = 1 }
+author = "armscream"
+description = "Runtime node-graph evaluator and Script VM with a GUI-free `.bgraph` document model."
+flags = ["Runtime"]
+capabilities = ["Scripting"]
+dependency_count = 0

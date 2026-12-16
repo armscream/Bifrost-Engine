@@ -73,6 +73,10 @@ name = "BF_Agent"
 enabled = true
 version = { major = 0, minor = 0, patch = 1 }
 [[modules]]
+name = "BF_Graph"
+enabled = true
+version = { major = 0, minor = 0, patch = 1 }
+[[modules]]
 name = "BF_MapDB"
 enabled = true
 required = true

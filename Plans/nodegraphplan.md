@@ -4,8 +4,10 @@ Status: current as of 2026-12-16.
 
 **Landed (2026-12-16):** S1 Script catalog and graph panel. `BF_Editor_Level/Script_Graph.odin` registers the `Script` execution kind and a 78-type catalog (entries On Begin Play/On Tick/On Event/On Interact/Run Once, flow Branch/Sequence/Do Once/Gate/Flip Flop/Multi Gate/For Loop/While Loop/Return/Pass Through, variables, inputs, math/logic/vector nodes ported from the CalcUI blueprint catalog, Output, and v1 host effects Log/Get Transform/Set Transform/Spawn Entity/Destroy Entity/Set Material Parameter). The panel is a `.Center` tool tab with New/Open/Save dialogs writing `assets/graphs/script/script.bgraph`; the kind's allowed-node list drives the filtered palette, `allow_cycles = true` matches the blueprint VM guard model, and type matching is case-insensitive exact like the example. CalcUI `Graph_Kind_Allows_Type` now rejects exec node types when the active kind is not execution, so programmatic creation matches the palette filter. Tests in `tests_script.odin` cover catalog/kind/palette filtering, exec-type rejection in dataflow kinds, and `.bgraph` round-trip of types, config and wires. The runtime evaluator remains S2.
 
+**Landed (2026-12-16):** S2 Script runtime. New runtime module `Modules/BF_Graph` with `BF_Graph.toml`, module IDENTITY (`Runtime`, `Scripting`) and an enabled entry in `Project/config/project.toml`; it imports only Core and never BF_UI/CalcUI. `graph.odin` owns the GUI-free graph document and values, `parse.odin` reads the CalcUI `.bgraph` text (`version=1`, nodes/ports/configs/wires, tolerant of unknown node types), `catalog.odin` registers the 78 Script definitions explicitly through `Graph_Catalog` (lazy heap-backed init behind a mutex, no `@(init)` globals) with all flow, variable, input, math/logic/vector, Output and host-effect evaluations, and `runtime.odin` runs instances with Begin Play/Tick/Event/Interact/Run Once entry dispatch, persistent variables and node state, Return, step budget, data-cycle/execution-depth/type/missing-value/unknown-type diagnostics, a bounded execution trace, optional host-interface hooks for S3, and `Runtime_Run_Auto` by revision. Tests in `tests_runtime.odin` (added to `Project/rbs/test_runner.odin`) cover the catalog, Branch/Sequence/Do Once/Gate/Flip Flop, For/While loops, variables and instance isolation, step budget, data cycle, missing value, type mismatch, depth limit, auto-run revision skipping, all entry kinds, `.bgraph` parsing and unknown node types; the module also builds as a DLL in Debug and Release without the editor. Host bridge and ECS remain S3.
+
 Node-graph authoring is landed for the dataflow families (Terrain, Terrain Material,
-PCG) inside `BF_Editor_Level`, plus the Script authoring surface. This plan records the shared authoring pattern, the
+PCG) inside `BF_Editor_Level`, plus the Script authoring surface and runtime. This plan records the shared authoring pattern, the
 remaining Script work, and the full design for the execution families: Animation
 graph, Pose (Rig) graph, and the character entity contract.
 
@@ -18,7 +20,7 @@ graph, Pose (Rig) graph, and the character entity contract.
 | `Terrain` | `Extensions/BF_Editor_Level/Graph.odin` | Landed: scalar heightfield output, pure deterministic evaluator (depth cap 64), cycle-rejecting connection policy, `.bgraph` save/load, `.Center` panel (`default_on = true`), tests in `tests_graph.odin` |
 | `Terrain Material` | `Extensions/BF_Editor_Level/Material_Graph.odin`, `Material_Lowering.odin`, `Shared/Shader_Graph/` | Landed: catalog with channel-splitting pins, graph metadata (`atlas`, `virtual`), lowers to `shader_graph` IR and emits terrain and depth GLSL applied through the renderer; panel `.Center` (`default_on = false`); tests in `tests_tools.odin` and `tests_components.odin` |
 | `PCG` | `Extensions/BF_Editor_Level/PCG*.odin` | Landed: deterministic point kernel, point-set registry, seeded RNG, terrain/splat/spline sampling, filters, scatter, asset selection, generators and preview jobs, commit/undo/overrides, bake; `.bgraph` under `assets/graphs/pcg/`; owned by `Plans/pcg-plan.md` |
-| `Script` | `Extensions/BF_Editor_Level/Script_Graph.odin` | Landed (authoring): `Script` execution kind, blueprint-derived catalog plus v1 host effects, kind-filtered palette, `.bgraph` save/load under `assets/graphs/script/`, `.Center` panel (`default_on = false`), tests in `tests_script.odin`. Runtime VM is S2 |
+| `Script` | `Extensions/BF_Editor_Level/Script_Graph.odin`, `Modules/BF_Graph/` | Landed (authoring + runtime): `Script` execution kind, blueprint-derived catalog plus v1 host effects, kind-filtered palette, `.bgraph` save/load under `assets/graphs/script/`, `.Center` panel (`default_on = false`), tests in `tests_script.odin`. Runtime VM in `BF_Graph` (GUI-free document/parser, explicit catalog registration, entries/variables/node state/guards/result+trace, `Runtime_Run_Auto`) with tests in `tests_runtime.odin`. Host bridge and ECS component are S3 |
 | `Animation` | `BF_GPU` runtime; no authoring | GPU runtime landed as a fixed v0 program (below). No animation graph asset, compiler, runtime graph service or editor tool yet |
 | `Rig` (pose graph) | none | Not started. Pose graph is the Control Rig-style procedural layer; it can run standalone or inline through a `Pose Graph` node inside an Animation graph |
 
@@ -747,7 +749,11 @@ text is kept as the original scope record.
 - Palette shows only exec types for `Script`; add/wire/save/reload preserves types,
   config and wires; exec types cannot be created in dataflow kinds.
 
-### S2 - Script runtime
+### S2 - Script runtime (landed 2026-12-16)
+
+Landed in `Engine/src/Modules/BF_Graph/` with tests in `tests_runtime.odin`; see
+the landed note at the top and section 1.1 for details. The remaining S2 text is
+kept as the original scope record.
 
 **Tasks.**
 - Create the runtime module (working name `BF_Graph`) and promote the example VM with
