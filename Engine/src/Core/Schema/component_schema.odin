@@ -249,7 +249,7 @@ component_schema_register_builtins :: proc(registry: ^Component_Schema_Registry)
 			Core.component_field_f32("capsule_radius", "Capsule Radius", 0.35, 0.05, 5, 0.01),
 			Core.component_field_f32("capsule_half_height", "Capsule Half Height", 0.9, 0.1, 10, 0.01),
 			Core.component_field_f32("move_speed", "Move Speed", 5.0, 0, 100, 0.1),
-			Core.component_field_f32("turn_speed", "Turn Speed", 12.0, 0, 100, 0.1),
+			Core.component_field_f32("turn_speed", "Turn Speed", 18.0, 0, 100, 0.1),
 			Core.component_field_f32("gravity_scale", "Gravity Scale", 1.0, 0, 10, 0.05),
 			Core.component_field_f32("jump_speed", "Jump Speed", 6.0, 0, 100, 0.1),
 			Core.component_field_f32("step_height", "Step Height", 0.35, 0, 5, 0.01),

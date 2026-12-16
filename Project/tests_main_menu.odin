@@ -47,6 +47,37 @@ demo_main_menu_maps_layout_places_rows_and_actions :: proc(t: ^testing.T) {
 }
 
 @(test)
+demo_graphics_panel_exposes_menus_and_checkboxes :: proc(t: ^testing.T) {
+	testing.expect_value(t, project_graphics_row_widget(.Vsync_Mode), Demo_Graphics_Widget.Menu)
+	testing.expect_value(t, project_graphics_row_widget(.Anti_Aliasing), Demo_Graphics_Widget.Menu)
+	testing.expect_value(t, project_graphics_row_widget(.Shadow_Quality), Demo_Graphics_Widget.Menu)
+	testing.expect_value(t, project_graphics_row_widget(.Terrain_Quality), Demo_Graphics_Widget.Menu)
+	testing.expect_value(t, project_graphics_row_widget(.Particles_Enabled), Demo_Graphics_Widget.Toggle)
+	testing.expect_value(t, project_graphics_row_widget(.Depth_Prepass), Demo_Graphics_Widget.Toggle)
+	testing.expect_value(t, project_graphics_row_widget(.Resolution_Scale), Demo_Graphics_Widget.Number)
+	testing.expect_value(t, project_graphics_row_widget(.Descriptor_Backend), Demo_Graphics_Widget.Readonly)
+
+	settings: Core.Graphics_Settings
+	testing.expect(t, project_graphics_menu_select(&settings, .Vsync_Mode, 2))
+	testing.expect_value(t, settings.vsync_mode, Core.Vsync_Mode.Fifo)
+	testing.expect_value(t, project_graphics_menu_selected(&settings, .Vsync_Mode), 2)
+	testing.expect(t, project_graphics_menu_select(&settings, .Frame_Limit, 2))
+	testing.expect_value(t, settings.frame_limit, u32(60))
+	testing.expect(t, project_graphics_menu_select(&settings, .Anti_Aliasing, 6))
+	testing.expect_value(t, settings.aa, Core.Anti_Aliasing_Mode.Cmaa2)
+	testing.expect(t, project_graphics_menu_select(&settings, .Shadow_Quality, 3))
+	testing.expect_value(t, Core.graphics_settings_shadow_quality(&settings), Core.Shadow_Quality.High)
+	testing.expect_value(t, project_graphics_menu_selected(&settings, .Shadow_Quality), 3)
+	testing.expect(t, project_graphics_menu_select(&settings, .Terrain_Quality, 3))
+	testing.expect_value(t, settings.terrain_quality, Core.Terrain_Quality.High)
+	testing.expect_value(t, project_graphics_menu_selected(&settings, .Terrain_Quality), 3)
+	testing.expect_value(t, project_graphics_menu_count(.Anti_Aliasing), 7)
+	testing.expect_value(t, project_graphics_menu_name(.Anti_Aliasing, 6), "CMAA2")
+	testing.expect(t, !project_graphics_menu_select(&settings, .Anti_Aliasing, 99))
+	testing.expect(t, !project_graphics_menu_select(&settings, .Resolution_Scale, 1))
+}
+
+@(test)
 demo_graphics_panel_adjusts_exposed_settings :: proc(t: ^testing.T) {
 	settings: Core.Graphics_Settings
 	settings.resolution_scale = 0.75

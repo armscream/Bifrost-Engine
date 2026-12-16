@@ -52,13 +52,23 @@ service_abi :: proc(name: string, $T: typeid) -> ^T {
 // gameplay camera look/orbit and mouse capture while it is open.
 @(private)
 GAME_UI_ACTIVE: bool
+@(private)
+SDK_ENGINE_STATE: ^Engine_State
+
+// engine_sdk_bind_engine_state lets module DLLs see the host's shared UI-capture
+// flag; their Core globals are separate copies.
+engine_sdk_bind_engine_state :: proc(state: ^Engine_State) {
+	SDK_ENGINE_STATE = state
+}
 
 engine_ui_set_game_capture :: proc(active: bool) {
 	GAME_UI_ACTIVE = active
+	if SDK_ENGINE_STATE != nil do SDK_ENGINE_STATE.game_ui_active = active
 }
 
 engine_ui_wants_keyboard :: proc() -> bool {
 	if GAME_UI_ACTIVE do return true
+	if SDK_ENGINE_STATE != nil && SDK_ENGINE_STATE.game_ui_active do return true
 	svc := service_abi(UI.UI_SERVICE_NAME, UI.UI_Service)
 	if svc == nil || svc.wants_keyboard == nil do return false
 	return svc.wants_keyboard(svc.instance)

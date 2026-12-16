@@ -34,8 +34,9 @@ project_demo_controls_allowed :: proc() -> bool {
 project_demo_clear_movement_intent :: proc(entity: Core.Entity_Handle) {
 	if entity == Core.ENTITY_HANDLE_INVALID do return
 	if !Core.engine_ecs_entity_is_alive(entity) do return
-	fields := [1]Core.Component_Field_Value {
+	fields := [2]Core.Component_Field_Value {
 		{name = "move_dir", value = Core.component_value_vec3({0, 0, 0})},
+		{name = "jump", value = Core.component_value_bool(false)},
 	}
 	_ = Core.engine_ecs_component_set(entity, "character_move_intent", "", fields[:])
 }
@@ -99,13 +100,13 @@ project_demo_write_movement :: proc(entity: Core.Entity_Handle) {
 	left_action := Core.engine_input_action_bool(DEMO_INPUT_PLAYER, "Move.Left")
 	right_action := Core.engine_input_action_bool(DEMO_INPUT_PLAYER, "Move.Right")
 
-	// Project movement axes invert the raw BF_Input key levels.
+	// BF_Input key levels are already +1 for the bindings below.
 	fwd_input := f32(0)
-	if forward_action do fwd_input -= 1
-	if back_action do fwd_input += 1
+	if forward_action do fwd_input += 1
+	if back_action do fwd_input -= 1
 	strafe_input := f32(0)
-	if right_action do strafe_input -= 1
-	if left_action do strafe_input += 1
+	if right_action do strafe_input += 1
+	if left_action do strafe_input -= 1
 
 	move := mth.Vec3{}
 	if fwd_input != 0 || strafe_input != 0 {
@@ -127,10 +128,35 @@ project_demo_write_movement :: proc(entity: Core.Entity_Handle) {
 			move[2] /= length
 		}
 	}
-	fields := [1]Core.Component_Field_Value {
+	jump := Core.engine_input_action_triggered(DEMO_INPUT_PLAYER, "Jump")
+	fields := [2]Core.Component_Field_Value {
 		{name = "move_dir", value = Core.component_value_vec3(move)},
+		{name = "jump", value = Core.component_value_bool(jump)},
 	}
 	_ = Core.engine_ecs_component_set(entity, "character_move_intent", "", fields[:])
+}
+
+@(private = "file")
+project_demo_toggle_orientation :: proc(entity: Core.Entity_Handle) {
+	if entity == Core.ENTITY_HANDLE_INVALID do return
+	if !Core.engine_ecs_entity_is_alive(entity) do return
+	fields_buf: [16]Core.Component_Field_Value
+	count, ok := Core.engine_ecs_component_get(entity, "character_mover", "", fields_buf[:])
+	current := i32(0)
+	if ok && count > 0 {
+		fields := fields_buf[:min(int(count), len(fields_buf))]
+		if field, found := Core.component_field_values_find(fields, "orientation_mode"); found {
+			#partial switch field.value.type {
+			case .I32, .Enum: current = field.value.i32_value
+			case .F32: current = i32(field.value.f32_value)
+			}
+		}
+	}
+	next := current == 0 ? i32(1) : i32(0)
+	update := [1]Core.Component_Field_Value {
+		{name = "orientation_mode", value = Core.component_value_i32(next)},
+	}
+	_ = Core.engine_ecs_component_set(entity, "character_mover", "", update[:])
 }
 
 project_demo_control_tick :: proc() {
@@ -196,6 +222,9 @@ project_demo_control_tick :: proc() {
 	}
 	if Core.engine_input_action_triggered(DEMO_INPUT_PLAYER, "Camera.NextView") {
 		_ = project_camera_next_view()
+	}
+	if Core.engine_input_action_triggered(DEMO_INPUT_PLAYER, "Player.ToggleOrientation") {
+		project_demo_toggle_orientation(st.possessed)
 	}
 
 	project_demo_write_movement(st.possessed)

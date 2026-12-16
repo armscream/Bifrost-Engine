@@ -1209,4 +1209,32 @@ tool visibility, travel-busy hide) and Core/BF_DAG/BF_MapDB tests landed.
   RUN_EDITOR) and `rune build DEBUG` pass. Main-menu capture verified the
   compact vertical column; gameplay capture verified Idle pose and skin clips
   `Idle`/`Run`.
-- **Next:** none — stage 13 verified.
+- **Stage 14 — first-person head hiding/look-at, movement controls, graphics
+  widgets: done.** Movement input signs were restored to camera-relative forward
+  (`W`) and right (`D`) so WASD matches the look yaw; `turn_speed` default and
+  the `CCdemo` mover are 18; `Jump` (Space) writes `character_move_intent.jump`
+  and `Player.ToggleOrientation` (Left Control) switches Character_Mover
+  `orientation_mode` between Orient-to-Movement and Strafe. The local `CCdemo`
+  map also carries `orientation_mode=0`, `turn_speed=18` and the FirstPerson
+  camera fields (`inherit_socket_rotation=true`, `use_view_angles=false`,
+  `look_mode=0`, `hidden_bones` = Head/HeadTop_End/Neck). Core added the
+  cross-DLL `Engine_State.game_ui_active` binding (API version 4) so BF_GPU,
+  BF_ECS and BF_Editor share game-menu UI capture: the renderer hides the cursor
+  on relative-mouse capture and Escape menus release capture and suppress look.
+  The animation ABI gained `set_look_at`; BF_GPU adds `Look_At.odin`
+  (head tracks the active view; Neck/Spine2/Spine1 receive descending 0.35 /
+  0.20 / 0.10 rotations with the head taking the remainder), packs up to four
+  local overrides into `Gpu_Skin_Instance`, applies them in `SkinPalette.comp`
+  and the CPU socket evaluator, and `Camera_Rig` drives the chain from the
+  third-person boom or first-person view angles. Hidden-bone rendering now
+  outputs a smooth hidden flag from `TraditionalVertexBody.glsl` and discards
+  mixed hidden triangles in Traditional, depth-prepass, shadow and outline-mark
+  fragments, fixing stretched/clipped first-person walking artifacts. The
+  paged graphics panel now uses dropdown menus for V-Sync, frame limit, AA,
+  shadow/particle/terrain quality and checkboxes for boolean toggles (numbers
+  keep `-`/`+`). Tests: BF_GPU 200 pass (new 3 look-at solver/packing tests),
+  Project 10 pass (new graphics widget/menu test); shader compile 6 changed
+  shaders OK; `rune build DEBUG`, `odin check Project`, and Debug captures
+  verified Ch36 standing Idle, walking Run, clean first-person head/neck
+  hiding with head look-at, AI health bars and the compact main menu.
+- **Next:** none — stage 14 verified.

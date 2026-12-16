@@ -158,7 +158,7 @@ SERVICE_REGISTRY_API_VERSION       :: u32(1)
 RESOURCE_REGISTRY_API_VERSION      :: u32(1)
 EVENT_REGISTRY_API_VERSION         :: u32(1)
 PROJECT_SETTINGS_API_VERSION       :: u32(9)
-ENGINE_STATE_API_VERSION           :: u32(3)
+ENGINE_STATE_API_VERSION           :: u32(4)
 ASSET_DB_API_VERSION               :: u32(1)
 SCHEMA_REGISTRY_API_VERSION        :: u32(1)
 
@@ -179,4 +179,8 @@ Engine_State :: struct {
 
 	register_quit_provider:   Register_Quit_Provider_Proc,
 	unregister_quit_provider: Unregister_Quit_Provider_Proc,
+
+	// Shared across module DLLs (each has its own Core globals) so game HUD
+	// menus can suppress camera look and mouse capture everywhere.
+	game_ui_active: bool,
 }

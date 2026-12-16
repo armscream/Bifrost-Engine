@@ -89,6 +89,14 @@ Animation_Service_ABI :: struct {
 		bones: [^]string,
 		count: u32,
 	) -> bool,
+	// Drives the skeletal look-at chain (head, neck, upper back) toward a
+	// world-space direction. A zero weight clears the look-at override.
+	set_look_at: proc(
+		instance: rawptr,
+		entity: Entity_Handle,
+		direction: [3]f32,
+		weight: f32,
+	) -> bool,
 }
 
 @(private)
@@ -207,6 +215,16 @@ engine_anim_set_hidden_bones :: proc(entity: Entity_Handle, bones: []string) -> 
 
 engine_anim_clear_hidden_bones :: proc(entity: Entity_Handle) -> bool {
 	return engine_anim_set_hidden_bones(entity, nil)
+}
+
+engine_anim_set_look_at :: proc(
+	entity: Entity_Handle,
+	direction: [3]f32,
+	weight: f32 = 1,
+) -> bool {
+	svc := animation_service()
+	if entity == ENTITY_HANDLE_INVALID || svc == nil || svc.set_look_at == nil do return false
+	return svc.set_look_at(svc.instance, entity, direction, weight)
 }
 
 engine_anim_bone_local :: proc(

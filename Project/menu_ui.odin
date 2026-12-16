@@ -16,11 +16,15 @@ Demo_UI_Panel :: enum u8 {
 }
 
 Demo_Menu_UI_State :: struct {
-	rebind_action: string,
-	graphics_page: int,
+	rebind_action:          string,
+	graphics_page:          int,
+	graphics_dropdown_open: bool,
+	graphics_dropdown:      int,
 }
 
-PROJECT_MENU_UI := Demo_Menu_UI_State{}
+PROJECT_MENU_UI := Demo_Menu_UI_State{
+	graphics_dropdown = -1,
+}
 
 Demo_Demo_Options :: struct {
 	show_controls_hint: bool,
@@ -124,6 +128,8 @@ project_ui_draw_button :: proc(
 
 project_menu_ui_cancel_rebind :: proc "contextless" () {
 	PROJECT_MENU_UI.rebind_action = ""
+	PROJECT_MENU_UI.graphics_dropdown_open = false
+	PROJECT_MENU_UI.graphics_dropdown = -1
 }
 
 project_menu_ui_handle_key :: proc(key: u32) -> bool {
@@ -334,6 +340,160 @@ project_graphics_row_readonly :: proc(field: Demo_Graphics_Field) -> bool {
 	return field == .Descriptor_Backend || field == .Upscaling
 }
 
+Demo_Graphics_Widget :: enum u8 {
+	Number,
+	Toggle,
+	Menu,
+	Readonly,
+}
+
+project_graphics_row_widget :: proc(field: Demo_Graphics_Field) -> Demo_Graphics_Widget {
+	switch field {
+	case .Resolution_Scale, .Cmaa2_Geometry_Threshold, .Cmaa2_Edge_Threshold,
+	     .Lod_Bias, .Lod_Count, .Shadow_Max_Distance, .Shadow_Light_Angular_Deg,
+	     .Shadow_Softness, .Shadow_Blend_Band, .Gtao_Slices, .Gtao_Steps,
+	     .Particle_Budget, .Terrain_View_Distance, .Terrain_Lod_Subdivide,
+	     .Terrain_Lod_Bias, .Terrain_Chunk_Cells:
+		return .Number
+	case .Cmaa2_Extra_Sharpness, .Cmaa2_Geometry_Edges, .Depth_Prepass,
+	     .Specular_Antialiasing, .Static_Shadow_Cache, .Particles_Enabled,
+	     .Hiz_Occlusion, .Frustum_Culling, .Cone_Culling, .Morton_Clustering,
+	     .Light_Tiles, .Async_Compute_Cull:
+		return .Toggle
+	case .Vsync_Mode, .Frame_Limit, .Anti_Aliasing, .Shadow_Quality,
+	     .Particle_Quality, .Terrain_Quality:
+		return .Menu
+	case .Upscaling, .Descriptor_Backend, .Count:
+		return .Readonly
+	}
+	return .Readonly
+}
+
+DEMO_GRAPHICS_FRAME_LIMITS := [6]u32{0, 30, 60, 120, 144, 240}
+DEMO_GRAPHICS_FRAME_LIMIT_NAMES := [6]string{"Uncapped", "30 FPS", "60 FPS", "120 FPS", "144 FPS", "240 FPS"}
+DEMO_GRAPHICS_AA_NAMES := [7]string{"Off", "FXAA", "MSAA 2x", "MSAA 4x", "SMAA", "SMAA Depth", "CMAA2"}
+DEMO_GRAPHICS_SHADOW_NAMES := [4]string{"Off", "Low", "Medium", "High"}
+DEMO_GRAPHICS_PARTICLE_QUALITY_NAMES := [3]string{"Low", "Medium", "High"}
+DEMO_GRAPHICS_TERRAIN_QUALITY_PRESETS := [5]Core.Terrain_Quality{.Inherit, .Low, .Medium, .High, .Custom}
+DEMO_GRAPHICS_TERRAIN_QUALITY_NAMES := [5]string{"Inherit", "Low", "Medium", "High", "Custom"}
+
+project_graphics_menu_count :: proc(field: Demo_Graphics_Field) -> int {
+	#partial switch field {
+	case .Vsync_Mode: return 3
+	case .Frame_Limit: return len(DEMO_GRAPHICS_FRAME_LIMITS)
+	case .Anti_Aliasing: return len(DEMO_GRAPHICS_AA_NAMES)
+	case .Shadow_Quality: return len(DEMO_GRAPHICS_SHADOW_NAMES)
+	case .Particle_Quality: return len(DEMO_GRAPHICS_PARTICLE_QUALITY_NAMES)
+	case .Terrain_Quality: return len(DEMO_GRAPHICS_TERRAIN_QUALITY_NAMES)
+	}
+	return 0
+}
+
+project_graphics_menu_name :: proc(field: Demo_Graphics_Field, index: int) -> string {
+	if index < 0 do return ""
+	#partial switch field {
+	case .Vsync_Mode:
+		switch Core.Vsync_Mode(index) {
+		case .Off: return "Off"
+		case .Mailbox: return "Mailbox"
+		case .Fifo: return "FIFO"
+		}
+	case .Frame_Limit:
+		if index < len(DEMO_GRAPHICS_FRAME_LIMIT_NAMES) do return DEMO_GRAPHICS_FRAME_LIMIT_NAMES[index]
+	case .Anti_Aliasing:
+		if index < len(DEMO_GRAPHICS_AA_NAMES) do return DEMO_GRAPHICS_AA_NAMES[index]
+	case .Shadow_Quality:
+		if index < len(DEMO_GRAPHICS_SHADOW_NAMES) do return DEMO_GRAPHICS_SHADOW_NAMES[index]
+	case .Particle_Quality:
+		if index < len(DEMO_GRAPHICS_PARTICLE_QUALITY_NAMES) do return DEMO_GRAPHICS_PARTICLE_QUALITY_NAMES[index]
+	case .Terrain_Quality:
+		if index < len(DEMO_GRAPHICS_TERRAIN_QUALITY_NAMES) do return DEMO_GRAPHICS_TERRAIN_QUALITY_NAMES[index]
+	}
+	return ""
+}
+
+project_graphics_menu_selected :: proc(
+	settings: ^Core.Graphics_Settings,
+	field: Demo_Graphics_Field,
+) -> int {
+	if settings == nil do return 0
+	#partial switch field {
+	case .Vsync_Mode:
+		return int(settings.vsync_mode)
+	case .Frame_Limit:
+		for limit, i in DEMO_GRAPHICS_FRAME_LIMITS {
+			if limit == settings.frame_limit do return i
+		}
+		return 0
+	case .Anti_Aliasing:
+		return int(settings.aa)
+	case .Shadow_Quality:
+		return int(Core.graphics_settings_shadow_quality(settings))
+	case .Particle_Quality:
+		return clamp(int(settings.particle_quality), 0, len(DEMO_GRAPHICS_PARTICLE_QUALITY_NAMES) - 1)
+	case .Terrain_Quality:
+		for preset, i in DEMO_GRAPHICS_TERRAIN_QUALITY_PRESETS {
+			if preset == settings.terrain_quality do return i
+		}
+		return 0
+	}
+	return 0
+}
+
+project_graphics_menu_select :: proc(
+	settings: ^Core.Graphics_Settings,
+	field: Demo_Graphics_Field,
+	index: int,
+) -> bool {
+	if settings == nil do return false
+	if index < 0 || index >= project_graphics_menu_count(field) do return false
+	#partial switch field {
+	case .Vsync_Mode:
+		settings.vsync_mode = Core.Vsync_Mode(index)
+	case .Frame_Limit:
+		settings.frame_limit = DEMO_GRAPHICS_FRAME_LIMITS[index]
+	case .Anti_Aliasing:
+		settings.aa = Core.Anti_Aliasing_Mode(index)
+	case .Shadow_Quality:
+		Core.graphics_settings_set_shadow_quality(settings, Core.Shadow_Quality(index))
+	case .Particle_Quality:
+		settings.particle_quality = u32(index)
+	case .Terrain_Quality:
+		Core.graphics_settings_set_terrain_quality(settings, DEMO_GRAPHICS_TERRAIN_QUALITY_PRESETS[index])
+	case .Resolution_Scale, .Cmaa2_Extra_Sharpness, .Cmaa2_Geometry_Edges,
+	     .Cmaa2_Geometry_Threshold, .Cmaa2_Edge_Threshold, .Upscaling, .Lod_Bias,
+	     .Lod_Count, .Depth_Prepass, .Specular_Antialiasing, .Static_Shadow_Cache,
+	     .Shadow_Max_Distance, .Shadow_Light_Angular_Deg, .Shadow_Softness,
+	     .Shadow_Blend_Band, .Gtao_Slices, .Gtao_Steps, .Particles_Enabled,
+	     .Particle_Budget, .Hiz_Occlusion, .Frustum_Culling, .Cone_Culling,
+	     .Morton_Clustering, .Light_Tiles, .Async_Compute_Cull,
+	     .Descriptor_Backend, .Terrain_View_Distance, .Terrain_Lod_Subdivide,
+	     .Terrain_Lod_Bias, .Terrain_Chunk_Cells, .Count:
+		return false
+	}
+	return true
+}
+
+@(private = "file")
+project_graphics_row_bool :: proc(settings: ^Core.Graphics_Settings, field: Demo_Graphics_Field) -> bool {
+	if settings == nil do return false
+	#partial switch field {
+	case .Cmaa2_Extra_Sharpness: return settings.cmaa2_extra_sharpness
+	case .Cmaa2_Geometry_Edges: return settings.cmaa2_geometry_edges
+	case .Depth_Prepass: return settings.depth_prepass
+	case .Specular_Antialiasing: return settings.specular_antialiasing
+	case .Static_Shadow_Cache: return settings.static_shadow_cache
+	case .Particles_Enabled: return settings.particles_enabled
+	case .Hiz_Occlusion: return settings.hiz_occlusion
+	case .Frustum_Culling: return settings.frustum_culling
+	case .Cone_Culling: return settings.cone_culling
+	case .Morton_Clustering: return settings.morton_clustering
+	case .Light_Tiles: return settings.light_tiles
+	case .Async_Compute_Cull: return settings.async_compute_cull
+	}
+	return false
+}
+
 @(private = "file")
 project_graphics_aa_name :: proc(aa: Core.Anti_Aliasing_Mode) -> string {
 	switch aa {
@@ -528,6 +688,58 @@ project_graphics_adjust :: proc(
 	return true
 }
 
+GRAPHICS_ROW_H :: f32(30)
+GRAPHICS_ROW_GAP :: f32(2)
+GRAPHICS_ROW_TOP :: f32(58)
+GRAPHICS_OPTION_H :: f32(26)
+GRAPHICS_MENU_W :: f32(190)
+
+@(private = "file")
+project_graphics_row_rect :: proc(panel: Demo_Menu_Rect, row_i: int) -> Demo_Menu_Rect {
+	return Demo_Menu_Rect{
+		panel.x + 20,
+		panel.y + GRAPHICS_ROW_TOP + f32(row_i) * (GRAPHICS_ROW_H + GRAPHICS_ROW_GAP),
+		panel.w - 40,
+		GRAPHICS_ROW_H,
+	}
+}
+
+@(private = "file")
+project_graphics_menu_rect :: proc(row: Demo_Menu_Rect) -> Demo_Menu_Rect {
+	w := min(GRAPHICS_MENU_W, row.w * 0.45)
+	return Demo_Menu_Rect{row.x + row.w - 10 - w, row.y + 3, w, row.h - 6}
+}
+
+@(private = "file")
+project_graphics_dropdown_rect :: proc(
+	panel: Demo_Menu_Rect,
+	row: Demo_Menu_Rect,
+	option_count: int,
+) -> Demo_Menu_Rect {
+	menu := project_graphics_menu_rect(row)
+	h := f32(option_count) * GRAPHICS_OPTION_H + 4
+	y := row.y + row.h + 2
+	if y + h > panel.y + panel.h - 78 do y = max(row.y - h - 2, panel.y + 50)
+	return Demo_Menu_Rect{menu.x, y, menu.w, h}
+}
+
+@(private = "file")
+project_graphics_option_rect :: proc(popup: Demo_Menu_Rect, index: int) -> Demo_Menu_Rect {
+	return Demo_Menu_Rect{
+		popup.x + 2,
+		popup.y + 2 + f32(index) * GRAPHICS_OPTION_H,
+		popup.w - 4,
+		GRAPHICS_OPTION_H,
+	}
+}
+
+@(private = "file")
+project_graphics_commit :: proc(settings: ^Core.Graphics_Settings) {
+	if settings == nil do return
+	_ = Core.engine_renderer_set_graphics_settings(settings)
+	_ = Core.engine_renderer_graphics_settings(settings)
+}
+
 @(private = "file")
 project_ui_draw_graphics_panel :: proc(
 	layer: Core.HUD_Layer_Handle,
@@ -543,47 +755,152 @@ project_ui_draw_graphics_panel :: proc(
 	PROJECT_MENU_UI.graphics_page = page
 
 	if !available {
+		PROJECT_MENU_UI.graphics_dropdown_open = false
 		project_ui_text(layer, "Graphics settings unavailable.", 0, panel.y + 72, 14, {0.76, 0.60, 0.60, 1.0}, .Top_Center)
 		return
 	}
 
 	first_row := page * DEMO_GRAPHICS_PAGE_ROWS
-	row_h := f32(30)
-	y := panel.y + 58
+	use_click := clicked
+
+	// Resolve an open dropdown before drawing rows so option clicks are not
+	// also interpreted as clicks on the rows underneath the popup.
+	if PROJECT_MENU_UI.graphics_dropdown_open {
+		field_idx := PROJECT_MENU_UI.graphics_dropdown
+		field := Demo_Graphics_Field(field_idx)
+		row_i := field_idx - first_row
+		count := project_graphics_menu_count(field)
+		if row_i < 0 || row_i >= DEMO_GRAPHICS_PAGE_ROWS || field_idx >= row_count || count <= 0 {
+			PROJECT_MENU_UI.graphics_dropdown_open = false
+			PROJECT_MENU_UI.graphics_dropdown = -1
+		} else if clicked {
+			row := project_graphics_row_rect(panel, row_i)
+			popup := project_graphics_dropdown_rect(panel, row, count)
+			picked := -1
+			for i in 0 ..< count {
+				if project_main_menu_rect_contains(project_graphics_option_rect(popup, i), mx, my) {
+					picked = i
+					break
+				}
+			}
+			if picked >= 0 {
+				if project_graphics_menu_select(&settings, field, picked) do project_graphics_commit(&settings)
+				PROJECT_MENU_UI.graphics_dropdown_open = false
+				PROJECT_MENU_UI.graphics_dropdown = -1
+				use_click = false
+			} else if !project_main_menu_rect_contains(project_graphics_menu_rect(row), mx, my) {
+				// Clicking outside closes the menu and is consumed for this frame.
+				PROJECT_MENU_UI.graphics_dropdown_open = false
+				PROJECT_MENU_UI.graphics_dropdown = -1
+				use_click = false
+			}
+		}
+	}
+
 	for row_i in 0 ..< DEMO_GRAPHICS_PAGE_ROWS {
 		idx := first_row + row_i
 		if idx >= row_count do break
 		field := Demo_Graphics_Field(idx)
-		row := Demo_Menu_Rect{panel.x + 20, y, panel.w - 40, row_h}
+		row := project_graphics_row_rect(panel, row_i)
 		hovered := project_main_menu_rect_contains(row, mx, my)
 		project_ui_rect(layer, row, hovered ? [4]f32{0.11, 0.17, 0.27, 1.0} : [4]f32{0.08, 0.12, 0.19, 1.0})
 		project_ui_text(layer, project_graphics_row_label(field), row.x + 10, row.y + 6, 13, {0.90, 0.94, 0.98, 1.0})
-		value_colour := project_graphics_row_readonly(field) ? [4]f32{0.62, 0.68, 0.76, 1.0} : [4]f32{0.56, 0.82, 1.0, 1.0}
-		value_text := project_graphics_row_value(&settings, field)
-		value_w := project_ui_text_width(value_text, 13)
-		project_ui_text(layer, value_text, row.x + row.w - 82 - value_w, row.y + 6, 13, value_colour)
 
-		if !project_graphics_row_readonly(field) {
+		switch project_graphics_row_widget(field) {
+		case .Readonly:
+			value_text := project_graphics_row_value(&settings, field)
+			value_w := project_ui_text_width(value_text, 13)
+			project_ui_text(layer, value_text, row.x + row.w - 16 - value_w, row.y + 6, 13, {0.62, 0.68, 0.76, 1.0})
+		case .Number:
+			value_text := project_graphics_row_value(&settings, field)
+			value_w := project_ui_text_width(value_text, 13)
+			project_ui_text(layer, value_text, row.x + row.w - 82 - value_w, row.y + 6, 13, {0.56, 0.82, 1.0, 1.0})
 			minus_rect := Demo_Menu_Rect{row.x + row.w - 74, row.y + 4, 22, row.h - 8}
 			plus_rect := Demo_Menu_Rect{row.x + row.w - 46, row.y + 4, 22, row.h - 8}
 			minus_hover := project_main_menu_rect_contains(minus_rect, mx, my)
 			plus_hover := project_main_menu_rect_contains(plus_rect, mx, my)
 			project_ui_draw_button(layer, minus_rect, "-", minus_hover, true)
 			project_ui_draw_button(layer, plus_rect, "+", plus_hover, true)
-			if clicked {
+			if use_click {
 				adjusted := false
 				if minus_hover {
 					adjusted = project_graphics_adjust(&settings, field, -1)
 				} else if plus_hover {
 					adjusted = project_graphics_adjust(&settings, field, 1)
 				}
-				if adjusted {
-					_ = Core.engine_renderer_set_graphics_settings(&settings)
-					_ = Core.engine_renderer_graphics_settings(&settings)
+				if adjusted do project_graphics_commit(&settings)
+			}
+		case .Toggle:
+			enabled := project_graphics_row_bool(&settings, field)
+			box_size := f32(16)
+			box_x := row.x + row.w - 12 - box_size
+			box_y := row.y + (row.h - box_size) * 0.5
+			state_text := enabled ? "On" : "Off"
+			state_w := project_ui_text_width(state_text, 13)
+			state_colour := enabled ? [4]f32{0.42, 0.86, 0.48, 1.0} : [4]f32{0.62, 0.68, 0.76, 1.0}
+			project_ui_text(layer, state_text, box_x - 8 - state_w, row.y + 6, 13, state_colour)
+			box_rect := Demo_Menu_Rect{box_x, box_y, box_size, box_size}
+			project_ui_rect(layer, box_rect, enabled ? [4]f32{0.16, 0.52, 0.82, 1.0} : [4]f32{0.08, 0.12, 0.19, 1.0})
+			project_ui_outline(layer, box_rect, 1, {0.34, 0.50, 0.72, 0.8})
+			if enabled {
+				project_ui_rect(layer, Demo_Menu_Rect{box_x + 4, box_y + 4, box_size - 8, box_size - 8}, {0.92, 0.97, 1.0, 1.0})
+			}
+			if use_click && hovered {
+				if project_graphics_adjust(&settings, field, 1) do project_graphics_commit(&settings)
+			}
+		case .Menu:
+			menu_rect := project_graphics_menu_rect(row)
+			menu_hover := project_main_menu_rect_contains(menu_rect, mx, my)
+			open := PROJECT_MENU_UI.graphics_dropdown_open && PROJECT_MENU_UI.graphics_dropdown == idx
+			menu_colour: [4]f32 = {0.12, 0.20, 0.32, 1.0}
+			if open {
+				menu_colour = {0.16, 0.30, 0.50, 1.0}
+			} else if menu_hover {
+				menu_colour = {0.20, 0.34, 0.52, 1.0}
+			}
+			project_ui_rect(layer, menu_rect, menu_colour)
+			project_ui_outline(layer, menu_rect, 1, {0.34, 0.50, 0.72, 0.75})
+			value_text := project_graphics_row_value(&settings, field)
+			project_ui_text(layer, value_text, menu_rect.x + 10, menu_rect.y + 5, 13, {0.94, 0.97, 1.0, 1.0})
+			arrow_w := project_ui_text_width("v", 12)
+			project_ui_text(layer, "v", menu_rect.x + menu_rect.w - 8 - arrow_w, menu_rect.y + 6, 12, {0.70, 0.80, 0.94, 1.0})
+			if use_click && menu_hover {
+				if open {
+					PROJECT_MENU_UI.graphics_dropdown_open = false
+					PROJECT_MENU_UI.graphics_dropdown = -1
+				} else {
+					PROJECT_MENU_UI.graphics_dropdown_open = true
+					PROJECT_MENU_UI.graphics_dropdown = idx
 				}
 			}
 		}
-		y += row_h + 2
+	}
+
+	if PROJECT_MENU_UI.graphics_dropdown_open {
+		field_idx := PROJECT_MENU_UI.graphics_dropdown
+		row_i := field_idx - first_row
+		field := Demo_Graphics_Field(field_idx)
+		count := project_graphics_menu_count(field)
+		if row_i >= 0 && row_i < DEMO_GRAPHICS_PAGE_ROWS && field_idx < row_count && count > 0 {
+			row := project_graphics_row_rect(panel, row_i)
+			popup := project_graphics_dropdown_rect(panel, row, count)
+			project_ui_rect(layer, popup, {0.03, 0.05, 0.09, 0.99})
+			project_ui_outline(layer, popup, 1, {0.34, 0.50, 0.72, 0.85})
+			selected := project_graphics_menu_selected(&settings, field)
+			for i in 0 ..< count {
+				opt := project_graphics_option_rect(popup, i)
+				if i == selected {
+					project_ui_rect(layer, opt, {0.16, 0.34, 0.56, 1.0})
+				} else if project_main_menu_rect_contains(opt, mx, my) {
+					project_ui_rect(layer, opt, {0.12, 0.20, 0.32, 1.0})
+				}
+				option_colour := i == selected ? [4]f32{0.98, 0.99, 1.0, 1.0} : [4]f32{0.88, 0.92, 0.97, 1.0}
+				project_ui_text(layer, project_graphics_menu_name(field, i), opt.x + 8, opt.y + 5, 13, option_colour)
+			}
+		} else {
+			PROJECT_MENU_UI.graphics_dropdown_open = false
+			PROJECT_MENU_UI.graphics_dropdown = -1
+		}
 	}
 
 	prev_rect := project_ui_button_rect(panel.x + 60, panel.y + panel.h - 72, "<")
@@ -592,11 +909,15 @@ project_ui_draw_graphics_panel :: proc(
 	project_ui_draw_button(layer, next_rect, ">", project_main_menu_rect_contains(next_rect, mx, my), page + 1 < page_count)
 	page_text := fmt.tprintf("Page %d / %d", page + 1, page_count)
 	project_ui_text(layer, page_text, 0, panel.y + panel.h - 65, 13, {0.80, 0.86, 0.94, 1.0}, .Top_Center)
-	if clicked {
+	if use_click {
 		if project_main_menu_rect_contains(prev_rect, mx, my) && page > 0 {
 			PROJECT_MENU_UI.graphics_page = page - 1
+			PROJECT_MENU_UI.graphics_dropdown_open = false
+			PROJECT_MENU_UI.graphics_dropdown = -1
 		} else if project_main_menu_rect_contains(next_rect, mx, my) && page + 1 < page_count {
 			PROJECT_MENU_UI.graphics_page = page + 1
+			PROJECT_MENU_UI.graphics_dropdown_open = false
+			PROJECT_MENU_UI.graphics_dropdown = -1
 		}
 	}
 }

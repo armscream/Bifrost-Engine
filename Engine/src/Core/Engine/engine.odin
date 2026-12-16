@@ -299,6 +299,7 @@ engine_state_init :: proc(allocator: mem.Allocator) -> bool {
 	GLOBAL_ENGINE_STATE.register_pump  = engine_register_platform_pump
 	GLOBAL_ENGINE_STATE.register_quit_provider = Core.engine_register_quit_provider
 	GLOBAL_ENGINE_STATE.unregister_quit_provider = Core.engine_unregister_quit_provider
+	Core.engine_sdk_bind_engine_state(GLOBAL_ENGINE_STATE)
 	ENGINE_STATE_ALLOCATOR              = allocator
 	return true
 }
@@ -306,6 +307,7 @@ engine_state_init :: proc(allocator: mem.Allocator) -> bool {
 @(private)
 engine_state_destroy :: proc() {
 	if GLOBAL_ENGINE_STATE == nil do return
+	Core.engine_sdk_bind_engine_state(nil)
 	delete(GLOBAL_ENGINE_STATE.pump_names)
 	delete(GLOBAL_ENGINE_STATE.pump_procs)
 	free(GLOBAL_ENGINE_STATE, ENGINE_STATE_ALLOCATOR)

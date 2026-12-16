@@ -28,7 +28,9 @@ DEMO_INPUT_DEFAULT_BINDINGS := [?]Demo_Input_Binding {
 	{"Move.Back", u32(Core.Input_Key.S), false},
 	{"Move.Left", u32(Core.Input_Key.A), false},
 	{"Move.Right", u32(Core.Input_Key.D), false},
+	{"Jump", u32(Core.Input_Key.Space), false},
 	{"Player.NextCharacter", u32(Core.Input_Key.Y), false},
+	{"Player.ToggleOrientation", u32(Core.Input_Key.LeftControl), false},
 	{"Camera.NextView", u32(Core.Input_Key.Tab), false},
 	{"Map.TravelCCdemo", u32(Core.Input_Key.F5), true},
 	{"Map.TravelTerrainTest", u32(Core.Input_Key.F6), true},
@@ -39,7 +41,9 @@ DEMO_INPUT_BINDABLE_ACTIONS :: []string {
 	"Move.Back",
 	"Move.Left",
 	"Move.Right",
+	"Jump",
 	"Player.NextCharacter",
+	"Player.ToggleOrientation",
 	"Camera.NextView",
 	"Map.TravelCCdemo",
 	"Map.TravelTerrainTest",
@@ -93,7 +97,9 @@ project_demo_input_init :: proc() {
 	demo_input_register_action("Move.Back", .Bool)
 	demo_input_register_action("Move.Left", .Bool)
 	demo_input_register_action("Move.Right", .Bool)
+	demo_input_register_action("Jump", .Bool)
 	demo_input_register_action("Player.NextCharacter", .Bool)
+	demo_input_register_action("Player.ToggleOrientation", .Bool)
 	demo_input_register_action("Camera.NextView", .Bool)
 	demo_input_register_action("Camera.Orbit", .Bool)
 	demo_input_register_action("Camera.Zoom", .Float)
@@ -202,6 +208,7 @@ project_input_key_name :: proc(scancode: u32) -> string {
 	case u32(Core.Input_Key.F10): return "F10"
 	case u32(Core.Input_Key.F11): return "F11"
 	case u32(Core.Input_Key.F12): return "F12"
+	case u32(Core.Input_Key.LeftControl): return "Left Control"
 	case u32(Core.Input_Key.LeftShift): return "Left Shift"
 	case 0: return "-"
 	}
@@ -216,7 +223,9 @@ project_demo_input_action_label :: proc(action: string) -> string {
 	case "Move.Back": return "Move Back"
 	case "Move.Left": return "Move Left"
 	case "Move.Right": return "Move Right"
+	case "Jump": return "Jump"
 	case "Player.NextCharacter": return "Next Character"
+	case "Player.ToggleOrientation": return "Toggle Strafe Mode"
 	case "Camera.NextView": return "Next Camera"
 	case "Map.TravelCCdemo": return "Travel: CCdemo"
 	case "Map.TravelTerrainTest": return "Travel: Terrain Test"
