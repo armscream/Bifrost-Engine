@@ -1,6 +1,6 @@
 # Character Controller Demo (`CCdemo`) — Design and Implementation Plan
 
-**Status:** stages 1-11 landed; CCdemo manual control and Ch36 locomotion animation passes done
+**Status:** complete — stages 1-14 landed and verified; no remaining work
 **Level:** `Project/import/maps/CCdemo.bmap` (built from cropped `terraintest` terrain + `human-character` instances/`entity-spawn` node)
 **Related plans:** `Plans/box3d-physics-architecture-outline.md`,
 `Plans/box3d-physics-integration-plan.md`, `Plans/editorplan.md`,
@@ -1237,4 +1237,4 @@ tool visibility, travel-busy hide) and Core/BF_DAG/BF_MapDB tests landed.
   shaders OK; `rune build DEBUG`, `odin check Project`, and Debug captures
   verified Ch36 standing Idle, walking Run, clean first-person head/neck
   hiding with head look-at, AI health bars and the compact main menu.
-- **Next:** none — stage 14 verified.
+- **Plan complete:** all stages 1-14 are landed and verified; no remaining work.
