@@ -173,6 +173,7 @@ component_schema_register_builtins :: proc(registry: ^Component_Schema_Registry)
 		fields = []Core.Component_Field_Desc {
 			Core.component_field_asset("model", "Model"),
 			Core.component_field_i32("flags", "Instance Flags", 1, 0, 64, 1),
+			Core.component_field_asset("material", "Material Override", "", .Material),
 		},
 	})
 

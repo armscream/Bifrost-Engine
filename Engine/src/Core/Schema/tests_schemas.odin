@@ -22,6 +22,15 @@ schema_registry_registers_builtins_and_archetype :: proc(t: ^testing.T) {
 	for key in ([]string{"transform", "replication", "render_model", "light", "camera", "spring_arm", "character_mover", "character_move_intent"}) {
 		testing.expectf(t, component_schema_find(&registry.components, key) != nil, "missing component schema %s", key)
 	}
+	render_model := component_schema_find(&registry.components, "render_model")
+	if render_model != nil {
+		for field in ([]string{"model", "flags", "material"}) {
+			testing.expectf(t, component_schema_field_find(render_model, field) != nil, "missing render_model field %s", field)
+		}
+		if material := component_schema_field_find(render_model, "material"); material != nil {
+			testing.expect_value(t, material.default_value.asset_type, Core.Asset_Type.Material)
+		}
+	}
 	light := component_schema_find(&registry.components, "light")
 	if light != nil {
 		for field in ([]string{"kind", "color", "intensity", "range", "inner_cone", "outer_cone", "casts_shadow"}) {

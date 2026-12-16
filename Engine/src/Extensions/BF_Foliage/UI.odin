@@ -971,7 +971,11 @@ foliage_bake_pressed :: proc "c" (user: rawptr, widget: u64) {
 		),
 		reveal = true,
 	)
-	foliage_log("foliage: use Asset Browser Refresh to see the new model\n")
+	refreshed := false
+	if ep := EXT.ep; ep != nil && ep.api_version >= 19 && ep.refresh_asset_browser != nil {
+		refreshed = ep.refresh_asset_browser(ep.instance)
+	}
+	if !refreshed do foliage_log("foliage: use Asset Browser Refresh to see the new model\n")
 }
 
 @(private)

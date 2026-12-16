@@ -6,7 +6,7 @@ import UI "../UI"
 import Core ".."
 
 EDITOR_EXTENSION_POINT_SERVICE_NAME :: "BF_Editor.ExtensionPoint"
-EDITOR_EXTENSION_POINT_VERSION      :: u32(18)
+EDITOR_EXTENSION_POINT_VERSION      :: u32(19)
 
 @(private)
 editor_extension_point :: proc() -> ^Editor_Extension_Point {
@@ -241,4 +241,9 @@ Editor_Extension_Point :: struct {
 		user: rawptr,
 		callback: Editor_Cancel_Action,
 	) -> bool,
+
+	// refresh_asset_browser queues a rescan of the Asset Browser and Folder Tree
+	// so a tool that just cooked assets can make them visible without a manual
+	// refresh.
+	refresh_asset_browser: proc "c" (instance: rawptr) -> bool,
 }

@@ -153,12 +153,16 @@ component_field_enum :: proc(name, display: string, default: i32, labels: []stri
 	}
 }
 
-component_field_asset :: proc(name, display: string, default := "") -> Component_Field_Desc {
+component_field_asset :: proc(
+	name, display: string,
+	default := "",
+	asset_type := Asset_Type.Model,
+) -> Component_Field_Desc {
 	return Component_Field_Desc{
 		name = name,
 		display_name = display,
 		type = .Asset,
-		default_value = component_value_asset(default),
+		default_value = component_value_asset(default, asset_type),
 	}
 }
 
