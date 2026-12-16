@@ -1025,6 +1025,28 @@ foliage_randomize_pressed :: proc "c" (user: rawptr, widget: u64) {
 }
 
 @(private)
+foliage_apply_baked_lod_profile :: proc(
+	model_source, trunk_source, branch_source: string,
+	result: ^Foliage_Bake_Result,
+	is_split: bool,
+) {
+	renderer := EXT.renderer
+	if renderer == nil || renderer.set_asset_lod == nil do return
+	profile := Core.Asset_LOD_Settings{}
+	foliage_lod_populate_profile(&FOLIAGE_EDITOR.species, &profile)
+	if is_split {
+		if !result.trunk_reused && len(trunk_source) > 0 {
+			_ = renderer.set_asset_lod(raw_data(trunk_source), u32(len(trunk_source)), &profile)
+		}
+		if !result.branch_reused && len(branch_source) > 0 {
+			_ = renderer.set_asset_lod(raw_data(branch_source), u32(len(branch_source)), &profile)
+		}
+	} else if len(model_source) > 0 {
+		_ = renderer.set_asset_lod(raw_data(model_source), u32(len(model_source)), &profile)
+	}
+}
+
+@(private)
 foliage_bake_pressed :: proc "c" (user: rawptr, widget: u64) {
 	context = runtime.default_context()
 	_ = user
@@ -1085,6 +1107,9 @@ foliage_bake_pressed :: proc "c" (user: rawptr, widget: u64) {
 	mesh_source := fmt.aprintf("foliage/meshes/%s.bmesh", stem, allocator = context.temp_allocator)
 	trunk_mesh_source := fmt.aprintf("foliage/meshes/%s_trunk.bmesh", stem, allocator = context.temp_allocator)
 	branch_mesh_source := fmt.aprintf("foliage/meshes/%s_branch.bmesh", stem, allocator = context.temp_allocator)
+	model_source := fmt.aprintf("foliage/models/%s.bmodel", stem, allocator = context.temp_allocator)
+	trunk_model_source := fmt.aprintf("foliage/models/%s_trunk.bmodel", stem, allocator = context.temp_allocator)
+	branch_model_source := fmt.aprintf("foliage/models/%s_branch.bmodel", stem, allocator = context.temp_allocator)
 	skeleton_source := fmt.aprintf("foliage/skeletons/%s.bSK", stem, allocator = context.temp_allocator)
 	is_split := FOLIAGE_EDITOR.species.parts.separate_trunk_branches
 	result: Foliage_Bake_Result
@@ -1133,6 +1158,9 @@ foliage_bake_pressed :: proc "c" (user: rawptr, widget: u64) {
 			reveal = true,
 		)
 	}
+	foliage_apply_baked_lod_profile(
+		model_source, trunk_model_source, branch_model_source, &result, is_split,
+	)
 	refreshed := false
 	if ep := EXT.ep; ep != nil && ep.api_version >= 19 && ep.refresh_asset_browser != nil {
 		refreshed = ep.refresh_asset_browser(ep.instance)
@@ -1556,6 +1584,9 @@ foliage_build_panel :: proc "c" (
 
 	foliage_group_label(column, "LOD and Skeleton")
 	foliage_uint_slider_row(column, "lod_count", "LOD count", CoreUI.UI_Slider_Opts{min = 1, max = 4, value = f32(FOLIAGE_EDITOR.species.lod.count), step = 1}, "%.0f", &FOLIAGE_EDITOR.species.lod.count)
+	foliage_centered_slider_row(column, "lod_distance_1", "LOD 1 start", CoreUI.UI_Slider_Opts{min = 0.1, max = 500, value = FOLIAGE_EDITOR.species.lod.distances[1], step = 0.5}, "%.1f m", &FOLIAGE_EDITOR.species.lod.distances[1])
+	foliage_centered_slider_row(column, "lod_distance_2", "LOD 2 start", CoreUI.UI_Slider_Opts{min = 0.1, max = 500, value = FOLIAGE_EDITOR.species.lod.distances[2], step = 0.5}, "%.1f m", &FOLIAGE_EDITOR.species.lod.distances[2])
+	foliage_centered_slider_row(column, "lod_distance_3", "LOD 3 start", CoreUI.UI_Slider_Opts{min = 0.1, max = 500, value = FOLIAGE_EDITOR.species.lod.distances[3], step = 0.5}, "%.1f m", &FOLIAGE_EDITOR.species.lod.distances[3])
 	foliage_uint_slider_row(column, "bone_limit", "Bone limit", CoreUI.UI_Slider_Opts{min = 1, max = 255, value = f32(FOLIAGE_EDITOR.species.animation.bone_limit), step = 1}, "%.0f", &FOLIAGE_EDITOR.species.animation.bone_limit)
 	foliage_centered_slider_row(column, "sway_amplitude", "Sway amplitude", CoreUI.UI_Slider_Opts{min = 0, max = 1, value = FOLIAGE_EDITOR.species.animation.sway_amplitude, step = 0.01}, "%.2f", &FOLIAGE_EDITOR.species.animation.sway_amplitude)
 

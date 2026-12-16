@@ -4,9 +4,21 @@
 **Primary language:** Odin
 **Owner:** new `Engine/src/Extensions/BF_Foliage` extension
 **Consumes:** `BF_Editor`, `BF_UI`/CalcUI, `BF_GPU`, BF_DAG external jobs
-**Status:** current as of 2026-12-16. Phases 0–6 core path plus the dedicated foliage
+**Status:** current as of 2026-12-16. Phases 0–7 core path plus the dedicated foliage
 editor viewport and split trunk/branch output are landed; remaining work is listed below.
 **Revised (2026-12-16):** SpeedTree Modeler-style UX: a dedicated foliage editor viewport mode (close-up framing, ground plane, restores the previous level view on exit) and a toggle for separate trunk/branch meshes that variations can reuse.
+**Landed (2026-12-16):** reduced skeletal LODs and LOD transition distances in `BF_Foliage`.
+- The skeletal rig builds a per-LOD joint remap: branches above the LOD depth limit and
+  roots past LOD1 remap to their nearest retained ancestor joint, so higher LODs skin to
+  fewer bones while still indexing the shared species skeleton. Split part bakes use the
+  same per-LOD remap.
+- LOD transition distances are validated (finite, non-negative, strictly increasing across
+  the active LOD count) and exposed as LOD 1–3 start sliders. After a bake,
+  `foliage_lod_populate_profile` maps the start distances to the renderer's per-model
+  `Asset_LOD_Settings.lod_distance` max-distance table (with `ASSET_LOD_AUTO`) and applies
+  it through `set_asset_lod` for the written model(s), skipping reused split parts.
+  Headless tests cover distance validation/table mapping and reduced LOD bone usage parsed
+  from the cooked `.bmesh` skin ranges.
 **Landed (2026-12-16):** dedicated foliage editor viewport mode and split trunk/branch
 output in `BF_Foliage`.
 - Viewport mode saves the prior preview state and level camera pose through the new
@@ -342,8 +354,11 @@ Use hierarchy-aware LODs, not only triangle decimation:
 - LOD3: silhouette/impostor.
 - Optional LOD4.
 
-Per-species thresholds and per-LOD representation. For skeletal output, generate reduced
-skeletons and valid bone remapping.
+Per-species thresholds and per-LOD representation. Species LOD start distances are
+validated as finite and strictly increasing, edited in the LOD panel and mapped to the
+renderer's per-model max-distance LOD profile after bake. For skeletal output, each LOD
+skins to a reduced retained-joint set with valid remapping to ancestor joints in the
+shared skeleton.
 
 `meshoptimizer` is available through the vendored dependency and is used by the public
 `Tools/asset_cook` optimization/LOD/meshlet helpers. Call those helpers through the shared
@@ -535,8 +550,8 @@ counts, generation time and LOD behavior.
 ### Phase 7 — LOD
 
 - [done] Hierarchy-aware LOD generation.
-- Reduced skeletal LODs.
-- Validation and transition distances.
+- [done] Reduced skeletal LODs.
+- [done] Validation and transition distances.
 
 ### Phase 8 — Modular assets and profiles
 

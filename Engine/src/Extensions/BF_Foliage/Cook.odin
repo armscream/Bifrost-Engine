@@ -120,8 +120,7 @@ foliage_cook_material_submeshes :: proc(
 					weights  = {0, 0, 0, 0},
 				}
 				if skinned && rig != nil {
-					joint, found := rig.joint_by_segment[vertex.segment_id]
-					if !found do joint = 0
+					joint := foliage_rig_joint_for_lod(rig, lod_index, vertex.segment_id)
 					record.joints = {joint, 0, 0, 0}
 					record.weights = {1, 0, 0, 0}
 				}
@@ -189,11 +188,13 @@ foliage_cook_free_submeshes :: proc(
 
 @(private)
 Foliage_Rig :: struct {
-	joints:          []cook.Cook_Skeleton_Joint,
-	joint_names:     []string,
-	joint_by_segment: map[u64]u8,
-	joint_count:     int,
-	skeleton_id:     u64,
+	joints:               []cook.Cook_Skeleton_Joint,
+	joint_names:          []string,
+	joint_by_segment:     map[u64]u8,
+	lod_joint_by_segment: [FOLIAGE_MAX_LODS]map[u64]u8,
+	lod_joint_counts:     [FOLIAGE_MAX_LODS]int,
+	joint_count:          int,
+	skeleton_id:          u64,
 }
 
 @(private)
@@ -205,7 +206,35 @@ foliage_rig_destroy :: proc(rig: ^Foliage_Rig, allocator: mem.Allocator) {
 	if rig.joint_names != nil do delete(rig.joint_names, allocator)
 	if rig.joints != nil do delete(rig.joints, allocator)
 	delete(rig.joint_by_segment)
+	for &remap in rig.lod_joint_by_segment {
+		if remap != nil do delete(remap)
+	}
 	rig^ = {}
+}
+
+@(private)
+foliage_rig_segment_retained_at_lod :: proc(
+	seg: ^Foliage_Segment,
+	lod, depth_limit: u32,
+) -> bool {
+	switch seg.kind {
+	case .Trunk:  return true
+	case .Root:   return lod <= 1
+	case .Branch: return seg.depth <= depth_limit
+	}
+	return true
+}
+
+@(private)
+foliage_rig_joint_for_lod :: proc(rig: ^Foliage_Rig, lod: int, segment_id: u64) -> u8 {
+	if rig == nil do return 0
+	if lod >= 0 && lod < FOLIAGE_MAX_LODS {
+		if remap := rig.lod_joint_by_segment[lod]; remap != nil {
+			if joint, found := remap[segment_id]; found do return joint
+		}
+	}
+	if joint, found := rig.joint_by_segment[segment_id]; found do return joint
+	return 0
 }
 
 @(private)
@@ -298,6 +327,42 @@ foliage_build_rig :: proc(
 			inverse_bind = inverse_bind,
 			name         = name,
 		}
+	}
+
+	for lod in 0 ..< FOLIAGE_MAX_LODS {
+		depth_limit := foliage_lod_depth_limit(species, skeleton, u32(lod))
+		remap := make(map[u64]u8, len(skeleton.segments), allocator)
+		used: [256]bool
+		used_count := 0
+		for &seg, i in skeleton.segments {
+			joint := joint_of_segment[i]
+			if joint < 0 do continue
+			target := u8(clamp(joint, 0, 255))
+			if !foliage_rig_segment_retained_at_lod(&seg, u32(lod), depth_limit) {
+				parent := seg.parent_id
+				for _ in 0 ..< 64 {
+					if parent == 0 do break
+					parent_index, found := segment_index[parent]
+					if !found do break
+					parent_seg := &skeleton.segments[parent_index]
+					parent_joint := joint_of_segment[parent_index]
+					if parent_joint >= 0 && foliage_rig_segment_retained_at_lod(
+						parent_seg, u32(lod), depth_limit,
+					) {
+						target = u8(clamp(parent_joint, 0, 255))
+						break
+					}
+					parent = parent_seg.parent_id
+				}
+			}
+			remap[seg.id] = target
+			if !used[target] {
+				used[target] = true
+				used_count += 1
+			}
+		}
+		rig.lod_joint_by_segment[lod] = remap
+		rig.lod_joint_counts[lod] = used_count
 	}
 
 	rig.joints = joints

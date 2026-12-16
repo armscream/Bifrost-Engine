@@ -6,6 +6,7 @@ import "core:fmt"
 import "core:mem"
 import "core:strings"
 
+import Core "../../Core"
 import CoreEditor "../../Core/Editor"
 
 FOLIAGE_SPECIES_SCHEMA_VERSION :: u32(1)
@@ -147,7 +148,26 @@ Foliage_Output :: struct {
 
 Foliage_LOD :: struct {
 	count:     u32,
-	distances: [FOLIAGE_MAX_LODS]f32,
+	distances: [FOLIAGE_MAX_LODS]f32, // start distance per LOD; entry 0 is the LOD0 origin
+}
+
+// foliage_lod_populate_profile maps the species' LOD start distances onto the
+// renderer's per-model max-distance table. A zero trailing entry keeps the last
+// LOD unbounded and a leading zero disables the distance selector.
+foliage_lod_populate_profile :: proc(
+	species: ^Foliage_Species,
+	settings: ^Core.Asset_LOD_Settings,
+) {
+	if species == nil || settings == nil do return
+	settings.lod_override = Core.ASSET_LOD_AUTO
+	for slot in 0 ..< Core.LOD_DISTANCE_SLOTS {
+		next := slot + 1
+		if next < int(species.lod.count) && next < FOLIAGE_MAX_LODS {
+			settings.lod_distance[slot] = species.lod.distances[next]
+		} else {
+			settings.lod_distance[slot] = 0
+		}
+	}
 }
 
 Foliage_Animation :: struct {
@@ -605,6 +625,32 @@ foliage_species_validate :: proc(
 			&validation, .Error,
 			fmt.tprintf("LOD count must be between 1 and %d", FOLIAGE_MAX_LODS), allocator,
 		)
+	} else {
+		previous := f32(0)
+		for lod in 0 ..< species.lod.count {
+			distance := species.lod.distances[lod]
+			valid := distance >= 0 && distance <= 1e9
+			if lod > 0 do valid = valid && distance > previous
+			if !valid {
+				if lod == 0 {
+					foliage_validation_add(
+						&validation, .Error,
+						"LOD 0 transition distance must be finite and non-negative",
+						allocator,
+					)
+				} else {
+					foliage_validation_add(
+						&validation, .Error,
+						fmt.tprintf(
+							"LOD %d transition distance must be finite and greater than LOD %d",
+							lod, lod - 1,
+						),
+						allocator,
+					)
+				}
+			}
+			previous = distance
+		}
 	}
 	if species.limits.max_depth == 0 ||
 	   species.limits.max_segments == 0 ||

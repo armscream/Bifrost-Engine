@@ -4,11 +4,13 @@
 package BF_Foliage
 
 import "core:math"
+import "core:mem"
 import "core:os"
 import "core:path/filepath"
 import "core:strings"
 import "core:testing"
 
+import Core "../../Core"
 import CoreEditor "../../Core/Editor"
 import formats "../../Shared/Asset_Formats"
 
@@ -61,6 +63,50 @@ test_foliage_validation_reports_errors :: proc(t: ^testing.T) {
 		if diag.severity == .Error do count += 1
 	}
 	testing.expect(t, count >= 2, "height and LOD count errors are reported")
+}
+
+@(test)
+test_foliage_lod_distances_validate :: proc(t: ^testing.T) {
+	species := foliage_species_default(.Tree, context.allocator)
+	defer foliage_species_free(&species, context.allocator)
+
+	valid := foliage_species_validate(&species, context.allocator)
+	defer foliage_validation_free(&valid, context.allocator)
+	testing.expect(t, valid.ok, "default transition distances validate")
+
+	species.lod.distances = {0, 15, 15, 90}
+	equal := foliage_species_validate(&species, context.allocator)
+	defer foliage_validation_free(&equal, context.allocator)
+	testing.expect(t, !equal.ok, "equal transition distances are rejected")
+
+	species.lod.count = 3
+	species.lod.distances = {0, 30, 20, 0}
+	decreasing := foliage_species_validate(&species, context.allocator)
+	defer foliage_validation_free(&decreasing, context.allocator)
+	testing.expect(t, !decreasing.ok, "decreasing transition distances are rejected")
+
+	// Inactive entries do not affect validation once LOD count shrinks.
+	species.lod.count = 2
+	species.lod.distances = {0, 12, 5, -3}
+	inactive := foliage_species_validate(&species, context.allocator)
+	defer foliage_validation_free(&inactive, context.allocator)
+	testing.expect(t, inactive.ok, "inactive LOD distances are ignored")
+
+	profile: Core.Asset_LOD_Settings
+	foliage_lod_populate_profile(&species, &profile)
+	testing.expect_value(t, profile.lod_override, Core.ASSET_LOD_AUTO)
+	testing.expect_value(t, profile.lod_distance, [Core.LOD_DISTANCE_SLOTS]f32{12, 0, 0, 0})
+
+	species.lod.count = 4
+	species.lod.distances = {0, 15, 40, 90}
+	profile = {}
+	foliage_lod_populate_profile(&species, &profile)
+	testing.expect_value(t, profile.lod_distance, [Core.LOD_DISTANCE_SLOTS]f32{15, 40, 90, 0})
+
+	species.lod.distances[0] = -1
+	negative := foliage_species_validate(&species, context.allocator)
+	defer foliage_validation_free(&negative, context.allocator)
+	testing.expect(t, !negative.ok, "negative LOD 0 distance is rejected")
 }
 
 @(test)
@@ -453,6 +499,105 @@ test_foliage_split_bake_and_reuse :: proc(t: ^testing.T) {
 		testing.expect_value(t, result_reuse.trunk_reuse_source, "foliage/models/bf_foliage_split_trunk.bmodel")
 		testing.expect(t, !os.exists(trunk_mesh) && !os.exists(trunk_model), "reused trunk is not rewritten")
 		testing.expect(t, os.exists(branch_mesh) && os.exists(branch_model), "branch asset is rewritten")
+	}
+}
+
+@(private)
+foliage_test_read_index :: proc(bytes: []u8, offset: int, stride: u32) -> u32 {
+	if stride == 2 {
+		value: u16
+		mem.copy(&value, raw_data(bytes[offset:]), size_of(u16))
+		return u32(value)
+	}
+	value: u32
+	mem.copy(&value, raw_data(bytes[offset:]), size_of(u32))
+	return value
+}
+
+@(private)
+foliage_test_lod_unique_joints :: proc(
+	view: ^formats.Bmesh_View,
+	lod_index: int,
+	used: ^[256]bool,
+) -> (count, vertices: int, ok: bool) {
+	if !formats.bmesh_has_skin(view) do return 0, 0, false
+	skin := formats.bmesh_skin_indices(view)
+	stride := formats.bmesh_index_stride(view)
+	if len(view.indices) == 0 || len(skin) == 0 do return 0, 0, false
+	for &sub in view.submeshes {
+		if lod_index >= int(sub.lod_count) do continue
+		entry_index := int(sub.lod_offset) + lod_index
+		if entry_index >= len(view.lods) do return 0, 0, false
+		entry := view.lods[entry_index]
+		for i in 0 ..< int(entry.index_count) {
+			byte_offset := int(entry.index_offset) + i * int(stride)
+			if byte_offset + int(stride) > len(view.indices) do return 0, 0, false
+			vertex_index := int(foliage_test_read_index(view.indices, byte_offset, stride))
+			if vertex_index >= len(skin) do return 0, 0, false
+			joint := formats.skin_unpack_indices(skin[vertex_index].indices)[0]
+			vertices += 1
+			if !used[joint] {
+				used[joint] = true
+				count += 1
+			}
+		}
+	}
+	return count, vertices, true
+}
+
+@(test)
+test_foliage_skeletal_lods_reduce_bones :: proc(t: ^testing.T) {
+	species := foliage_species_default(.Tree, context.allocator)
+	defer foliage_species_free(&species, context.allocator)
+	species.output.kind = .Skeletal
+	species.animation.enabled = true
+	species.animation.bone_limit = 64
+	species.lod.count = 3
+	species.output.write_lods = true
+	generation := foliage_generate(&species, context.allocator)
+	defer foliage_generation_free(&generation, context.allocator)
+	testing.expect(t, generation.ok)
+
+	mesh_path := foliage_test_temp_path(t, "bf_foliage_skel_lod.bmesh")
+	model_path := foliage_test_temp_path(t, "bf_foliage_skel_lod.bmodel")
+	skel_path := foliage_test_temp_path(t, "bf_foliage_skel_lod.bSK")
+	anim_path := foliage_test_temp_path(t, "bf_foliage_skel_lod.bANIM")
+	defer {
+		for path in ([]string{mesh_path, model_path, skel_path, anim_path}) {
+			_ = os.remove(path)
+			delete(path, context.allocator)
+		}
+	}
+	result := foliage_cook_bake(
+		&species, &generation, mesh_path, model_path, skel_path, anim_path,
+		"bf_foliage_skel_lod", "foliage/meshes/bf_foliage_skel_lod.bmesh",
+		"foliage/skeletons/bf_foliage_skel_lod.bSK", context.allocator,
+	)
+	defer foliage_bake_result_free(&result, context.allocator)
+	testing.expect(t, result.ok, "skeletal LOD bake succeeds")
+	if !result.ok do return
+
+	mesh_data, mesh_err := os.read_entire_file(mesh_path, context.allocator)
+	testing.expect(t, mesh_err == nil)
+	if mesh_err != nil do return
+	defer delete(mesh_data, context.allocator)
+	view, ok := formats.bmesh_view_parse(mesh_data, context.allocator)
+	testing.expect(t, ok)
+	if !ok do return
+	defer formats.bmesh_view_destroy(&view)
+
+	used_lod0: [256]bool
+	used_lod2: [256]bool
+	count0, vertices0, ok0 := foliage_test_lod_unique_joints(&view, 0, &used_lod0)
+	count2, vertices2, ok2 := foliage_test_lod_unique_joints(&view, 2, &used_lod2)
+	testing.expect(t, ok0 && ok2, "LOD skin ranges parse")
+	testing.expect(t, vertices0 > 0 && vertices2 > 0)
+	testing.expect(t, count0 > 0 && count2 > 0)
+	testing.expect(t, count2 < count0, "higher LOD remaps to fewer bones")
+	for joint in 0 ..< 256 {
+		if used_lod0[joint] || used_lod2[joint] {
+			testing.expect(t, joint < result.joint_count, "LOD joints stay in skeleton range")
+		}
 	}
 }
 
