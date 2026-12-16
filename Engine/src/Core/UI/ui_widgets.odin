@@ -128,6 +128,7 @@ UI_Gizmo3D_State :: struct {
 	snap_translate:  f32,
 	snap_rotate_deg: f32,
 	snap_scale:      f32,
+	size:            f32,
 }
 
 UI_Widget_Gizmo3D :: proc "c" (user: rawptr, widget: u64)
