@@ -1,7 +1,7 @@
 package UI
 
 UI_WIDGET_SERVICE_NAME    :: "BF_UI.Widgets"
-UI_WIDGET_SERVICE_VERSION :: u32(40)
+UI_WIDGET_SERVICE_VERSION :: u32(41)
 
 UI_ICON_NONE :: u32(0)
 
@@ -27,6 +27,14 @@ UI_Asset_Kind :: enum u32 {
 	Scene,
 	Script,
 	Folder,
+	Level,
+	Map,
+	Skeleton,
+	Animation,
+	Prefab,
+	Graph,
+	Collision,
+	Species,
 }
 
 UI_WIDGET_HEADER_HEIGHT :: f32(24)
@@ -4984,4 +4992,13 @@ UI_Widget_Service :: struct {
 	number_input_is_editing: proc(instance: rawptr, ctx_raw: rawptr, widget: u64) -> bool,
 	float_raise: proc(instance: rawptr, ctx_raw: rawptr, widget: u64) -> bool,
 	widget_close_panel: proc(instance: rawptr, ctx_raw: rawptr, widget: u64) -> bool,
+
+	// Sets the preview texture of one asset-grid tile; UI_ICON_NONE clears it.
+	asset_grid_set_thumbnail: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		index: i32,
+		texture: u32,
+	),
 }

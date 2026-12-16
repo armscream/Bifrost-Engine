@@ -6,7 +6,7 @@ import UI "../UI"
 import Core ".."
 
 EDITOR_EXTENSION_POINT_SERVICE_NAME :: "BF_Editor.ExtensionPoint"
-EDITOR_EXTENSION_POINT_VERSION      :: u32(20)
+EDITOR_EXTENSION_POINT_VERSION      :: u32(21)
 
 @(private)
 editor_extension_point :: proc() -> ^Editor_Extension_Point {
@@ -115,6 +115,15 @@ Editor_Viewport_Press_Handler :: proc "c" (
 	user: rawptr,
 	x, y: f32,
 	mods: u32,
+) -> bool
+
+// Editor_Asset_Drop_Handler handles an Asset Browser entry the host cannot
+// place itself (for example a `.bprefab`). `source` is relative to the asset
+// root. Returning true consumes the placement.
+Editor_Asset_Drop_Handler :: proc "c" (
+	user: rawptr,
+	source: Editor_String,
+	position: [3]f32,
 ) -> bool
 
 Editor_Viewport_Info :: struct {
@@ -263,5 +272,14 @@ Editor_Extension_Point :: struct {
 		instance: rawptr,
 		user: rawptr,
 		handler: Editor_Viewport_Press_Handler,
+	) -> bool,
+
+	// set_asset_drop_handler registers one handler for Asset Browser entries
+	// that the host does not place directly, called on toolbar Place and
+	// drag/drop with the asset-root-relative source and world position.
+	set_asset_drop_handler: proc "c" (
+		instance: rawptr,
+		user: rawptr,
+		handler: Editor_Asset_Drop_Handler,
 	) -> bool,
 }
