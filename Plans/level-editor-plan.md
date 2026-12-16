@@ -852,8 +852,10 @@ Do not describe collision/LOD/streaming generation as if it already exists.
   Hierarchy, tool-local selection details, and a shared group gizmo (translate, rotate,
   scale about the selection centroid) with grouped undo by stable brush IDs and
   multi-brush delete undo.
-- [ ] Extension-local group selection/gizmo for spline points (single-point and whole-spline
-  landed; multi-point groups remain) and PCG generators (not landed).
+- [done] Extension-local spline point multi-select (Shift add / Ctrl toggle) with a shared
+  group gizmo over the selected points, grouped point delete/snap and overlay highlight;
+  single-point, whole-spline and multi-point selection share one selection path.
+- [ ] Extension-local group selection/gizmo for PCG generators (not landed).
 
 ### Phase 3 — Brush/CSG geometry kernel
 
@@ -876,13 +878,20 @@ Do not describe collision/LOD/streaming generation as if it already exists.
   replacements.
 - Brush-to-mesh and convex-collision conversion through the cook API.
 
-### Phase 4 — Splines [done]
+### Phase 4 — Splines [mostly done]
 
 - [done] Data model, `.blevel` persistence (`SPLINES` section 10), sampling API.
 - [done] Point/tangent editing, extension-local selection/gizmo and overlay line layer 1.
 - [done] Tests for sampling, closed/open and degenerate segments.
-- Remaining: split/join, offset/parent/local-transform UI, multi-point selection, mesh snap
-  and branching/connected networks.
+- [done] Multi-point selection (Shift add / Ctrl toggle in Scene Hierarchy) with a shared
+  group gizmo about the selected-point centroid, grouped delete and terrain snap, and
+  overlay highlighting for every selected point.
+- [done] Split at an interior point of an open spline and join the selected spline to the
+  nearest endpoint of another open spline, with world/local conversion and atomic grouped
+  undo through spline-list snapshots; closed/invalid split cases are rejected.
+- [done] Spline transform/label/tags UI: World/Local space, local origin and rotation,
+  parent object ID, label and tags fields under the coalesced spline edit session.
+- Remaining: mesh snap and branching/connected networks.
 
 ### Phase 5 — Landscape persistence and tools [mostly done]
 
@@ -1070,8 +1079,8 @@ Remaining:
    per-component override model (instance records and Level Tools placement landed).
 5. Editor UX completion — tooltips, hotkeys, panel controls, Inspector, object icons and
    split viewports. Tracked in §21.
-6. Spline authoring completion — split/join, local transform/parent/tags UI, multi-point
-   group selection, mesh snapping and connected/branching networks.
+6. Spline authoring completion — only mesh snapping and connected/branching networks remain
+   (split/join, local transform/parent/tags UI and multi-point group selection landed).
 7. PCG completion — explicit manual override records, committed-output undo, asset baking
    (`.Bake_Assets`), `parallel_for` point batching and per-point asset preview thumbnails.
 8. Foliage polish — automatic Asset Browser refresh after bake and additional authoring
