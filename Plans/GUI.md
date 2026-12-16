@@ -1005,6 +1005,54 @@ the frame-buffer flushes now cover only the written range.
   derived values, geometry transforms/hit-testing, region queries and colour
   resolution.
 
+## Wave 21 — node graph inspector description, actions and creation menu
+
+### 64. Inspector description
+
+- `UI_Widget_Service` (v37) exposes CalcUI's inspector description through an
+  opaque handle: `node_graph_inspector_desc` builds it on the context allocator
+  and `node_graph_inspector_desc_free` releases it; context destroy frees any
+  handles left open.
+- `node_graph_inspector_desc_tab_count`, `node_graph_inspector_tab_info`,
+  `_section_info`, `_field_info`, `_field_option` and `_field_swatch` walk the
+  tabs, sections and fields. `UI_Graph_Inspector_Field_Info` mirrors key/label/
+  kind/source/value/enabled/tooltip/counts and node/port/region/wire handles;
+  `UI_Graph_Inspector_Field_Kind` and `UI_Graph_Inspector_Source` mirror
+  CalcUI's enum order. Strings and string values are borrowed from the
+  description until it is freed.
+- Option text copies into the caller buffer; swatches return `[4]f32` and
+  reject out-of-range indices.
+
+### 65. Inspector action enumeration
+
+- `node_graph_inspector_action_count` and `node_graph_inspector_action_info`
+  enumerate either all registered actions or only those whose `applies`
+  predicate accepts the current selection. `UI_Graph_Inspector_Action_Info`
+  borrows name/label/description text from the graph or the facade's action
+  binding.
+
+### 66. Creation-menu helpers
+
+- `node_graph_begin_pending_connection` starts the wire-completion filter for a
+  port, `node_graph_open_create_menu` opens the unfiltered creation menu at a
+  graph-space position and clears pending state, and `node_graph_drop_on_empty`
+  opens it at a graph-space position while keeping the pending filter so the
+  picked type auto-connects.
+- Tests: BF_UI's `tests_widgets` covers inspector tabs/sections/fields
+  including choice options and region colour swatches, action enumeration
+  (all and applicable), and the creation-menu helpers' pending state and
+  filtered/unfiltered command counts.
+
+## Files touched (Wave 21)
+
+| File | Change |
+| --- | --- |
+| `Engine/src/Core/UI/ui_widgets.odin` | v37 facade ABI: inspector description, action enumeration and creation-menu entries |
+| `Engine/src/Modules/BF_UI/Context.odin` | inspector description handle map and cleanup |
+| `Engine/src/Modules/BF_UI/Widgets.odin` | Wave 21 inspector description, action and creation-menu implementation |
+| `Engine/src/Modules/BF_UI/tests_widgets.odin` | Wave 21 inspector description, action enumeration and creation-menu tests |
+| `Engine/src/Modules/BF_UI/README.md` | Wave 21 facade coverage status |
+
 ## Files touched (Wave 20)
 
 | File | Change |
@@ -1295,6 +1343,15 @@ the frame-buffer flushes now cover only the written range.
 
 ## Validation
 
+- Wave 21: `odin check src/GUI -no-entry-point` passes in CalcUI;
+  `odin check Engine/src/Core -no-entry-point`,
+  `odin check Engine/src/Modules/BF_UI -no-entry-point` and
+  `odin check Engine/src/Modules/BF_Editor -no-entry-point` pass (the editor
+  check reports only the existing schema warnings);
+  `odin test Engine/src/Modules/BF_UI -define:ODIN_TEST_THREADS=1` passes all 29
+  tests including the new inspector description, action enumeration and
+  creation-menu cases, with no leak or bad-free reports. No interactive editor
+  run or GPU draw was performed.
 - Wave 20: `odin check src/GUI -no-entry-point` passes in CalcUI;
   `odin check Engine/src/Core -no-entry-point`,
   `odin check Engine/src/Modules/BF_UI -no-entry-point` and
@@ -1440,6 +1497,18 @@ the frame-buffer flushes now cover only the written range.
 
 ## Caveats from this wave
 
+- Wave 21 inspector descriptions are snapshots: `node_graph_inspector_desc`
+  rebuilds the description on every call, so later graph edits are not
+  reflected in an existing handle. Strings, string values, tooltips, options
+  and action metadata borrow memory owned by the description, graph or action
+  binding until the handle is freed, an action is re-registered, or the context
+  is destroyed; the context also frees handles a caller leaves open.
+  `applicable_only` action queries re-run each action's `applies` predicate, so
+  the predicate should stay side-effect free. Both creation-menu helpers take
+  graph-space coordinates; `node_graph_open_create_menu` clears the pending
+  connection while `node_graph_drop_on_empty` preserves it for a filtered menu
+  started by `node_graph_begin_pending_connection`. `UI_Widget_Service` v37 is
+  an ABI bump, so consumers must be rebuilt.
 - Wave 20 node graph geometry and hit-test helpers follow CalcUI's coordinate
   conventions: `node_graph_node_rect`, `node_graph_port_pos` and
   `node_graph_region_rect` return graph-space geometry, while
@@ -1451,8 +1520,8 @@ the frame-buffer flushes now cover only the written range.
   copied into the caller buffer. `node_graph_port_at` still reads a port by
   index; the position-based hit test is `node_graph_port_at_position`.
   `node_graph_inspector_desc` / inspector action enumeration and creation-menu
-  helpers remain direct CalcUI access. `UI_Widget_Service` v36 is an ABI bump,
-  so consumers must be rebuilt.
+  helpers were CalcUI-only until Wave 21. `UI_Widget_Service` v36 is an ABI
+  bump, so consumers must be rebuilt.
 - Wave 19 built-in signals are keyed by widget and signal; connecting replaces
   any constructor callback already bound to the same signal for that widget,
   and disconnecting restores it where the constructor set one. Signal data text
@@ -1689,8 +1758,10 @@ the frame-buffer flushes now cover only the written range.
   constructor override registration and structured diagnostics. Wave 19 closes
   the built-in widget-signal gap and the remaining widget operations, layout
   controls and generic queries. Wave 20 closes the extra CalcUI NodeGraph
-  reroute, dynamic-port, geometry and colour query helpers. NodeGraph
-  inspector description/action enumeration and creation-menu helpers remain
-  direct CalcUI access. `data_table_clear_rows` still clears only the table's
-  own rows; a table fed by a custom `Table_Source` keeps its source data until
+  reroute, dynamic-port, geometry and colour query helpers. Wave 21 closes the
+  NodeGraph inspector description/action enumeration and creation-menu helpers,
+  leaving only CalcUI's model/identity queries (such as `node_graph_model`,
+  `node_graph_*_of` and `node_graph_inspector_graph`) as direct CalcUI access.
+  `data_table_clear_rows` still clears only the table's own rows; a table fed
+  by a custom `Table_Source` keeps its source data until
   `data_table_clear_source` or `data_table_set_source`.

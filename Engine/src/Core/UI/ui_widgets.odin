@@ -1,7 +1,7 @@
 package UI
 
 UI_WIDGET_SERVICE_NAME    :: "BF_UI.Widgets"
-UI_WIDGET_SERVICE_VERSION :: u32(36)
+UI_WIDGET_SERVICE_VERSION :: u32(37)
 
 UI_ICON_NONE :: u32(0)
 
@@ -489,6 +489,81 @@ UI_Graph_Inspector_Action_Desc :: struct {
 	applies:         UI_Widget_Graph_Inspector_Applies,
 	invoke:          UI_Widget_Graph_Inspector_Invoke,
 	user:            rawptr,
+}
+
+// Wave 21: read-only views of the inspector description CalcUI builds.
+// Strings are borrowed until the description handle is freed.
+UI_Graph_Inspector_Field_Kind :: enum u32 {
+	Text,
+	Number,
+	Bool,
+	Choice,
+	Colour_Swatch,
+	Read_Only,
+	Button,
+}
+
+UI_Graph_Inspector_Source :: enum u32 {
+	None,
+	Node_Title,
+	Config,
+	Port_Name,
+	Port_Type,
+	Region_Title,
+	Region_Colour,
+	Region_Move_Nodes,
+	Region_Count,
+	Wire_Type,
+	Wire_Endpoints,
+	Action,
+	Reroute_Inputs,
+	Reroute_Output,
+	Reroute_Split,
+	Reroute_Clear,
+}
+
+UI_Graph_Inspector_Tab_Info :: struct {
+	key:           [^]u8,
+	key_len:       u32,
+	label:         [^]u8,
+	label_len:     u32,
+	section_count: u32,
+}
+
+UI_Graph_Inspector_Section_Info :: struct {
+	key:         [^]u8,
+	key_len:     u32,
+	title:       [^]u8,
+	title_len:   u32,
+	field_count: u32,
+}
+
+UI_Graph_Inspector_Field_Info :: struct {
+	key:          [^]u8,
+	key_len:      u32,
+	label:        [^]u8,
+	label_len:    u32,
+	kind:         UI_Graph_Inspector_Field_Kind,
+	source:       UI_Graph_Inspector_Source,
+	value:        UI_Graph_Value,
+	enabled:      bool,
+	tooltip:      [^]u8,
+	tooltip_len:  u32,
+	option_count: u32,
+	swatch_count: u32,
+	node:         UI_Graph_Node_ID,
+	port:         UI_Graph_Port_ID,
+	region:       UI_Graph_Region_ID,
+	wire:         UI_Graph_Wire_ID,
+}
+
+UI_Graph_Inspector_Action_Info :: struct {
+	name:            [^]u8,
+	name_len:        u32,
+	label:           [^]u8,
+	label_len:       u32,
+	description:     [^]u8,
+	description_len: u32,
 }
 
 // Custom widget classes. Hooks receive the same opaque packed widget handle the
@@ -3478,6 +3553,102 @@ UI_Widget_Service :: struct {
 		out: [^]u8,
 		capacity: u32,
 	) -> u32,
+
+	// Wave 21: inspector description/action enumeration and creation-menu helpers.
+	node_graph_inspector_desc: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		out_desc: ^u64,
+	) -> bool,
+	node_graph_inspector_desc_free: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		desc: u64,
+	) -> bool,
+	node_graph_inspector_desc_tab_count: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		desc: u64,
+	) -> u32,
+	node_graph_inspector_tab_info: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		desc: u64,
+		tab: u32,
+		out: ^UI_Graph_Inspector_Tab_Info,
+	) -> bool,
+	node_graph_inspector_section_info: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		desc: u64,
+		tab: u32,
+		section: u32,
+		out: ^UI_Graph_Inspector_Section_Info,
+	) -> bool,
+	node_graph_inspector_field_info: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		desc: u64,
+		tab: u32,
+		section: u32,
+		field: u32,
+		out: ^UI_Graph_Inspector_Field_Info,
+	) -> bool,
+	node_graph_inspector_field_option: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		desc: u64,
+		tab: u32,
+		section: u32,
+		field: u32,
+		option: u32,
+		out: [^]u8,
+		capacity: u32,
+	) -> u32,
+	node_graph_inspector_field_swatch: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		desc: u64,
+		tab: u32,
+		section: u32,
+		field: u32,
+		swatch: u32,
+		out: ^[4]f32,
+	) -> bool,
+	node_graph_inspector_action_count: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		applicable_only: bool,
+	) -> u32,
+	node_graph_inspector_action_info: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		index: u32,
+		applicable_only: bool,
+		out: ^UI_Graph_Inspector_Action_Info,
+	) -> bool,
+	node_graph_begin_pending_connection: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		node: UI_Graph_Node_ID,
+		port: UI_Graph_Port_ID,
+	) -> bool,
+	node_graph_open_create_menu: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		x, y: f32,
+	) -> bool,
+	node_graph_drop_on_empty: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		x, y: f32,
+	) -> bool,
 
 	register_custom_class: proc(
 		instance: rawptr,
