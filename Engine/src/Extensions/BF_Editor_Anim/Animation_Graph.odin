@@ -1,0 +1,855 @@
+// Animation and Rig graph panels. Both are CalcUI NodeGraph `.Center` tabs.
+// The node catalog is derived from the runtime BF_Graph descriptors so the
+// editor palette and the runtime compiler never drift; validation serializes
+// the live graph and compiles it through BF_Graph.Compile_Graph, reporting
+// node-anchored diagnostics to the terminal.
+package BF_Editor_Anim
+
+import "base:runtime"
+import "core:fmt"
+import "core:os"
+import "core:path/filepath"
+import "core:strings"
+
+import Core "../../Core"
+import CoreEditor "../../Core/Editor"
+import CoreUI "../../Core/UI"
+import BG "../../Modules/BF_Graph"
+import CGUI "../../Modules/BF_UI/facade"
+import NG "../../Modules/BF_UI/CalcUI/src/GUI/NodeGraph"
+
+ANIM_ANIMATION_GRAPH_TOOL_KEY :: "anim_animation_graph"
+ANIM_RIG_GRAPH_TOOL_KEY       :: "anim_rig_graph"
+ANIM_DIALOG_ANIMATION_GRAPH   :: u64(0x414E_494D_0001)
+ANIM_DIALOG_RIG_GRAPH         :: u64(0x414E_494D_0002)
+
+@(private)
+ANIM_PANEL :: struct {
+	tool_key:     string,
+	title:        string,
+	kind:         string,
+	default_file: string,
+	asset_dir:    string,
+
+	gui:       ^CGUI.GUI,
+	panel:     u64,
+	graph:     CGUI.Widget_ID,
+	inspector: CGUI.Widget_ID,
+	status:    CGUI.Widget_ID,
+	built:     bool,
+	fitted:    bool,
+	path:      string, // owned absolute path of the edited graph
+}
+
+@(private)
+ANIM_ANIMATION_PANEL := ANIM_PANEL{
+	tool_key     = ANIM_ANIMATION_GRAPH_TOOL_KEY,
+	title        = "Animation Graph",
+	kind         = BG.ANIM_KIND_ANIMATION,
+	default_file = "animation.bgraph",
+	asset_dir    = "animation",
+}
+
+@(private)
+ANIM_RIG_PANEL := ANIM_PANEL{
+	tool_key     = ANIM_RIG_GRAPH_TOOL_KEY,
+	title        = "Rig Graph",
+	kind         = BG.ANIM_KIND_RIG,
+	default_file = "rig.bgraph",
+	asset_dir    = "rig",
+}
+
+@(private)
+ANIM_FILTERS := [?]CoreEditor.File_Dialog_Filter {
+	{name = cstring("Animation graphs"), pattern = cstring("bgraph")},
+	{name = cstring("All files"), pattern = cstring("*")},
+}
+
+// --- small UI/service helpers ----------------------------------------------
+
+@(private)
+anim_unpack :: proc(handle: u64) -> CGUI.Widget_ID {
+	return CGUI.Widget_ID{index = u32(handle & 0xFFFF_FFFF), generation = u32(handle >> 32)}
+}
+
+@(private)
+anim_pack :: proc(id: CGUI.Widget_ID) -> u64 {
+	return u64(id.index) | (u64(id.generation) << 32)
+}
+
+@(private)
+anim_gui :: proc() -> ^CGUI.GUI {
+	ui := EXT.ui
+	if ui == nil || ui.get_gui == nil || EXT.ui_ctx == nil do return nil
+	return cast(^CGUI.GUI)ui.get_gui(ui.instance, EXT.ui_ctx)
+}
+
+@(private)
+anim_set_text :: proc(widget: u64, text: string) {
+	w := EXT.widgets
+	if w == nil || w.set_text == nil || widget == 0 do return
+	w.set_text(w.instance, EXT.ui_ctx, widget, raw_data(text), u32(len(text)))
+}
+
+@(private)
+anim_log :: proc(text: string, reveal := false) {
+	ep := EXT.ep
+	if ep == nil do return
+	if reveal && ep.reveal_terminal != nil do ep.reveal_terminal(ep.instance)
+	if ep.log == nil do return
+	ep.log(ep.instance, CoreEditor.Editor_String{data = raw_data(text), len = u32(len(text))})
+}
+
+@(private)
+anim_string_own :: proc(target: ^string, value: string, allocator := context.allocator) {
+	if len(target^) > 0 do delete(target^, allocator)
+	target^ = ""
+	if len(value) > 0 do target^ = strings.clone(value, allocator)
+}
+
+@(private)
+anim_project_root :: proc(allocator := context.allocator) -> (string, bool) {
+	exe_dir, dir_err := os.get_executable_directory(allocator)
+	if dir_err != nil do return "", false
+	defer delete(exe_dir, allocator)
+	root, root_err := filepath.join({exe_dir, "..", ".."}, allocator)
+	if root_err != nil do return "", false
+	cleaned, clean_err := filepath.clean(root, allocator)
+	if clean_err != nil do return root, true
+	delete(root, allocator)
+	return cleaned, true
+}
+
+@(private)
+anim_asset_path :: proc(panel: ^ANIM_PANEL, file: string, allocator := context.allocator) -> string {
+	root, ok := anim_project_root(allocator)
+	if !ok do return ""
+	defer delete(root, allocator)
+	dir, dir_err := filepath.join({root, "assets", "graphs", panel.asset_dir}, allocator)
+	if dir_err != nil do return ""
+	defer delete(dir, allocator)
+	path, path_err := filepath.join({dir, file}, allocator)
+	if path_err != nil do return ""
+	return path
+}
+
+@(private)
+anim_dialog_location :: proc(subdir: string) -> cstring {
+	root, ok := anim_project_root(context.temp_allocator)
+	if !ok do return nil
+	if len(subdir) > 0 {
+		if dir, join_err := filepath.join({root, subdir}, context.temp_allocator);
+		   join_err == nil && os.is_directory(dir) {
+			return strings.clone_to_cstring(dir, context.temp_allocator)
+		}
+	}
+	return strings.clone_to_cstring(root, context.temp_allocator)
+}
+
+@(private)
+anim_dialog_request :: proc(
+	completion: u64,
+	filters: []CoreEditor.File_Dialog_Filter,
+	location: cstring,
+	prefix: string = "animation graph: ",
+) {
+	svc := EXT.dialogs
+	if svc == nil {
+		anim_log(fmt.tprintf("%sthe file dialog service is unavailable\n", prefix), reveal = true)
+		return
+	}
+	req := CoreEditor.File_Dialog_Request {
+		kind             = .Open,
+		completion       = completion,
+		filters          = &filters[0],
+		filter_count     = u32(len(filters)),
+		default_location = location,
+	}
+	if !svc.request(svc.instance, &req) {
+		anim_log(fmt.tprintf("%sthe file dialog is busy; try again\n", prefix), reveal = true)
+	}
+}
+
+@(private)
+anim_panel_set_status :: proc(panel: ^ANIM_PANEL, text: string) {
+	if panel == nil || panel.status.index == 0 do return
+	anim_set_text(anim_pack(panel.status), text)
+}
+
+@(private)
+anim_panel_free :: proc(panel: ^ANIM_PANEL) {
+	if panel == nil do return
+	anim_string_own(&panel.path, "", EXT.allocator)
+	panel.gui = nil
+	panel.panel = 0
+	panel.graph = {}
+	panel.inspector = {}
+	panel.status = {}
+	panel.built = false
+	panel.fitted = false
+}
+
+@(private)
+anim_panel_for_graph :: proc(graph: CGUI.Widget_ID) -> ^ANIM_PANEL {
+	if graph.index == 0 do return nil
+	if ANIM_ANIMATION_PANEL.graph == graph do return &ANIM_ANIMATION_PANEL
+	if ANIM_RIG_PANEL.graph == graph do return &ANIM_RIG_PANEL
+	return nil
+}
+
+// --- catalog registration --------------------------------------------------
+
+@(private)
+anim_ng_value :: proc(def: BG.Anim_Config_Def) -> NG.Graph_Value {
+	switch def.kind {
+	case .Bool:   return NG.Graph_Value(def.bool_value)
+	case .Int:    return NG.Graph_Value(def.int_value)
+	case .Float:  return NG.Graph_Value(def.float_value)
+	case .Vec2:   return NG.Graph_Value(CGUI.Vec2{def.vec2_value.x, def.vec2_value.y})
+	case .Vec3:   return NG.Graph_Value(CGUI.Vec3{
+		def.vec3_value.x, def.vec3_value.y, def.vec3_value.z,
+	})
+	case .String: return NG.Graph_Value(def.string_value)
+	}
+	return NG.Graph_Value(f32(0))
+}
+
+@(private)
+anim_ng_port :: proc(def: BG.Anim_Port_Def) -> NG.Graph_Port_Desc {
+	return NG.Graph_Port_Desc {
+		name      = def.name,
+		direction = def.direction == .Input ? NG.Graph_Port_Direction.Input : NG.Graph_Port_Direction.Output,
+		port_kind = .Data,
+		type      = def.type,
+		capacity  = def.capacity,
+		visible   = true,
+	}
+}
+
+// anim_register_catalog installs the Animation or Rig node types and kind on a
+// CalcUI model. It is GUI-free so the tests can exercise it on a stack graph.
+@(private)
+anim_register_catalog :: proc(model: ^NG.Node_Graph, kind_name: string) {
+	if model == nil do return
+	catalog := BG.Animation_Catalog()
+	allowed: [dynamic]string
+	defer delete(allowed)
+
+	for i in 0 ..< BG.Anim_Catalog_Count(catalog) {
+		def := BG.Anim_Catalog_Node(catalog, i)
+		if def == nil do continue
+		include := (kind_name == BG.ANIM_KIND_ANIMATION && def.in_animation) ||
+			(kind_name == BG.ANIM_KIND_RIG && def.in_rig)
+		if !include do continue
+
+		inputs: [dynamic]NG.Graph_Port_Desc
+		outputs: [dynamic]NG.Graph_Port_Desc
+		config: [dynamic]NG.Graph_Config_Entry
+		for input in def.inputs do append(&inputs, anim_ng_port(input))
+		for output in def.outputs do append(&outputs, anim_ng_port(output))
+		for entry in def.config {
+			append(&config, NG.Graph_Config_Entry{
+				key       = entry.key,
+				value     = anim_ng_value(entry),
+				read_only = entry.read_only,
+				options   = entry.options,
+			})
+		}
+		desc := NG.Graph_Node_Type_Desc {
+			name        = def.name,
+			short_title = def.name,
+			category    = def.category,
+			description = def.description,
+			inputs      = inputs[:],
+			outputs     = outputs[:],
+			config      = config[:],
+		}
+		if NG.Graph_Register_Type(model, desc) >= 0 {
+			append(&allowed, def.name)
+		}
+		delete(inputs)
+		delete(outputs)
+		delete(config)
+	}
+
+	description := "Pose (Rig) graph"
+	if kind_name == BG.ANIM_KIND_ANIMATION do description = "Animation graph"
+	NG.Graph_Register_Kind(model, NG.Graph_Kind_Desc {
+		name          = kind_name,
+		description   = description,
+		execution     = false,
+		allowed_nodes = allowed[:],
+	})
+}
+
+@(private)
+anim_type_compatible :: proc(user_data: rawptr, from_type, to_type: string) -> bool {
+	_ = user_data
+	return BG.Animation_Type_Compatible(from_type, to_type)
+}
+
+// --- panel actions ---------------------------------------------------------
+
+@(private)
+anim_graph_configure :: proc(panel: ^ANIM_PANEL) {
+	graph := panel.graph
+	if graph.index == 0 do return
+	model := NG.node_graph_model(panel.gui, graph)
+	if model == nil do return
+	anim_register_catalog(model, panel.kind)
+	NG.node_graph_set_connection_policy(panel.gui, graph, NG.Graph_Connection_Policy {
+		allow_cycles    = false,
+		type_compatible = anim_type_compatible,
+	})
+	NG.node_graph_set_kind(panel.gui, graph, panel.kind)
+	NG.node_graph_set_style(panel.gui, graph, NG.Graph_Style {
+		port_spacing     = 18,
+		pin_font_size    = 10,
+		lod_compact_zoom = 0.45,
+	})
+	NG.node_graph_set_grid(panel.gui, graph, true, 20, 4)
+	NG.node_graph_set_callbacks(panel.gui, graph, NG.Graph_Callbacks {
+		node_double_click   = anim_node_double_click,
+		wire_connect_failed = anim_wire_connect_failed,
+	})
+}
+
+@(private)
+anim_node_double_click :: proc(g: ^CGUI.GUI, graph: CGUI.Widget_ID, node: NG.Graph_Node_ID) {
+	context = runtime.default_context()
+	_ = node
+	panel := anim_panel_for_graph(graph)
+	if panel != nil && panel.inspector.index != 0 {
+		_ = NG.node_graph_inspector_refresh(g, panel.inspector)
+	}
+}
+
+@(private)
+anim_wire_connect_failed :: proc(
+	g: ^CGUI.GUI,
+	graph: CGUI.Widget_ID,
+	from_node: NG.Graph_Node_ID,
+	from_port: NG.Graph_Port_ID,
+	to_node: NG.Graph_Node_ID,
+	to_port: NG.Graph_Port_ID,
+) {
+	context = runtime.default_context()
+	_ = g
+	_ = from_node
+	_ = from_port
+	_ = to_node
+	_ = to_port
+	if panel := anim_panel_for_graph(graph); panel != nil {
+		anim_panel_set_status(panel, "That connection is not allowed.")
+	}
+}
+
+@(private)
+anim_port_id :: proc(
+	model: ^NG.Node_Graph,
+	node_id: NG.Graph_Node_ID,
+	name: string,
+	direction: NG.Graph_Port_Direction,
+) -> NG.Graph_Port_ID {
+	node := NG.Node_Graph_Node_Of(model, node_id)
+	if node == nil do return NG.INVALID_GRAPH_PORT_ID
+	for &port in node.ports {
+		if !port.alive || port.name != name do continue
+		if direction == .Input && port.direction != .Input && port.direction != .Both do continue
+		if direction == .Output && port.direction != .Output && port.direction != .Both do continue
+		return port.id
+	}
+	return NG.INVALID_GRAPH_PORT_ID
+}
+
+@(private)
+anim_connect_named :: proc(
+	gui: ^CGUI.GUI,
+	graph: CGUI.Widget_ID,
+	from, to: NG.Graph_Node_ID,
+	from_name, to_name: string,
+) {
+	model := NG.node_graph_model(gui, graph)
+	if model == nil do return
+	from_port := anim_port_id(model, from, from_name, .Output)
+	to_port := anim_port_id(model, to, to_name, .Input)
+	if from_port.index != 0 && to_port.index != 0 {
+		_ = NG.node_graph_connect(gui, graph, from, from_port, to, to_port)
+	}
+}
+
+@(private)
+anim_node_count :: proc(gui: ^CGUI.GUI, graph: CGUI.Widget_ID) -> int {
+	model := NG.node_graph_model(gui, graph)
+	if model == nil do return 0
+	count := 0
+	for &node in model.nodes do if node.alive do count += 1
+	return count
+}
+
+@(private)
+anim_populate_default :: proc(panel: ^ANIM_PANEL) {
+	graph := panel.graph
+	if graph.index == 0 do return
+	model := NG.node_graph_model(panel.gui, graph)
+	if panel.kind == BG.ANIM_KIND_ANIMATION {
+		clip := NG.node_graph_add_typed_node(panel.gui, graph, "Clip Player", CGUI.Vec2{40, 120})
+		out := NG.node_graph_add_typed_node(panel.gui, graph, "Anim Output", CGUI.Vec2{360, 120})
+		if model != nil && clip.index != 0 {
+			NG.Graph_Set_Config_Value(model, clip, "clip", NG.Graph_Value("Idle"))
+		}
+		anim_connect_named(panel.gui, graph, clip, out, "Pose", "Pose")
+	} else {
+		input := NG.node_graph_add_typed_node(panel.gui, graph, "Pose Input", CGUI.Vec2{40, 120})
+		out := NG.node_graph_add_typed_node(panel.gui, graph, "Pose Output", CGUI.Vec2{360, 120})
+		anim_connect_named(panel.gui, graph, input, out, "Pose", "Pose")
+	}
+	panel.fitted = false
+}
+
+@(private)
+anim_load_saved :: proc(panel: ^ANIM_PANEL) {
+	gui := panel.gui
+	if anim_node_count(gui, panel.graph) == 0 do anim_populate_default(panel)
+	if len(panel.path) == 0 || !os.exists(panel.path) do return
+	data, read_err := os.read_entire_file(panel.path, EXT.allocator)
+	if read_err != nil do return
+	defer delete(data, EXT.allocator)
+	if NG.node_graph_load(gui, panel.graph, string(data)) {
+		anim_panel_set_status(panel, fmt.tprintf("Loaded the saved %s.",
+			panel.title))
+	} else {
+		anim_panel_set_status(panel, "The saved graph could not be loaded.")
+	}
+}
+
+@(private)
+anim_panel_new :: proc(panel: ^ANIM_PANEL) {
+	if panel == nil || panel.graph.index == 0 do return
+	header := fmt.tprintf("graph version=1 kind=\"%s\"\n", panel.kind)
+	if !NG.node_graph_load(panel.gui, panel.graph, header) do return
+	NG.node_graph_set_kind(panel.gui, panel.graph, panel.kind)
+	anim_populate_default(panel)
+	anim_panel_set_status(panel, fmt.tprintf("New %s.", panel.title))
+}
+
+@(private)
+anim_panel_open :: proc(panel: ^ANIM_PANEL, completion: u64) {
+	if panel == nil do return
+	anim_dialog_request(
+		completion, ANIM_FILTERS[:],
+		anim_dialog_location(fmt.tprintf("assets/graphs/%s", panel.asset_dir)),
+		fmt.tprintf("%s: ", panel.title),
+	)
+}
+
+@(private)
+anim_panel_save :: proc(panel: ^ANIM_PANEL) -> bool {
+	if panel == nil || panel.graph.index == 0 || len(panel.path) == 0 do return false
+	text := NG.node_graph_save(panel.gui, panel.graph)
+	if len(text) == 0 do return false
+	defer delete(text)
+	if dir := filepath.dir(panel.path); len(dir) > 0 {
+		if mk_err := os.make_directory_all(dir); mk_err != nil {
+			anim_panel_set_status(panel, fmt.tprintf("Could not create %s.", dir))
+			return false
+		}
+	}
+	if write_err := os.write_entire_file(panel.path, transmute([]byte)text); write_err != nil {
+		anim_panel_set_status(panel, "Could not write the graph file.")
+		return false
+	}
+	anim_panel_set_status(panel, fmt.tprintf("Saved %s.", filepath.base(panel.path)))
+	return true
+}
+
+// --- validation ------------------------------------------------------------
+
+@(private)
+ANIM_EDITOR_RIG_RESOLVER :: struct {
+	graphs: [dynamic]^BG.Graph,
+}
+
+@(private)
+anim_editor_resolve_rig :: proc(user: rawptr, name: string) -> ^BG.Graph {
+	res := cast(^ANIM_EDITOR_RIG_RESOLVER)user
+	if res == nil || len(name) == 0 do return nil
+
+	candidate := name
+	if !os.exists(candidate) {
+		root, ok := anim_project_root(context.temp_allocator)
+		if !ok do return nil
+		candidates := [?]string{name, fmt.tprintf("%s.bgraph", name)}
+		for item in candidates {
+			path, join_err := filepath.join({root, "assets", "graphs", "rig", item}, context.temp_allocator)
+			if join_err == nil && os.exists(path) {
+				candidate = path
+				break
+			}
+		}
+		if candidate == name do return nil
+	}
+
+	graph := new(BG.Graph, EXT.allocator)
+	if graph == nil do return nil
+	if !BG.Graph_Load_File(graph, candidate) {
+		free(graph, EXT.allocator)
+		return nil
+	}
+	append(&res.graphs, graph)
+	return graph
+}
+
+@(private)
+anim_panel_validate :: proc(panel: ^ANIM_PANEL) {
+	if panel == nil || panel.graph.index == 0 do return
+	text := NG.node_graph_save(panel.gui, panel.graph)
+	if len(text) == 0 do return
+	defer delete(text)
+
+	graph: BG.Graph
+	defer BG.Graph_Free(&graph)
+	if !BG.Graph_Parse_Text(&graph, text) {
+		anim_panel_set_status(panel, "Could not read the graph for validation.")
+		anim_log(fmt.tprintf("%s: could not parse the graph for validation\n",
+			panel.title), reveal = true)
+		return
+	}
+
+	resolver: ANIM_EDITOR_RIG_RESOLVER
+	defer {
+		for g in resolver.graphs {
+			BG.Graph_Free(g)
+			free(g, EXT.allocator)
+		}
+		delete(resolver.graphs)
+	}
+	options := BG.Compile_Options {
+		resolver = BG.Compile_Resolver{
+			user        = &resolver,
+			resolve_rig = anim_editor_resolve_rig,
+		},
+	}
+	result := BG.Compile_Graph(&graph, options)
+	defer BG.Compile_Result_Free(&result)
+
+	if result.ok {
+		anim_panel_set_status(panel, fmt.tprintf("Valid: %d nodes, %d states.",
+			len(result.program.nodes), len(result.program.states)))
+		anim_log(fmt.tprintf("%s: valid (%d nodes, %d states)\n",
+			panel.title, len(result.program.nodes),
+			len(result.program.states)))
+		return
+	}
+
+	errors := BG.Compile_Error_Count(&result)
+	anim_panel_set_status(panel, fmt.tprintf("Invalid: %d error(s).", errors))
+	anim_log(fmt.tprintf("%s: %d error(s), %d diagnostic(s)\n",
+		panel.title, errors, BG.Compile_Diagnostic_Count(&result)),
+		reveal = true)
+	for diag in result.diagnostics {
+		severity := diag.severity == .Warning ? "warning" : "error"
+		location := ""
+		if diag.node.index != 0 {
+			location = fmt.tprintf(" node #%d %s", diag.node.index, diag.node_type)
+		} else if len(diag.node_type) > 0 {
+			location = fmt.tprintf(" %s", diag.node_type)
+		}
+		if len(diag.port) > 0 {
+			location = fmt.tprintf("%s.%s", location, diag.port)
+		}
+		anim_log(fmt.tprintf("  %s%s: %s\n", severity, location, diag.message))
+	}
+}
+
+// --- button/dialog callbacks -----------------------------------------------
+
+@(private)
+anim_animation_new_pressed :: proc(g: ^CGUI.GUI, id: CGUI.Widget_ID) {
+	context = runtime.default_context()
+	_ = g
+	_ = id
+	anim_panel_new(&ANIM_ANIMATION_PANEL)
+}
+
+@(private)
+anim_rig_new_pressed :: proc(g: ^CGUI.GUI, id: CGUI.Widget_ID) {
+	context = runtime.default_context()
+	_ = g
+	_ = id
+	anim_panel_new(&ANIM_RIG_PANEL)
+}
+
+@(private)
+anim_animation_open_pressed :: proc(g: ^CGUI.GUI, id: CGUI.Widget_ID) {
+	context = runtime.default_context()
+	_ = g
+	_ = id
+	anim_panel_open(&ANIM_ANIMATION_PANEL, ANIM_DIALOG_ANIMATION_GRAPH)
+}
+
+@(private)
+anim_rig_open_pressed :: proc(g: ^CGUI.GUI, id: CGUI.Widget_ID) {
+	context = runtime.default_context()
+	_ = g
+	_ = id
+	anim_panel_open(&ANIM_RIG_PANEL, ANIM_DIALOG_RIG_GRAPH)
+}
+
+@(private)
+anim_animation_save_pressed :: proc(g: ^CGUI.GUI, id: CGUI.Widget_ID) {
+	context = runtime.default_context()
+	_ = g
+	_ = id
+	if anim_panel_save(&ANIM_ANIMATION_PANEL) do anim_log("animation graph: saved\n")
+}
+
+@(private)
+anim_rig_save_pressed :: proc(g: ^CGUI.GUI, id: CGUI.Widget_ID) {
+	context = runtime.default_context()
+	_ = g
+	_ = id
+	if anim_panel_save(&ANIM_RIG_PANEL) do anim_log("rig graph: saved\n")
+}
+
+@(private)
+anim_animation_validate_pressed :: proc(g: ^CGUI.GUI, id: CGUI.Widget_ID) {
+	context = runtime.default_context()
+	_ = g
+	_ = id
+	anim_panel_validate(&ANIM_ANIMATION_PANEL)
+}
+
+@(private)
+anim_rig_validate_pressed :: proc(g: ^CGUI.GUI, id: CGUI.Widget_ID) {
+	context = runtime.default_context()
+	_ = g
+	_ = id
+	anim_panel_validate(&ANIM_RIG_PANEL)
+}
+
+@(private)
+anim_graph_dialog :: proc "c" (user: rawptr, path: [^]u8, path_len: u32) {
+	context = runtime.default_context()
+	panel := cast(^ANIM_PANEL)user
+	if panel == nil || panel.graph.index == 0 || path_len == 0 do return
+	file := string(path[:path_len])
+	data, read_err := os.read_entire_file(file, EXT.allocator)
+	if read_err != nil {
+		anim_log(fmt.tprintf("%s: could not read %s\n",
+			panel.title, file), reveal = true)
+		return
+	}
+	defer delete(data, EXT.allocator)
+	if !NG.node_graph_load(panel.gui, panel.graph, string(data)) {
+		anim_log(fmt.tprintf("%s: %s is not a %s graph\n",
+			panel.title, file, panel.kind), reveal = true)
+		return
+	}
+	loaded_kind := NG.node_graph_kind_name(panel.gui, panel.graph)
+	if !BG.Type_Matches(loaded_kind, panel.kind) {
+		anim_log(fmt.tprintf("%s: %s has kind %q, not %q\n",
+			panel.title, file, loaded_kind, panel.kind), reveal = true)
+		NG.node_graph_set_kind(panel.gui, panel.graph, panel.kind)
+	}
+	anim_string_own(&panel.path, file, EXT.allocator)
+	panel.fitted = false
+	anim_panel_set_status(panel, fmt.tprintf("Loaded %s.", filepath.base(file)))
+	anim_log(fmt.tprintf("%s: loaded %s\n", panel.title, file),
+		reveal = true)
+}
+
+// --- panel construction ----------------------------------------------------
+
+@(private)
+anim_make_shell :: proc(
+	gui: ^CGUI.GUI,
+	panel: u64,
+	prefix: string,
+) -> (root, toolbar: CGUI.Widget_ID) {
+	root = CGUI.Make_VBox(gui, anim_unpack(panel), CGUI.Box_Opts {
+		Base_Opts = CGUI.Base_Opts {
+			name       = fmt.tprintf("anim.%s.root", prefix),
+			anchors    = {0, 0, 1, 1},
+			offsets    = {6, 6, -6, -6},
+			separation = 6,
+		},
+	})
+	toolbar = CGUI.Make_HBox(gui, root, CGUI.Box_Opts {
+		Base_Opts = CGUI.Base_Opts {
+			name         = fmt.tprintf("anim.%s.toolbar", prefix),
+			size_flags_h = {.Fill},
+			size_flags_v = {.Fill},
+			min_size     = {0, 26},
+			separation   = 6,
+		},
+	})
+	return
+}
+
+@(private)
+anim_toolbar_button :: proc(
+	gui: ^CGUI.GUI,
+	parent: CGUI.Widget_ID,
+	text: string,
+	action: proc(g: ^CGUI.GUI, id: CGUI.Widget_ID),
+) -> CGUI.Widget_ID {
+	return CGUI.Make_Button(gui, parent, CGUI.Button_Opts {
+		Base_Opts = CGUI.Base_Opts {
+			name         = text,
+			min_size     = {0, 22},
+			size_flags_h = {.Fill},
+			use_theme    = true,
+		},
+		text       = text,
+		on_pressed = action,
+	})
+}
+
+@(private)
+anim_status_label :: proc(
+	gui: ^CGUI.GUI,
+	parent: CGUI.Widget_ID,
+	name, text: string,
+) -> CGUI.Widget_ID {
+	return CGUI.Make_Label(gui, parent, CGUI.Label_Opts {
+		Base_Opts = CGUI.Base_Opts {
+			name         = name,
+			size_flags_h = {.Fill, .Expand},
+			size_flags_v = {.Fill},
+			style        = CGUI.Style{text = CGUI.Text_Style {
+				colour = CGUI.RGBA(0.55, 0.62, 0.72, 1),
+				size   = 11,
+				align  = .Right,
+				valign = .Center,
+			}},
+		},
+		text = text,
+	})
+}
+
+@(private)
+anim_make_canvas :: proc(
+	gui: ^CGUI.GUI,
+	root: CGUI.Widget_ID,
+	prefix: string,
+) -> (graph, inspector: CGUI.Widget_ID) {
+	area := CGUI.Make_HBox(gui, root, CGUI.Box_Opts {
+		Base_Opts = CGUI.Base_Opts {
+			name         = fmt.tprintf("anim.%s.area", prefix),
+			size_flags_h = {.Fill},
+			size_flags_v = {.Fill, .Expand},
+			separation   = 6,
+		},
+	})
+	graph = NG.Make_Node_Graph(gui, area, NG.Node_Graph_Opts {
+		Base_Opts = CGUI.Base_Opts {
+			name         = fmt.tprintf("anim.%s.canvas", prefix),
+			size_flags_h = {.Fill, .Expand},
+			size_flags_v = {.Fill, .Expand},
+			use_theme    = true,
+		},
+		grid_size  = 20,
+		grid_major = 4,
+	})
+	inspector = NG.Make_Node_Graph_Inspector(gui, area, NG.Node_Graph_Inspector_Opts {
+		Base_Opts = CGUI.Base_Opts {
+			name         = fmt.tprintf("anim.%s.inspector", prefix),
+			min_size     = {260, 0},
+			size_flags_h = {.Fill},
+			size_flags_v = {.Fill, .Expand},
+			use_theme    = true,
+		},
+		graph       = graph,
+		show_header = true,
+		show_tabs   = true,
+	})
+	return
+}
+
+@(private)
+anim_graph_build :: proc(
+	panel: ^ANIM_PANEL,
+	panel_handle: u64,
+	ui_ctx: rawptr,
+	widgets: ^CoreUI.UI_Widget_Service,
+) {
+	EXT.ui_ctx = ui_ctx
+	EXT.widgets = widgets
+	anim_panel_free(panel)
+	gui := anim_gui()
+	if gui == nil {
+		anim_log("animation graph: the editor UI is unavailable\n", reveal = true)
+		return
+	}
+	panel.gui = gui
+	panel.panel = panel_handle
+	prefix := panel.kind == BG.ANIM_KIND_ANIMATION ? "animation" : "rig"
+
+	root, toolbar := anim_make_shell(gui, panel_handle, prefix)
+	if panel.kind == BG.ANIM_KIND_ANIMATION {
+		anim_toolbar_button(gui, toolbar, "New", anim_animation_new_pressed)
+		anim_toolbar_button(gui, toolbar, "Open...", anim_animation_open_pressed)
+		anim_toolbar_button(gui, toolbar, "Save", anim_animation_save_pressed)
+		anim_toolbar_button(gui, toolbar, "Validate", anim_animation_validate_pressed)
+	} else {
+		anim_toolbar_button(gui, toolbar, "New", anim_rig_new_pressed)
+		anim_toolbar_button(gui, toolbar, "Open...", anim_rig_open_pressed)
+		anim_toolbar_button(gui, toolbar, "Save", anim_rig_save_pressed)
+		anim_toolbar_button(gui, toolbar, "Validate", anim_rig_validate_pressed)
+	}
+	panel.status = anim_status_label(
+		gui, toolbar, fmt.tprintf("anim.%s.status", prefix),
+		"Authoring graph: Validate compiles it through BF_Graph.",
+	)
+	panel.graph, panel.inspector = anim_make_canvas(gui, root, prefix)
+	anim_graph_configure(panel)
+	path := anim_asset_path(panel, panel.default_file, EXT.allocator)
+	anim_string_own(&panel.path, path, EXT.allocator)
+	if len(path) > 0 do delete(path, EXT.allocator)
+	anim_load_saved(panel)
+	panel.built = panel.graph.index != 0
+}
+
+// --- per-frame panel step --------------------------------------------------
+
+@(private)
+anim_panel_step :: proc(panel: ^ANIM_PANEL) {
+	if panel == nil || !panel.built || panel.gui == nil do return
+	if w := EXT.widgets; w != nil && w.get_visible != nil && panel.panel != 0 {
+		if !w.get_visible(w.instance, EXT.ui_ctx, panel.panel) do return
+	}
+	if panel.inspector.index != 0 do _ = NG.node_graph_inspector_refresh(panel.gui, panel.inspector)
+	if !panel.fitted {
+		if w := CGUI.Widget_Get(panel.gui, panel.graph);
+		   w != nil && w.rect.w > 1 {
+			NG.node_graph_fit_view(panel.gui, panel.graph)
+			panel.fitted = true
+		}
+	}
+}
+
+// Build adapter names used by Mod.odin's tool registration.
+@(private)
+anim_animation_graph_build :: proc "c" (
+	user: rawptr,
+	panel: u64,
+	ui_ctx: rawptr,
+	widgets: ^CoreUI.UI_Widget_Service,
+) {
+	context = runtime.default_context()
+	_ = user
+	anim_graph_build(&ANIM_ANIMATION_PANEL, panel, ui_ctx, widgets)
+}
+
+@(private)
+anim_rig_graph_build :: proc "c" (
+	user: rawptr,
+	panel: u64,
+	ui_ctx: rawptr,
+	widgets: ^CoreUI.UI_Widget_Service,
+) {
+	context = runtime.default_context()
+	_ = user
+	anim_graph_build(&ANIM_RIG_PANEL, panel, ui_ctx, widgets)
+}

@@ -129,6 +129,9 @@ Graph :: struct {
 	nodes:     [dynamic]Graph_Node,
 	wires:     [dynamic]Graph_Wire,
 	kind_name: string,
+	// metadata carries graph-level editor rows (`meta key=... value=...`),
+	// such as the skeleton binding and rig settings.
+	metadata:  map[string]string,
 }
 
 Graph_Value_Clone :: proc(value: Graph_Value) -> Graph_Value {
@@ -356,6 +359,13 @@ Graph_Free :: proc(graph: ^Graph) {
 	delete(graph.nodes)
 	delete(graph.wires)
 	if len(graph.kind_name) > 0 {delete(graph.kind_name)}
+	if graph.metadata != nil {
+		for key, value in graph.metadata {
+			if len(key) > 0 {delete(key)}
+			if len(value) > 0 {delete(value)}
+		}
+		delete(graph.metadata)
+	}
 	graph^ = {}
 }
 
@@ -462,6 +472,21 @@ Graph_Get_Config_Value :: proc(graph: ^Graph, node_id: Graph_Node_ID, key: strin
 		if entry.key == key {return entry.value, true}
 	}
 	return nil, false
+}
+
+Graph_Get_Metadata :: proc(graph: ^Graph, key: string) -> (string, bool) {
+	if graph == nil || graph.metadata == nil {return "", false}
+	value, found := graph.metadata[key]
+	return value, found
+}
+
+Graph_Set_Metadata :: proc(graph: ^Graph, key, value: string) {
+	if graph == nil || key == "" {return}
+	if graph.metadata == nil {graph.metadata = make(map[string]string)}
+	if existing, found := graph.metadata[key]; found {
+		if len(existing) > 0 {delete(existing)}
+	}
+	graph.metadata[strings.clone(key)] = strings.clone(value)
 }
 
 Graph_Get_Config_Text :: proc(graph: ^Graph, node_id: Graph_Node_ID, key: string) -> string {

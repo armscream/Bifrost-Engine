@@ -238,6 +238,12 @@ Graph_Parse :: proc(graph: ^Graph, text: string) -> bool {
 				if len(graph.kind_name) > 0 {delete(graph.kind_name)}
 				graph.kind_name = strings.clone(kind_name)
 			}
+		case "meta":
+			key, has_key := line_get(&parsed, "key")
+			value, has_value := line_get(&parsed, "value")
+			if has_key && has_value {
+				Graph_Set_Metadata(graph, key, value)
+			}
 		case "node":
 			local, has_id := line_int(&parsed, "id")
 			if !has_id || local <= 0 {
@@ -366,6 +372,10 @@ line_get_or :: proc(line: ^parsed_line, key, fallback: string) -> string {
 	value, found := line_get(line, key)
 	if !found {return fallback}
 	return value
+}
+
+Graph_Parse_Text :: proc(graph: ^Graph, text: string) -> bool {
+	return Graph_Parse(graph, text)
 }
 
 Graph_Load_File :: proc(graph: ^Graph, path: string) -> bool {

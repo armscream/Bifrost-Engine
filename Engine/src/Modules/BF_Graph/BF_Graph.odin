@@ -1,9 +1,10 @@
 // Engine/src/Modules/BF_Graph/BF_Graph.odin
 //
 // Runtime node-graph module. Owns the GUI-free graph document, the Script node
-// catalog and the script VM. Catalog registration is explicit (triggered here
-// and lazily by Graph_Catalog); there are no @(init) globals. The editor loads
-// `.bgraph` files written by CalcUI and the runtime parses the same text.
+// catalog and VM, and the Animation/Rig node catalogs and compiler. Catalog
+// registration is explicit (triggered here and lazily by Graph_Catalog and
+// Animation_Catalog); there are no @(init) globals. The editor loads `.bgraph`
+// files written by CalcUI and the runtime parses the same text.
 package BF_Graph
 
 import "core:log"
@@ -15,7 +16,7 @@ IDENTITY :: Core.Lib_Descriptor {
 	name             = "BF_Graph",
 	version          = Core.Version{0, 0, 1},
 	author           = "armscream",
-	description      = "Runtime node-graph evaluator and Script VM with a GUI-free `.bgraph` document model.",
+	description      = "Runtime node-graph documents, Script VM, Animation/Rig catalogs and compiler.",
 	component_kind   = .Module,
 	type             = .Scripting,
 	flags            = {.Runtime},
@@ -45,6 +46,7 @@ module_load :: proc(ctx: ^Core.Lib_Context) -> bool {
 	_ = ctx
 	context.logger = log.create_console_logger()
 	Graph_Catalog()
+	Animation_Catalog()
 	log.info("[Graph] loaded")
 	return true
 }
@@ -52,6 +54,7 @@ module_load :: proc(ctx: ^Core.Lib_Context) -> bool {
 module_register :: proc(ctx: ^Core.Lib_Context) -> bool {
 	_ = ctx
 	Graph_Catalog()
+	Animation_Catalog()
 	return true
 }
 
@@ -68,5 +71,6 @@ module_deactivate :: proc(ctx: ^Core.Lib_Context) {
 module_unload :: proc(ctx: ^Core.Lib_Context) {
 	_ = ctx
 	Graph_Catalog_Shutdown()
+	Animation_Catalog_Shutdown()
 	log.info("[Graph] unloaded")
 }

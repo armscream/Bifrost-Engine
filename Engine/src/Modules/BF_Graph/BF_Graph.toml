@@ -4,7 +4,7 @@ component_kind = "Module"
 type = "Scripting"
 version = { major = 0, minor = 0, patch = 1 }
 author = "armscream"
-description = "Runtime node-graph evaluator and Script VM with a GUI-free `.bgraph` document model."
+description = "Runtime node-graph documents, Script VM, Animation/Rig catalogs and compiler."
 flags = ["Runtime"]
 capabilities = ["Scripting"]
 dependency_count = 0

@@ -6,6 +6,8 @@ Status: current as of 2026-12-16.
 
 **Landed (2026-12-16):** S2 Script runtime. New runtime module `Modules/BF_Graph` with `BF_Graph.toml`, module IDENTITY (`Runtime`, `Scripting`) and an enabled entry in `Project/config/project.toml`; it imports only Core and never BF_UI/CalcUI. `graph.odin` owns the GUI-free graph document and values, `parse.odin` reads the CalcUI `.bgraph` text (`version=1`, nodes/ports/configs/wires, tolerant of unknown node types), `catalog.odin` registers the 78 Script definitions explicitly through `Graph_Catalog` (lazy heap-backed init behind a mutex, no `@(init)` globals) with all flow, variable, input, math/logic/vector, Output and host-effect evaluations, and `runtime.odin` runs instances with Begin Play/Tick/Event/Interact/Run Once entry dispatch, persistent variables and node state, Return, step budget, data-cycle/execution-depth/type/missing-value/unknown-type diagnostics, a bounded execution trace, optional host-interface hooks for S3, and `Runtime_Run_Auto` by revision. Tests in `tests_runtime.odin` (added to `Project/rbs/test_runner.odin`) cover the catalog, Branch/Sequence/Do Once/Gate/Flip Flop, For/While loops, variables and instance isolation, step budget, data cycle, missing value, type mismatch, depth limit, auto-run revision skipping, all entry kinds, `.bgraph` parsing and unknown node types; the module also builds as a DLL in Debug and Release without the editor. Host bridge and ECS remain S3.
 
+**Landed (2026-12-16):** A1a Animation/Rig catalogs, compiler and editor graph panels. `Modules/BF_Graph/animation_catalog.odin` defines the shared Animation and Rig catalogs (Animation state machine/states/transitions, clips/poses/cached poses, 1D/2D/bool/layer/additive blends and samples, pose graph, root motion, events, sync groups/phase, curves/attributes/morphs/parameters, Rig pose I/O/transforms/IK/aim/secondary/queries/limits plus shared constants/math/vector/quaternion helpers) with explicit lazy `Animation_Catalog`/`Animation_Catalog_Shutdown`, `Graph_Add_Anim_Node` and `Animation_Type_Compatible`; `graph.odin`/`parse.odin` now retain `meta` rows (`Graph_Get_Metadata`, `Graph_Set_Metadata`, `Graph_Parse_Text`). `Modules/BF_Graph/animation_compiler.odin` compiles `.bgraph` to the versioned `Compiled_Program` (node/link, state/transition, typed parameter, clip name+stable id, event, sync group, cached pose, curve/attribute/morph channel, chain, bone mask, query, and embedded/shared Rig subprogram tables) with deterministic topological ordering and node-anchored diagnostics for invalid kind, unknown/unsupported/`cpu_preview_only` nodes, invalid wires, missing inputs, type mismatches, data cycles, missing/multiple sinks, missing/none/duplicate default states, invalid transitions, duplicate/unreachable states, invalid/unresolved clips/bones/rigs, recursive or wrong-kind rigs, duplicate/unknown cached poses, sync leader/group errors, parameter type conflicts, invalid configs/events/channels and budgets; invalid graphs produce no program. `Core/animation_service.odin` appends typed parameters, root motion, event polling, montage commands, character state and replication snapshot ABI/helpers (v2), and `Core/Editor/preview_viewport.odin` adds the preview viewport service ABI types/helpers (no provider yet). New editor-only `Extensions/BF_Editor_Anim` registers Animation Graph and Rig Graph `.Center` panels built from the BF_Graph catalog descriptors, saves/loads under `assets/graphs/animation/` and `assets/graphs/rig/`, and validates the live graph through `BF_Graph.Compile_Graph` (with a Rig file resolver) logging node-anchored diagnostics. Tests in `BF_Graph/tests_animation_compile.odin` cover the catalogs, valid locomotion graph with bool transition/1D blend/Pose Graph Look At rig, clip identity by name, metadata, and the validation diagnostics; `BF_Editor_Anim/tests_anim_graph.odin` covers kind filtering, panel/round-trip catalog parity, save/load/validate through CalcUI and the embedded Look At rig. Preview actor/viewport providers, external UI textures, the Animation Player panel and embedded previews remain A1b.
+
 **Landed (2026-12-16):** S3 Script host bridge and ECS. `Core/Schema/component_schema.odin` registers the authored `script` component (`graph_path` string) for the inspector, `.blevel` persistence and the ECS SDK. `Modules/BF_ECS/Script.odin` adds `Script_World_State` to `World`, per-entity `Script_Instance` records behind a stable `Script_Instance_Handle`, the `ECS.Script` Update/Game system ticking instances in stable entity order (sorted by entity id), activation with `Runtime_Begin_Play` on first tick, deactivation on component removal/entity destroy (deferred when a script destroys its own entity) and `.bgraph` size/mtime revision reloads (0.25 s poll or `world_script_poll_reloads`; a path change reactivates). The single `BF_Graph.Host_Interface` is implemented as Host API v1: terminal log, transform read/write (`self`/`owner` or spawn token, Euler radians), archetype/model spawn with token output, token destroy and material-parameter storage queryable through `world_script_material_parameter_get` (renderer shader binding is not wired yet). `BF_ECS` declares a `BF_Graph` dependency. Tests in `BF_ECS/tests_script.odin` cover activation, spawn/move/log host effects, reload with a stable instance handle, removal stopping the instance, spawn/destroy cleanup and material-parameter recording.
 
 Node-graph authoring is landed for the dataflow families (Terrain, Terrain Material,
@@ -23,8 +25,8 @@ graph, Pose (Rig) graph, and the character entity contract.
 | `Terrain Material` | `Extensions/BF_Editor_Level/Material_Graph.odin`, `Material_Lowering.odin`, `Shared/Shader_Graph/` | Landed: catalog with channel-splitting pins, graph metadata (`atlas`, `virtual`), lowers to `shader_graph` IR and emits terrain and depth GLSL applied through the renderer; panel `.Center` (`default_on = false`); tests in `tests_tools.odin` and `tests_components.odin` |
 | `PCG` | `Extensions/BF_Editor_Level/PCG*.odin` | Landed: deterministic point kernel, point-set registry, seeded RNG, terrain/splat/spline sampling, filters, scatter, asset selection, generators and preview jobs, commit/undo/overrides, bake; `.bgraph` under `assets/graphs/pcg/`; owned by `Plans/pcg-plan.md` |
 | `Script` | `Extensions/BF_Editor_Level/Script_Graph.odin`, `Modules/BF_Graph/`, `Modules/BF_ECS/Script.odin` | Landed (authoring + runtime + ECS): `Script` execution kind, blueprint-derived catalog plus v1 host effects, kind-filtered palette, `.bgraph` save/load under `assets/graphs/script/`, `.Center` panel (`default_on = false`), tests in `tests_script.odin`. Runtime VM in `BF_Graph` (GUI-free document/parser, explicit catalog registration, entries/variables/node state/guards/result+trace, `Runtime_Run_Auto`) with tests in `tests_runtime.odin`. Host API v1 (`Host_Interface`) and the `script` component + `ECS.Script` system in `BF_ECS` (stable entity order, activation/deactivation, revision reload, transform/spawn/destroy/log/material-param host effects) with tests in `BF_ECS/tests_script.odin` |
-| `Animation` | `BF_GPU` runtime; no authoring | GPU runtime landed as a fixed v0 program (below). No animation graph asset, compiler, runtime graph service or editor tool yet |
-| `Rig` (pose graph) | none | Not started. Pose graph is the Control Rig-style procedural layer; it can run standalone or inline through a `Pose Graph` node inside an Animation graph |
+| `Animation` | `BF_Graph` compiler + `Extensions/BF_Editor_Anim/Animation_Graph.odin`; `BF_GPU` runtime | A1a landed: shared catalog, versioned `.bgraph` compiler/validator, Animation Graph `.Center` panel and `assets/graphs/animation/` save/load; tests in `tests_animation_compile.odin` and `tests_anim_graph.odin`. GPU graph evaluation and the runtime service provider remain A2; preview viewports/player remain A1b |
+| `Rig` (pose graph) | `BF_Graph` compiler + `Extensions/BF_Editor_Anim/Animation_Graph.odin`; GPU runtime A3 | A1a landed: Rig catalog, standalone compiler/validator, Rig Graph `.Center` panel, `assets/graphs/rig/` save/load and Pose Graph subprogram embedding; GPU pose runtime remains A3; preview viewports remain A1b |
 
 Dataflow graphs never run at runtime. Animation runtime lives in `BF_GPU`:
 `Gpu_Skin.odin`, `Gpu_Anim.odin`, `Skin_Loader.odin`, `Vk_Skin.odin`,
@@ -78,7 +80,7 @@ Dataflow graphs never run at runtime. Animation runtime lives in `BF_GPU`:
     the CCDemo WIP derive animation parameters from transform deltas.
   - `Gpu_Anim_Graph` is a fixed v0 backend (4 states, 8 transitions, 16 nodes,
     2 parameters) and must not cap authored graphs.
-- No `BF_Editor_Anim` extension or `BF_Anim` runtime module exists yet.
+- A1a now has the `BF_Editor_Anim` editor extension (Animation Graph and Rig Graph panels) and the `BF_Graph` Animation/Rig catalogs + compiler. There is still no `BF_Anim` runtime module or BF_GPU provider for preview actors/viewports.
 
 ### 1.3 Character entity today (CCDemo/CH36 WIP)
 
@@ -787,7 +789,15 @@ The remaining S3 text is kept as the original scope record.
 - A sample script spawns/moves an entity and logs to the terminal in Debug; removing
   the component stops the instance; editing the graph reloads without a restart.
 
-### A1 - Animation and Rig catalogs, compiler and editor panels
+### A1a - Animation and Rig catalogs, compiler and editor graph panels (landed 2026-12-16)
+
+Landed in `Modules/BF_Graph/animation_catalog.odin`, `animation_compiler.odin`,
+`graph.odin`, `parse.odin`, `tests_animation_compile.odin`,
+`Extensions/BF_Editor_Anim/` (`Mod.odin`, `Animation_Graph.odin`,
+`tests_anim_graph.odin`) and the Core append-only additions in
+`Core/animation_service.odin` / `Core/Editor/preview_viewport.odin`; see the
+landed note at the top. The catalog/compiler/editor-panel scope below is kept as
+the original record; the remaining preview/player scope is A1b.
 
 **Tasks.**
 - Add the `Animation` and `Rig` catalogs and `.bgraph` kinds; implement the shared
@@ -804,21 +814,42 @@ The remaining S3 text is kept as the original scope record.
 - Compile `.bgraph` to the versioned GPU program (node/state/parameter/clip/root/
   event/sync/curve/attribute/morph side tables, inline or referenced Rig
   subprograms); validate as in section 3.5.
-- Register the Animation Graph and Animation Player panels in `BF_Editor_Anim` as
-  `.Center` tabs with embedded preview viewports (section 3.8).
+- Register the Animation Graph panel in `BF_Editor_Anim` as a `.Center` tab;
+  the Animation Player panel and embedded preview viewports are A1b.
 - Save/load under `assets/graphs/animation/` and `assets/graphs/rig/`.
 
 **Acceptance.**
 - A 2-state locomotion graph with a bool transition, a 1D blend and a Look At pose
   graph node compiles, saves, reloads and validates; invalid graphs produce
-  node-anchored diagnostics and are not applied.
+  node-anchored diagnostics and are not applied. (Landed in the A1a tests.)
 - Clip references are names/ids; adding a clip to the project does not break a
-  saved graph.
-- A Rig graph previews standalone and through a `Pose Graph` node; `cpu_preview_only`
-  nodes are flagged on runtime graphs.
+  saved graph. (Landed: names are stored with optional resolved stable ids.)
+- A Rig graph compiles standalone and through a `Pose Graph` node; `cpu_preview_only`
+  nodes are flagged on runtime graphs. (Landed; preview rendering moved to A1b.)
 - The Animation Graph panel and Animation Player panel each render an embedded
   3D preview independently of the main Viewport and of each other; resizing or
-  hiding a panel correctly refreshes/passes the external UI texture handle.
+  hiding a panel correctly refreshes/passes the external UI texture handle. (A1b)
+
+### A1b - Preview actors, preview viewports, external UI textures and Animation Player panel
+
+**Tasks.**
+- Implement the `BF_GPU.PreviewActors` provider and the
+  `Preview_Viewport_Service_ABI` provider registered as
+  `BF_GPU.PreviewViewports` (offscreen target, camera, actor, bounded visible
+  viewports, texture handle), and the append-only UI external GPU-texture
+  binding needed for CalcUI panels to embed preview targets.
+- Add the Animation Player panel in `BF_Editor_Anim` as a `.Center` tab with
+  playback/scrubbing/root-motion controls and its own embedded preview viewport;
+  add the embedded preview viewport to the Animation/Rig graph panels.
+- Wire asset-DB clip/bone resolution into the editor validation path and add
+  skeleton binding metadata editing.
+
+**Acceptance.**
+- The Animation Graph/Rig Graph panels and Animation Player panel each render an
+  independent embedded 3D preview without touching the map Viewport; resizing or
+  hiding a panel refreshes/parks the external UI texture handle.
+- Preview actors and live entities share the animation service path and the
+  compiled Rig/Animation programs.
 
 ### A2 - GPU animation pipeline and runtime service
 
@@ -1078,7 +1109,10 @@ Existing gates for the landed dataflow graphs and runtime:
 Gates for the remaining work:
 
 3. `odin check` new modules/extensions and `./rune test` covers the Script VM,
-   graph compiler, GPU lowering tests and character components.
+   graph compiler, GPU lowering tests and character components. A1a shipped
+   `BF_Graph` animation compiler tests and `BF_Editor_Anim` graph-panel tests;
+   `odin check Engine/src/Extensions/BF_Editor_Anim -no-entry-point` and
+   `./rune build EDITOR` pass.
 4. Editor smoke: open, edit, save and reopen Script, Animation and Rig fixtures;
    exec pins hidden in dataflow kinds; cycles refused; unknown types round-trip.
 5. Script: sample graph runs in Debug and Release, logs and moves an entity; budget
