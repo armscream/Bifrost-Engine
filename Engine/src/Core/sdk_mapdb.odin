@@ -80,6 +80,16 @@ Map_DB_Light :: struct {
 	casts_shadow: bool,
 }
 
+// Editable entity state exposed to the editor. Visibility/active map onto
+// Spatial_State flags (and Render_Model.Visible/Hidden); Static maps onto
+// Render_Model.Static/Dynamic for entities with a render model.
+Map_DB_Entity_Flag :: enum u8 {
+	Visible,
+	Enabled,
+	Static,
+}
+Map_DB_Entity_Flags :: bit_set[Map_DB_Entity_Flag; u8]
+
 // Map_DB_Entity_Desc is the editor-facing request for a new entity.
 // `parent` is an entity_index, not a document slot. `add_entity` owns
 // a clone of `name`; the caller keeps its slice alive only for the call.
@@ -163,6 +173,10 @@ Map_DB_Entity_Info :: struct {
 	// document like `name`.
 	archetype:        [^]u8,
 	archetype_length: u32,
+
+	// Visibility, active/enabled and static state, derived from Spatial_State
+	// and Render_Model flags.
+	flags:            Map_DB_Entity_Flags,
 }
 
 Map_DB_String_Info :: struct {
@@ -408,6 +422,19 @@ Map_DB_Service_ABI :: struct {
 	travel_status:   proc(out: ^Map_Travel_Status_Info) -> bool,
 	travel_cancel:   proc() -> Map_DB_Service_Result,
 	travel_swap:     proc() -> Map_DB_Service_Result,
+
+	// Editor visibility/active/static flags. Appended to keep offsets valid.
+	set_entity_flags: proc(entity_index: u32, flags: Map_DB_Entity_Flags) -> Map_DB_Service_Result,
+
+	// pick_ray_all fills up to `capacity` entity indices nearest-first along the
+	// ray and returns the total candidate count (may exceed capacity).
+	pick_ray_all: proc(
+		origin: [3]f32,
+		direction: [3]f32,
+		max_distance: f32,
+		out: [^]u32,
+		capacity: u32,
+	) -> u32,
 }
 
 // map_db_service resolves the BF_MapDB.Service handle from the
@@ -786,6 +813,31 @@ engine_mapdb_pick_ray :: proc(
 	svc := map_db_service()
 	if svc == nil do return 0, false
 	return svc.pick_ray(origin, direction, max_distance)
+}
+
+// engine_mapdb_pick_ray_all fills `out` with visible entity candidates along the
+// ray, nearest first, and returns the total count.
+engine_mapdb_pick_ray_all :: proc(
+	origin: [3]f32,
+	direction: [3]f32,
+	max_distance: f32,
+	out: [^]u32,
+	capacity: u32,
+) -> u32 {
+	svc := map_db_service()
+	if svc == nil || svc.pick_ray_all == nil do return 0
+	return svc.pick_ray_all(origin, direction, max_distance, out, capacity)
+}
+
+// engine_mapdb_set_entity_flags replaces the entity's editable visible/
+// enabled/static state and marks its chunk for reconciliation.
+engine_mapdb_set_entity_flags :: proc(
+	entity_index: u32,
+	flags: Map_DB_Entity_Flags,
+) -> Map_DB_Service_Result {
+	svc := map_db_service()
+	if svc == nil || svc.set_entity_flags == nil do return Map_DB_Service_Result{error = .Service_Missing}
+	return svc.set_entity_flags(entity_index, flags)
 }
 
 // engine_mapdb_roots writes the entity indices without a parent into `out` and
