@@ -7,7 +7,9 @@
 **UI:** `Engine/src/Modules/BF_UI` (module) + vendored CalcUI
 **Status:** current as of 2026-12-16.
 
-**Landed (2026-12-16, latest):** Placement completion, spline offsets, socket gizmo snapping and Inspector units - `BF_Editor/browser.odin` adds an Asset Browser placement row: dropped `.bmodel` entries ray-march the active terrain through the Level Authoring Service (`editor_ray_terrain_sampled`, terrain-normal aligned rotation), array placement creates 1..64 copies along +X at a configurable spacing under one grouped add undo, and Replace swaps the selected entity's render model in place through the authored schema path while preserving its transform. `BF_Editor/selection.odin` labels transform rows with units (`Position (m)`, `Rotation (quat XYZW)` / `Rotation (deg)`, `Scale (x)`) and names LOD threshold units. `BF_Editor_Level` adds an `Offset Spline` field/button using the spline offset kernel under spline undo, and socket gizmo snapping (`level_socket_snap_point_adjust`, Sockets section toggle/radius) for spline point, prefab instance and PCG generator translation drags on the shared gizmo. Headless tests cover terrain ray marching, normal alignment, rotation labels and socket point snapping; `BF_Editor` passes 33 tests and `BF_Editor_Level` passes 232 tests.
+**Landed (2026-12-16, latest):** Spline branch networks - `BF_Editor_Level` adds persisted `LEVEL_SPLINE_BRANCH` links in additive `.blevel` section 22 (`SPLINE_BRANCHES`), with stable branch IDs and two spline/point anchors that weld in world space across world/local splines. The Splines section exposes `Branch Spline from Point` (new spline attached to the selected point), `Connect Point to Nearest` (welds the selected point to the nearest other-spline point within a configurable connect radius), `Disconnect Point`, `Sync Branch Network` and a branch status label, all under atomic spline+branch snapshot undo. Point moves, transforms, offsets, terrain/mesh snaps, reverse, split, join and point/spline deletion propagate and remap or prune branch anchors; connected networks are traversable through `level_spline_branch_collect_network` and drawn with junction markers on overlay line layer 1. Validation checks branch IDs, missing owner splines, out-of-range points, self/duplicate links and unwelded endpoint gaps. Headless tests cover branch kernel/traversal/propagation, authoring/connect/disconnect undo, remap/join/split/delete undo, `.blevel` round-trip and validation; `BF_Editor_Level` passes 237 tests.
+
+**Landed (2026-12-16, earlier):** Placement completion, spline offsets, socket gizmo snapping and Inspector units - `BF_Editor/browser.odin` adds an Asset Browser placement row: dropped `.bmodel` entries ray-march the active terrain through the Level Authoring Service (`editor_ray_terrain_sampled`, terrain-normal aligned rotation), array placement creates 1..64 copies along +X at a configurable spacing under one grouped add undo, and Replace swaps the selected entity's render model in place through the authored schema path while preserving its transform. `BF_Editor/selection.odin` labels transform rows with units (`Position (m)`, `Rotation (quat XYZW)` / `Rotation (deg)`, `Scale (x)`) and names LOD threshold units. `BF_Editor_Level` adds an `Offset Spline` field/button using the spline offset kernel under spline undo, and socket gizmo snapping (`level_socket_snap_point_adjust`, Sockets section toggle/radius) for spline point, prefab instance and PCG generator translation drags on the shared gizmo. Headless tests cover terrain ray marching, normal alignment, rotation labels and socket point snapping; `BF_Editor` passes 33 tests and `BF_Editor_Level` passes 232 tests.
 
 **Landed (2026-12-16, earlier):** Spline terrain modes/splat painting and terrain lifecycle undo — `Spline_Terrain.odin` adds `LEVEL_SPLINE_TERRAIN_MODE` (`Flatten`/`Raise`/`Carve`) through `level_spline_apply_terrain` (one-way raise/carve toward the spline profile, preserving surface softness and delta invariants) and `level_spline_paint_splat` deterministic corridor splat painting with the same width falloff and dithering; the Splines section exposes a terrain mode combo, `Apply Spline to Terrain`, a splat layer id field and `Paint Splat to Spline` under terrain/splat undo. `Document.odin` adds deep region snapshots (`LEVEL_TERRAIN_DOC_SNAPSHOT`, bounded by `LEVEL_TERRAIN_UNDO_STATE_MAX_BYTES`, reusing matching MapDB nodes) and `Undo.odin` adds `LEVEL_UNDO_TERRAIN_STATE`; New Blank Terrain, Add/Remove/Duplicate/Resize Region and Delete Terrain now push grouped snapshot undo commands. Headless tests cover raise/carve one-way behavior, splat corridor painting and region duplicate/resize/delete/add undo-redo; `BF_Editor_Level` passes 231 tests.
 
@@ -239,7 +241,7 @@ greenfield "Level Editing Extension" or a new "Level Authoring SDK".
 | Editor shell | `BF_Editor` module. Docks panels, owns camera, selection, Inspector, Viewport, Asset Browser, Folder Tree, Terminal and Play. | Level authoring is an extension of this, not a replacement. |
 | Extension API | `Core/editor_extension.odin` (v21): `add_tool`, dialog routing, log, viewport rect/pointer/active and per-index `viewport_count` / `viewport_info`, one external gizmo target, one viewport pick provider and one viewport press handler, entity select/add/place/delete/duplicate, a level-sidecar IO handler, an external undo-command bridge (`push_external_command` / `drop_external_commands`), `add_hotkey` / `remove_hotkey`, `set_preview_mode` / `preview_mode`, `frame_bounds`, `set_camera_pose`, `focus_inspector_component` / `focus_inspector_system`, `set_cancel_handler`, `refresh_asset_browser` and `set_asset_drop_handler` (v21). | Split panes still need per-index pick/gizmo/icon providers; the renderer has one scene pass. The host places `.bmodel` tiles itself and forwards other browser drops (currently `.bprefab`) to the registered extension handler. |
 | Level document | `BF_MapDB` `.bmap`: entities, assets, chunks, lights, hierarchy, entity assets, terrain, paged terrain tiles and post overrides. Sections are additive. | This is the current level document. Authoring still lives in `.blevel`. |
-| Extension data | `BF_Editor_Level` owns terrain regions (with authored names in `.blevel` section 14 `REGION_META`), splat, deformation deltas, surface rules, post override, `LEVEL_SURFACE`/`LEVEL_BRUSH`, splines, PCG generators, prefab instances, sockets, layers, decal records, graph state, and `.bgraph` files. `.blevel` has sections for doc, terrain, splat, brushes, regions, terrain-extra, post, terrain-meta, brush flags, splines (section 10), PCG generators (section 11), PCG generator extras (section 12: model asset references and committed entity mapping), prefab instances (section 13: source path, placement transform and stable-ID ↔ entity mapping), region names (section 14), brush face records (section 15 `BRUSH_FACES`), authored decals (section 16 `DECALS`), PCG manual overrides (section 17 `PCG_OVERRIDES`), `.slayer` paths (section 18 `SPLAT_LAYERS`), sockets (section 19 `SOCKETS`: owner, local frame, category/tags, connection rules and limits) and layers (section 20 `LAYERS`: visibility/lock flags and authoring-object membership); additive section 21 (`PREFAB_OVERRIDES`) stores instance-local sparse prefab overrides aligned with `PREFABS`. Brushes store per-brush texture, hidden state and per-face materials/UVs, splines store transform/flags/points/tangents/width/roll/tags, generators store graph path/version, input refs, assets, seed, bounds, output policy, source hash, status, committed mappings and transform overrides, instances store root flags for spawned entities and instance-local overrides, and decals store position/radius/normal/depth/strength/shoulder. | Generator previews/jobs are transient; `.Bake_Assets` writes deterministic `pcg/{meshes,models}/pcg_<id>` cooked outputs. Decals persist and replay from `.blevel`; the renderer layer itself is still transient. Layers cover authoring objects only, not MapDB entities. |
+| Extension data | `BF_Editor_Level` owns terrain regions (with authored names in `.blevel` section 14 `REGION_META`), splat, deformation deltas, surface rules, post override, `LEVEL_SURFACE`/`LEVEL_BRUSH`, splines (plus branch links), PCG generators, prefab instances, sockets, layers, decal records, graph state, and `.bgraph` files. `.blevel` has sections for doc, terrain, splat, brushes, regions, terrain-extra, post, terrain-meta, brush flags, splines (section 10), PCG generators (section 11), PCG generator extras (section 12: model asset references and committed entity mapping), prefab instances (section 13: source path, placement transform and stable-ID ↔ entity mapping), region names (section 14), brush face records (section 15 `BRUSH_FACES`), authored decals (section 16 `DECALS`), PCG manual overrides (section 17 `PCG_OVERRIDES`), `.slayer` paths (section 18 `SPLAT_LAYERS`), sockets (section 19 `SOCKETS`: owner, local frame, category/tags, connection rules and limits), layers (section 20 `LAYERS`: visibility/lock flags and authoring-object membership), additive section 21 (`PREFAB_OVERRIDES` storing instance-local sparse prefab overrides aligned with `PREFABS`) and section 22 (`SPLINE_BRANCHES`: stable branch IDs linking two spline/point anchors). Brushes store per-brush texture, hidden state and per-face materials/UVs, splines store transform/flags/points/tangents/width/roll/tags with welded branch links, generators store graph path/version, input refs, assets, seed, bounds, output policy, source hash, status, committed mappings and transform overrides, instances store root flags for spawned entities and instance-local overrides, and decals store position/radius/normal/depth/strength/shoulder. | Generator previews/jobs are transient; `.Bake_Assets` writes deterministic `pcg/{meshes,models}/pcg_<id>` cooked outputs. Decals persist and replay from `.blevel`; the renderer layer itself is still transient. Layers cover authoring objects only, not MapDB entities. |
 | Foliage generator | `BF_Foliage` extension: tool-local `.bspecies` species presets, deterministic skeleton/geometry/LOD generation (full/cards/hybrid leaf representations), static and skeletal output through `Tools/asset_cook`, a Foliage Generator panel and map-free main-viewport preview on overlay mesh/line layer 3. | Species stay out of `.blevel`, MapDB, the asset DB and PCG; PCG handles distribution through baked `Asset_ID` assets. |
 | Terrain | Heightfield with multiple regions (active-region selector, rename, duplicate and resize in the panel), tiled/paged generation and async build, sculpt via deterministic deltas with seeded noise/Squash rim/depth cap and per-layer surface rules, splat layers with resolution resize/invert, heightmap/graph sources, material `.bmat` + material graph bind/unbind, physics heightfield collider toggle/status, persistent micro-decal authoring (radius/depth/strength/shoulder, Track Drag, undo, `.blevel` replay), auto-LOD. Methods in `Document.odin`: Default (grid), Voxel, Marching_Cubes, Dual_Contour; only Default is implemented. | There is no RTIN module. Remaining authoring UI gaps are catalogued in §21.3. |
 | Brushes | `LEVEL_BRUSH` stores primitives / convex planes, a per-brush `texture` string and a persisted `hidden` flag; `LEVEL_BRUSH_FACE` records stable face IDs, local-space loops, materials and planar UV axes/scale/rotation/offset/flags in `.blevel` section 15 (`BRUSH_FACES`). `Brush.odin` derives world-space vertices, edges and faces, implements plane clip/split, convex subtract, convex union/intersect with diagnostics, hollow into convex wall pieces, a Convex pyramid primitive, `level_brush_from_planes` and result recentring, with headless tests. `Brush_Edit.odin` adds face push/pull (extrude/inset), vertex and edge translation (plane solve first, convex hull fallback for non-planar results), edge bevels, edge split and edge bridge with diagnostics; `Brush_Mesh.odin` tessellates brushes with per-face material/UV grouping and bakes `.bmesh`/`.bmodel` plus convex `.bcol` colliders through `Tools/asset_cook`. Panel can add Box/Cylinder/Stairs/Convex, with configurable cylinder sides and stair steps, edits one selected brush's numeric position/rotation/size/param, material key, selected face material/UV data, face offset/extrude/inset, vertex position, edge bevel, edge split/bridge and mesh bake with coalesced or grouped undo, duplicates selected brushes with new stable IDs, clips by a world axis/offset plane, subtracts/union/intersects selected brushes, hollows selected brushes, toggles visibility and toggles wireframe/solid previews. Scene Hierarchy supports Shift/Ctrl brush multi-select, the shared gizmo translates/rotates/scales the selection about its centroid, and multi-brush delete is undoable. Geometry mode ray-picks brushes in the viewport (Shift add, Ctrl toggle), drags the selection in the camera plane under one grouped undo command with grid/vertex snapping, and draws vertex/edge-midpoint handles on the single selected brush that can be picked and dragged with grid snapping under grouped undo. | The level build pipeline is still pending. `Brush_Ops.odin` and the Geometry panel add mirrored and linear-array brush copies under grouped undo. |
@@ -368,7 +370,7 @@ identity of a generated item.
 
 - `BF_MapDB` continues to own entities in `.bmap`.
 - `BF_Editor_Level` writes a versioned `.blevel` next to the `.bmap`.
-- `.blevel` currently has sections 1–21: document ID state (`DOC`), active-region terrain
+- `.blevel` currently has sections 1–22: document ID state (`DOC`), active-region terrain
   (`TERRAIN`), splat (`SPLAT`), brushes with per-brush texture (`BRUSHES`), extra terrain
   regions (`REGIONS`), region metadata/brush sequence/surface rules/base heights
   (`TERRAIN_EXTRA`), per-level post override (`POST`), paged tiled-region metadata
@@ -382,8 +384,9 @@ identity of a generated item.
   (`PCG_OVERRIDES`: stable point ID and position/rotation/scale, aligned with
   `PCG_GENERATORS`), owned `.slayer` paths (`SPLAT_LAYERS`), authored socket frames and
   rules (`SOCKETS`), editor-only layers (`LAYERS`: visibility/lock flags and
-  membership) and additive instance-local prefab overrides (`PREFAB_OVERRIDES`,
-  aligned with `PREFABS` order). Further editor-only flags go in new sections; do not append fields to
+  membership), additive instance-local prefab overrides (`PREFAB_OVERRIDES`,
+  aligned with `PREFABS` order) and spline branch links (`SPLINE_BRANCHES`: stable
+  branch ID plus two welded spline/point anchors). Further editor-only flags go in new sections; do not append fields to
   existing sections without a version bump.
 - Generator and prefab objects are authoring records in `.blevel`; they are not MapDB anchor
   entities. The level extension merges them into its Hierarchy tab for selection and
@@ -655,7 +658,9 @@ defines the `Level_Spline_Sample` value type; there is no spline query in the Co
 - Control points with position, in/out tangents, tangent mode and per-point width/roll.
 - Optional tags/attributes.
 - Persisted in `.blevel` (`SPLINES`, section 10).
-- Branching/connected networks are a later feature.
+- Branching/connected networks: persisted branch links (`LEVEL_SPLINE_BRANCH`,
+  `SPLINE_BRANCHES`, section 22) with stable IDs and two spline/point anchors welded in
+  world space across world/local splines.
 
 ### Authoring
 
@@ -663,10 +668,14 @@ defines the `Level_Spline_Sample` value type; there is no spline query in the Co
 - [done] Snap to active terrain surface; mesh snapping landed through
   `level_spline_snap_point_to_mesh` (closest point on visible brush surfaces, Stairs by
   step boxes) with the `Snap Point to Brush Mesh` control and radius field.
-  Branching/connected networks remain future work.
 - [done] Reverse, duplicate, split/join and offset UI (`Offset spline` fields under spline
-  undo); branching/connected networks remain future work.
-- [done] Draw through overlay line layer 1 (curve, tangent handles, point markers).
+  undo).
+- [done] Branching/connected networks: `Branch Spline from Point`, `Connect Point to
+  Nearest`, `Disconnect Point`, `Sync Branch Network` and branch status in the Splines
+  section; point/transform/offset/snap edits propagate welded anchors through the branch
+  graph, reverse/split/join remap point indices, and point/spline deletion prunes links.
+- [done] Draw through overlay line layer 1 (curve, tangent handles, point markers and
+  branch junction markers).
 - [done] Keep spline selection in the level extension. The external gizmo moves/rotates/
   scales the selected point or whole spline under one coalesced undo command; multi-point
   group selection is not yet exposed.
@@ -1026,7 +1035,7 @@ Do not describe collision/LOD/streaming generation as if it already exists.
   linear array copies along a world axis; Geometry panel controls create fresh stable IDs
   under grouped add-many undo, with headless tests.
 
-### Phase 4 — Splines [mostly done]
+### Phase 4 — Splines [done]
 
 - [done] Data model, `.blevel` persistence (`SPLINES` section 10), sampling API.
 - [done] Point/tangent editing, extension-local selection/gizmo and overlay line layer 1.
@@ -1041,7 +1050,11 @@ Do not describe collision/LOD/streaming generation as if it already exists.
   parent object ID, label and tags fields under the coalesced spline edit session.
 - [done] Mesh snapping via closest-point queries on visible brush surfaces, with the
   Splines section mesh snap radius control.
-- Remaining spline work: branching/connected networks.
+- [done] Branching/connected networks: persisted branch links in `.blevel` section 22
+  (`SPLINE_BRANCHES`), `Branch Spline from Point`, `Connect Point to Nearest`,
+  `Disconnect Point`, `Sync Branch Network`, welded anchors that propagate through
+  transforms/offsets/snaps and remap or prune on reverse/split/join/delete, junction
+  overlay markers, network traversal helper and validation checks.
 
 ### Phase 5 — Landscape persistence and tools [mostly done]
 
@@ -1245,6 +1258,9 @@ Remaining (detailed in §21):
   stamp/clear/track drags are undoable.
 - Splines are editable, persisted and samplable inside the level extension (PCG calls the
   sampling API directly).
+- Spline branch links persist with stable IDs, weld connected points across world/local
+  splines, propagate connected edits, remap/prune on spline topology changes, draw junction
+  markers and validate references and endpoint gaps.
 - PCG generators persist, appear in the level hierarchy, preview without mutating committed
   output, and commit with stable IDs, a stable-ID ↔ entity mapping, undoable entity
   create/remove records and persisted manual override records; one `Editor_Job` runs per
@@ -1300,20 +1316,16 @@ Remaining:
    instance-local UI covers only those three kinds.
 4. Editor UX completion — remaining tooltips, hotkeys, panel controls, Inspector, object
    icons and split viewports. Tracked in §21.
-5. Spline authoring completion — only branching/connected networks remain (mesh snapping,
-   split/join, offset UI, local transform/parent/tags UI and multi-point group selection
-   landed; spline-driven terrain flatten/raise/carve modes and splat painting landed in
-   Phase 5).
-6. PCG completion — `parallel_for` point batching and per-point asset preview
+5. PCG completion — `parallel_for` point batching and per-point asset preview
    thumbnails (asset baking landed).
-7. Foliage polish — automatic Asset Browser refresh after bake landed; additional
+6. Foliage polish — automatic Asset Browser refresh after bake landed; additional
    authoring controls tracked in `Plans/foliage-generator-plan.md`.
-8. Decal polish — persisted records cover the active terrain's renderer-owned decal layer;
+7. Decal polish — persisted records cover the active terrain's renderer-owned decal layer;
    per-region decal layers and textured decals remain.
-9. Socket completion — viewport/gizmo snapping landed for brush drags and
+8. Socket completion — viewport/gizmo snapping landed for brush drags and
    spline/prefab/generator translation drags; PCG assembly consumption of authored sockets
    remains.
-10. Layers on MapDB entities and isolate/hide of entities need a renderer visibility path.
+9. Layers on MapDB entities and isolate/hide of entities need a renderer visibility path.
 
 ## 21. Editor UX remaining work
 
