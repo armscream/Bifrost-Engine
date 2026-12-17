@@ -1,0 +1,32 @@
+api_version = 1
+name = "BF_Ballistics"
+component_kind = "Plugin"
+type = "Physics"
+version = { major = 0, minor = 0, patch = 1 }
+author = "armscream"
+description = "Optional ballistics plugin: profiles, armor materials, spread groups, penetration/ricochet, explosions and events."
+flags = ["Runtime", "Provides_Service"]
+capabilities = ["Physics", "Custom"]
+dependency_count = 3
+
+[[dependencies]]
+name = "BF_Box3D_Physics"
+min_version = { major = 0, minor = 0, patch = 1 }
+max_version = { major = 9, minor = 9, patch = 9 }
+has_min_version = true
+has_max_version = true
+optional = false
+[[dependencies]]
+name = "BF_ECS"
+min_version = { major = 0, minor = 0, patch = 1 }
+max_version = { major = 9, minor = 9, patch = 9 }
+has_min_version = true
+has_max_version = true
+optional = false
+[[dependencies]]
+name = "BF_REP"
+min_version = { major = 0, minor = 0, patch = 1 }
+max_version = { major = 9, minor = 9, patch = 9 }
+has_min_version = true
+has_max_version = true
+optional = true

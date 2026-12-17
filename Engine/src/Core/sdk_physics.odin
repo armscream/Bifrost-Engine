@@ -14,7 +14,7 @@ import mth "BF_Math"
 PHYSICS_SERVICE_NAME    :: "BF_Box3D_Physics.World"
 // Bumped whenever fields are appended to Physics_Service_ABI. The existing
 // field order is frozen; new entries always go at the end.
-PHYSICS_SERVICE_VERSION :: u32(6)
+PHYSICS_SERVICE_VERSION :: u32(7)
 
 // P0 data-layout and collision caps. These are shared with the cook and editor.
 PHYSICS_MAX_SHAPES_PER_BODY      :: 8
@@ -751,6 +751,10 @@ move_and_slide: proc(
 		out_angular: [^]mth.Vec3,
 		count: u32,
 	) -> u32,
+
+	// Stage 9 gravity readback (append-only) for ballistics/other modules that
+	// need the live world gravity without reaching into the module state.
+	world_gravity: proc() -> mth.Vec3,
 }
 
 @(private)
@@ -1016,6 +1020,18 @@ engine_physics_world_set_gravity :: proc(gravity: mth.Vec3) {
 	svc := physics_service()
 	if svc == nil || svc.world_set_gravity == nil do return
 	svc.world_set_gravity(gravity)
+}
+
+engine_physics_world_gravity :: proc() -> mth.Vec3 {
+	svc := physics_service()
+	if svc == nil || svc.world_gravity == nil do return {0, -9.81, 0}
+	return svc.world_gravity()
+}
+
+// engine_physics_service_abi exposes the cached physics vtable for modules and
+// plugins that query the service on hot paths. Returns nil when unavailable.
+engine_physics_service_abi :: proc() -> ^Physics_Service_ABI {
+	return physics_service()
 }
 
 engine_physics_world_set_paused :: proc(paused: bool) {

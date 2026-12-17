@@ -21,6 +21,7 @@ TEST_PACKAGES := []string {
 	"../../Engine/src/Extensions/BF_Editor_Level",
 	"../../Engine/src/Extensions/BF_Editor_Anim",
 	"../../Engine/src/Extensions/BF_Editor_Physics",
+	"../../Engine/src/Extensions/BF_Editor_Ballistics",
 	"../../Engine/src/Extensions/BF_Foliage",
 	"../../Engine/src/Modules/BF_ENet",
 	"../../Engine/src/Modules/BF_ECS",
@@ -32,6 +33,7 @@ TEST_PACKAGES := []string {
 	"../../Engine/src/Modules/BF_REP",
 	"../../Engine/src/Modules/BF_UI",
 	"../../Engine/src/Modules/BF_Editor",
+	"../../Engine/src/Plugins/BF_Ballistics",
 	"../demo",
 }
 

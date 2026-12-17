@@ -26,10 +26,10 @@ document owns the detailed design; this file owns ordering and acceptance.
 | 6 | Vehicles (`.bvehicle`) and unified flight models (`.bflight`) | Landed |
 | 7 | GPU rig graph/IK/FBIK, physical animation and ragdolls | Landed |
 | 8 | Networking (BF_REP, 100–250 players), replay tab/timeline | Landed |
-| 9 | `BF_Ballistics` plugin: profiles, spread groups, penetration/ricochet | Planned |
+| 9 | `BF_Ballistics` plugin: profiles, spread groups, penetration/ricochet | Landed |
 | 10 | Hardening, benchmarks, SIMD glue loops, docs | Planned |
 
-Stages 0-8 are landed (2026-12-17). Update this table and the stage
+Stages 0-9 are landed (2026-12-17). Update this table and the stage
 checkboxes as later stages land.
 
 ## 2. Dependency graph
@@ -960,13 +960,13 @@ physics service.
 
 ### Definition of done
 
-- [ ] Shotgun cone, circular volley, frontal 180° burst and omni fragmentation
+- [x] Shotgun cone, circular volley, frontal 180° burst and omni fragmentation
       explode all spawn from one API.
-- [ ] Each projectile honours its own feature flags and limits.
-- [ ] Penetration/ricochet/speed-loss results honour `.barmor` data.
-- [ ] Multi-shot groups stay within per-group/global budgets.
-- [ ] Server events replicate seeds, group ids and impacts, not rays.
-- [ ] Editor previews and tunes profiles/materials/patterns.
+- [x] Each projectile honours its own feature flags and limits.
+- [x] Penetration/ricochet/speed-loss results honour `.barmor` data.
+- [x] Multi-shot groups stay within per-group/global budgets.
+- [x] Server events replicate seeds, group ids and impacts, not rays.
+- [x] Editor previews and tunes profiles/materials/patterns.
 
 ### Validation
 
@@ -975,6 +975,62 @@ odin test Engine/src/Plugins/BF_Ballistics
 odin test Engine/src/Extensions/BF_Editor_Ballistics
 odin check Project -no-entry-point
 ```
+
+### Landed notes
+
+- Core SDK v2: `PHYSICS_SERVICE_VERSION` is 7. Appended `world_gravity` to
+  `Physics_Service_ABI` plus `engine_physics_world_gravity` and the cached
+  `engine_physics_service_abi` helper so plugins can read gravity and grab the
+  vtable once. BF_Box3D_Physics mirrors the slot with an offset assert and
+  implements it in `World_Service.odin`. 35 tests green.
+- New `Engine/src/Core/sdk_ballistics.odin`: `BALLISTICS_SERVICE_NAME`,
+  `BALLISTICS_SERVICE_VERSION` 1, projectile/group handles and invalid values,
+  performance/feature/spread/distribution/penetration/drag enums, limits,
+  profile/material/spawn/explosion/event/budget structs, and the append-only
+  `Ballistics_Service_ABI` (trace, spawn, cancel, explode, wind, budget, poll,
+  plus appended step/profile/material/curve/budget-stats/reset/spread-preview
+  slots) with `engine_ballistics_*` wrappers. Appended `Ballistic_Profile` and
+  `Armor_Material` to `Asset_Type`.
+- Shared formats: `Shared/Asset_Formats/bballistic.odin` and `barmor.odin`
+  provide `.bballistic` profile and `.barmor` material containers (view, parse,
+  encode, write, curve sampling, preset feature/limit defaults).
+  `ballistics_assets_test.odin` (3) covers round-trip, bad curve references and
+  material sampling. 30 tests green.
+- `Engine/src/Plugins/BF_Ballistics`: fixed-capacity runtime (2048 projectiles,
+  512 groups, 64 profiles/materials/curves, 2048-event ring) with no Box3D
+  linkage. Profiles and materials resolve through Asset_DB and cache in place;
+  identical curve re-registration dedupes across reloads. Implemented performance
+  presets with per-profile feature/limit overrides, deterministic spread
+  patterns (Single/Cone/Circular/Ring/Hemisphere/Sphere/Grid/Star/Custom),
+  armor/RHA penetration, ricochet and speed loss, budgeted SoA projectile
+  buckets with substeps, and LoS explosions with fragments. Service mirrors the
+  Core ABI with layout asserts. New `tests_ballistics.odin` (6): spread/seeds,
+  spawn/groups/budget/flags, armor/ricochet, explosion LoS/fragments,
+  step/events/cancel, profile/wind resolution.
+- BF_REP: `Ballistics_Replication.odin` defines a 59-byte packed wire event with
+  quantized normals; `rep_ballistics_drain_and_encode` polls the optional
+  service and carries seeds, group ids and impacts while dropping rays and local
+  body/shape/projectile handles. New `tests_ballistics_replication.odin` (2):
+  wire round-trip/short-buffer and batch/seed identity. 80 tests green.
+- Editor (`BF_Editor_Ballistics`): profile/material authoring documents with
+  load/save and snapshot undo; panel for profile/material fields, feature flags,
+  limits, curves, spread and test-range controls; preview spins up a test range
+  in the single physics world, syncs assets to the plugin cache, fires trace,
+  spread and explosion shots, and draws spread rays, impact markers,
+  penetration/ricochet vectors, explosions and fragments on overlay layer 4
+  with telemetry/event readouts. New `tests_ballistics_editor.odin` (4): doc
+  round-trip/undo, panel tuning/spread preview, range trace/armor/overlay, and
+  spread/explosion visualization. 4 tests green.
+- Wiring: `project.toml` enables `BF_Ballistics` and `BF_Editor_Ballistics`;
+  `Project/rbs/test_runner.odin` runs both packages; RBS headless skips
+  `BF_Editor_Ballistics`. `odin check` with the plugin/extension DLL defines
+  passes.
+- Validation run 2026-12-17 (serial test flags): `BF_Box3D_Physics` 35,
+  `BF_ECS` 37, `BF_REP` 80, `BF_Editor_Physics` 11, `BF_Ballistics` 6,
+  `BF_Editor_Ballistics` 4, `Shared/Asset_Formats` 30, `Core` 24;
+  `odin check Project -no-entry-point` passes.
+- Deferred: no authored sample `.bballistic`/`.barmor` assets ship in the
+  project yet, and the editor extension has no dedicated hotkey.
 
 ---
 
@@ -1029,5 +1085,5 @@ odin check Project -no-entry-point
 - [x] Stage 6 — Vehicles and flight
 - [x] Stage 7 — Rig graph, IK/FBIK, physical animation and ragdolls
 - [x] Stage 8 — Networking, 100–250 players, replay editor
-- [ ] Stage 9 — BF_Ballistics plugin
+- [x] Stage 9 — BF_Ballistics plugin
 - [ ] Stage 10 — Hardening, benchmarks, SIMD, docs
