@@ -6,7 +6,7 @@ import UI "../UI"
 import Core ".."
 
 EDITOR_EXTENSION_POINT_SERVICE_NAME :: "BF_Editor.ExtensionPoint"
-EDITOR_EXTENSION_POINT_VERSION      :: u32(28)
+EDITOR_EXTENSION_POINT_VERSION      :: u32(29)
 
 @(private)
 editor_extension_point :: proc() -> ^Editor_Extension_Point {
@@ -474,4 +474,14 @@ Editor_Extension_Point :: struct {
 		provider: Editor_Icon_Provider,
 		click: Editor_Icon_Click,
 	) -> bool,
+
+	// Extra pick providers (v29). Unlike set_pick_provider, which owns the
+	// single primary fallback, these are consulted in registration order after
+	// the mesh picker and the primary provider miss. Removing is by user key.
+	add_pick_provider: proc "c" (
+		instance: rawptr,
+		user: rawptr,
+		pick: Editor_Pick_Provider,
+	) -> bool,
+	remove_pick_provider: proc "c" (instance: rawptr, user: rawptr) -> bool,
 }

@@ -148,6 +148,10 @@ version = { major = 0, minor = 1, patch = 0 }
 name = "BF_Editor_Anim"
 enabled = true
 version = { major = 0, minor = 1, patch = 0 }
+[[extensions]]
+name = "BF_Editor_Physics"
+enabled = true
+version = { major = 0, minor = 1, patch = 0 }
 
 [[plugins]]
 name = "Example Plugin"

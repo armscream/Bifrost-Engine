@@ -20,6 +20,7 @@ TEST_PACKAGES := []string {
 	"../../Engine/src/Shared/Asset_Formats",
 	"../../Engine/src/Extensions/BF_Editor_Level",
 	"../../Engine/src/Extensions/BF_Editor_Anim",
+	"../../Engine/src/Extensions/BF_Editor_Physics",
 	"../../Engine/src/Extensions/BF_Foliage",
 	"../../Engine/src/Modules/BF_ENet",
 	"../../Engine/src/Modules/BF_ECS",

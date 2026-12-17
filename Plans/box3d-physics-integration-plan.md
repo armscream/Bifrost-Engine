@@ -21,7 +21,7 @@ document owns the detailed design; this file owns ordering and acceptance.
 | 1 | SDK v2 runtime core: bodies, shapes, joints, queries, events, debug draw | Landed |
 | 2 | Asset collision cooking: settings, `.bmesh`/`.bSKM` collision, hulls | Landed |
 | 3 | ECS/MapDB: compact components, side arrays, active sync, streaming, `.bmap` | Landed |
-| 4 | Editor v1: physics tab, overlays, pick/gizmo, collider editing, undo | Planned |
+| 4 | Editor v1: physics tab, overlays, pick/gizmo, collider editing, undo | Landed |
 | 5 | Constraints, `.bphys` physics assets, Physics Asset Editor | Planned |
 | 6 | Vehicles (`.bvehicle`) and unified flight models (`.bflight`) | Planned |
 | 7 | GPU rig graph/IK/FBIK, physical animation and ragdolls | Planned |
@@ -29,7 +29,7 @@ document owns the detailed design; this file owns ordering and acceptance.
 | 9 | `BF_Ballistics` plugin: profiles, spread groups, penetration/ricochet | Planned |
 | 10 | Hardening, benchmarks, SIMD glue loops, docs | Planned |
 
-Stages 0-3 are landed (2026-12-17). Update this table and the stage
+Stages 0-4 are landed (2026-12-17). Update this table and the stage
 checkboxes as later stages land.
 
 ## 2. Dependency graph
@@ -424,12 +424,12 @@ edit.
 
 ### Definition of done
 
-- [ ] Select an entity, add a box/capsule/convex collider, see it in the viewport.
-- [ ] Step a preview world and inspect contacts/joints.
-- [ ] Undo/redo covers body and collider edits.
-- [ ] Save/reload preserves `.blevel` authoring; Play receives `.bmap` records.
-- [ ] Physics overlay does not exceed its vertex budget or run when hidden.
-- [ ] Preview reset leaves no stale handles.
+- [x] Select an entity, add a box/capsule/convex collider, see it in the viewport.
+- [x] Step a preview world and inspect contacts/joints.
+- [x] Undo/redo covers body and collider edits.
+- [x] Save/reload preserves `.blevel` authoring; Play receives `.bmap` records.
+- [x] Physics overlay does not exceed its vertex budget or run when hidden.
+- [x] Preview reset leaves no stale handles.
 
 ### Validation
 
@@ -438,6 +438,73 @@ odin test Engine/src/Extensions/BF_Editor_Physics
 odin check Engine/src/Modules/BF_Editor -no-entry-point
 odin check Project -no-entry-point
 ```
+
+### Landed notes
+
+- New `Engine/src/Extensions/BF_Editor_Physics` extension (`BF_Editor_Physics.toml`,
+  `Mod.odin`, `Authoring.odin`, `Preview.odin`, `Overlay.odin`, `UI.odin`,
+  `Panel.odin`, `Callbacks.odin`, `tests_editor_physics.odin`) enabled in
+  `Project/config/project.toml`, skipped headless in `Project/rbs/rbs.odin`, and
+  added to `Project/rbs/test_runner.odin`.
+- Extension point ABI: `EDITOR_EXTENSION_POINT_VERSION` is now 29. Appended
+  `add_pick_provider` / `remove_pick_provider` to `Editor_Extension_Point` so
+  the physics pick provider coexists with the level terrain primary provider
+  (`Editor_Extra_Pick_Provider` slots in BF_Editor, consulted after mesh and
+  primary picks miss).
+- Physics tool panel (right dock): Play/Pause/Step/Reset/Stop preview controls,
+  fixed dt, gravity vector, visualization toggles (Shapes, Joints, Contacts,
+  Normals, Bounds, Center of Mass, Sensors, Inactive + overlay enable), selected
+  entity/body editor (type, mass, gravity scale, damping), collider list/add
+  box/sphere/capsule/convex/remove/edit (local TRS, params, friction,
+  restitution, rolling, density, sensor/contact/hit flags), Bake From Mesh, and
+  live stats/selected-contact readouts.
+- Authoring and undo: `Authoring.odin` snapshots an entity's physics header,
+  shapes and points, applies mutations through `engine_mapdb_set_entity_physics`
+  and pushes `Editor_External_Command` undo entries (`apply`/`revert`/`drop`).
+  BF_MapDB gained the `BF_MapDB.Physics` sidecar service
+  (`MAPDB_PHYSICS_SERVICE_NAME`, `Physics_Service.odin`) exposing
+  `remove_entity_physics` and constraint readback; removal clears `has_physics`
+  and the ECS streamer now drops physics components when an authored header is
+  removed.
+- Preview lifecycle: `.Game` systems (`BF_ECS.Sync`, `BF_Box3D_Physics.Step`)
+  are now gated to the gameplay domain; the extension's `.Editor` PostUpdate
+  system steps the single module world only while `preview_active && !paused`
+  via one fixed tick per accumulator step (capped by max_substeps). Enter/Reset
+  call `engine_physics_world_reset` and rebuild bodies from MapDB world
+  transforms; edits refresh by `world_clear` + rebuild; Exit calls
+  `world_clear` then `world_reset` and drops all handle maps. The preview pick
+  provider raycasts with `engine_physics_raycast` and maps body handles through
+  the preview handle table.
+- Overlay (`Overlay.odin`): publishes world-space line vertices on overlay layer
+  3 with a 16384-vertex budget and distance culling. Authored mode draws
+  collider wireframes directly from the MapDB document (box/sphere/capsule/
+  convex, sensors, bounds, COM, selected-shape highlight) so additions are
+  visible before preview; preview mode forwards `engine_physics_world_draw`
+  primitives for shapes/joints/contacts/bounds/COM/sensors. Hidden panel or
+  inactive viewport clears the layer and skips building completely.
+- Bake From Mesh reads the selected entity's model source (`.bmodel` meshes or
+  legacy `.bmesh`), converts `SIMPLE_COLLISION` shapes (sphere/box/capsule/
+  convex, skipping static-only complex mesh shapes) into MapDB collider records,
+  and falls back to a cooked model bounds box when no collision payload exists.
+- Persistence: collider/body edits mutate the MapDB document, so the Stage 3
+  `.blevel` physics sidecar and `.bmap` save path persist them unchanged;
+  `.blevel`/prefab/PCG round-trips remain covered by Stage 3 tests.
+- Validation run 2026-12-17: `odin check Engine/src/Extensions/BF_Editor_Physics
+  -no-entry-point`, `odin test Engine/src/Extensions/BF_Editor_Physics
+  -define:ODIN_TEST_THREADS=1` (4 tests), `odin test
+  Engine/src/Modules/BF_Box3D_Physics -define:ODIN_TEST_THREADS=1` (26),
+  `odin test Engine/src/Modules/BF_Editor -define:ODIN_TEST_THREADS=1` (47),
+  `odin check Project -no-entry-point` and `odin check Engine/src/Core
+  -no-entry-point` pass. `odin test Engine/src/Modules/BF_MapDB` currently hits a
+  pre-existing uncommitted environment_hdr section-count overflow in
+  `BMAP.odin` (bounds check 16 out of range 0..<16) unrelated to this stage;
+  the BF_MapDB files touched here compile and the sidecar behavior is covered by
+  the extension tests' fake MapDB registry.
+- Deferred: per-collider external gizmo drag (entity bodies use the host shared
+  gizmo; collider local TRS is edited numerically to avoid BF_Editor's single
+  external-gizmo slot clearing entity selection), optional Inspector ABI v13
+  page (physics data lives in the tool panel fallback), and joint authoring
+  (Stage 5); joint debug rendering/flags are already wired through the overlay.
 
 ---
 

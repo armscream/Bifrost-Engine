@@ -1,0 +1,60 @@
+api_version = 1
+name = "BF_Editor_Physics"
+component_kind = "Extension"
+type = "Editor"
+version = { major = 0, minor = 1, patch = 0 }
+author = "armscream"
+description = "Physics authoring tool extension for BF_Editor (preview world, collider editing, overlay, bake from mesh)."
+flags = ["Editor_Only"]
+capabilities = ["Editor"]
+dependency_count = 6
+
+[[dependencies]]
+name = "BF_Editor"
+min_version = { major = 0, minor = 2, patch = 0 }
+max_version = { major = 9, minor = 9, patch = 9 }
+has_min_version = true
+has_max_version = true
+optional = false
+[[dependencies]]
+name = "BF_GPU"
+min_version = { major = 0, minor = 0, patch = 1 }
+max_version = { major = 9, minor = 9, patch = 9 }
+has_min_version = true
+has_max_version = true
+optional = false
+[[dependencies]]
+name = "BF_UI"
+min_version = { major = 0, minor = 2, patch = 0 }
+max_version = { major = 9, minor = 9, patch = 9 }
+has_min_version = true
+has_max_version = true
+optional = false
+[[dependencies]]
+name = "BF_MapDB"
+min_version = { major = 0, minor = 0, patch = 1 }
+max_version = { major = 9, minor = 9, patch = 9 }
+has_min_version = true
+has_max_version = true
+optional = false
+[[dependencies]]
+name = "BF_Box3D_Physics"
+min_version = { major = 0, minor = 0, patch = 1 }
+max_version = { major = 9, minor = 9, patch = 9 }
+has_min_version = true
+has_max_version = true
+optional = false
+[[dependencies]]
+name = "BF_ECS"
+min_version = { major = 0, minor = 0, patch = 1 }
+max_version = { major = 9, minor = 9, patch = 9 }
+has_min_version = true
+has_max_version = true
+optional = false
+
+[[targets]]
+module = "BF_Editor"
+min_version = { major = 0, minor = 2, patch = 0 }
+max_version = { major = 9, minor = 9, patch = 9 }
+has_min_version = true
+has_max_version = true

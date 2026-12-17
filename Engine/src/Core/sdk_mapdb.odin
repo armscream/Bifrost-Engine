@@ -18,6 +18,7 @@ import mth "BF_Math"
 // because Core must not import BF_MapDB (would create a cycle).
 
 MAPDB_SERVICE_NAME :: "BF_MapDB.Service"
+MAPDB_PHYSICS_SERVICE_NAME :: "BF_MapDB.Physics"
 
 Map_DB_Handle :: distinct u32
 
@@ -292,9 +293,49 @@ Map_DB_Terrain_Info :: struct {
 	tiled:        bool,
 }
 
+// Map_DB_Physics_Constraint mirrors Map_Physics_Constraint from BF_MapDB.
+Map_DB_Physics_Constraint :: struct {
+	type:                 Physics_Joint_Type,
+	body_a_entity_index:  u32,
+	body_b_entity_index:  u32,
+	local_frame_a:        Physics_Transform,
+	local_frame_b:        Physics_Transform,
+	collide_connected:    bool,
+	enable_limit:         bool,
+	lower_limit:          f32,
+	upper_limit:          f32,
+	enable_motor:         bool,
+	motor_speed:          f32,
+	max_motor_force:      f32,
+	enable_spring:        bool,
+	spring_hertz:         f32,
+	spring_damping_ratio: f32,
+	target_angle:         f32,
+	length:               f32,
+	min_length:           f32,
+	max_length:           f32,
+	break_force:          f32,
+	break_torque:         f32,
+}
+
+// Map_DB_Physics_Service_ABI is the append-only physics authoring sidecar of
+// BF_MapDB. Keeping it separate lets the core map document vtable stay stable
+// while physics authoring adds operations.
+Map_DB_Physics_Service_ABI :: struct {
+	instance: rawptr,
+	destroy:  proc(instance: rawptr),
+
+	remove_entity_physics: proc(entity_index: u32) -> Map_DB_Service_Result,
+	physics_constraint_count: proc() -> u32,
+	physics_constraint_at: proc(
+		index: u32,
+		out: ^Map_DB_Physics_Constraint,
+	) -> Map_DB_Service_Result,
+}
+
 // Map_DB_Service_ABI is the engine-side mirror of
-// Engine/src/Modules/BF_MapDB/Service.odin's Map_DB_Service. Field
-// order, types, and sizes must stay in lockstep.
+// Engine/src/Modules/BF_MapDB/Service.odin's Map_DB_Service. Field order,
+// types, and sizes must stay in lockstep.
 Map_DB_Service_ABI :: struct {
 	instance:           rawptr,
 	destroy:            proc(instance: rawptr),
@@ -1229,5 +1270,37 @@ engine_mapdb_physics_shape_descs :: proc(
 	svc := map_db_service()
 	if svc == nil || svc.physics_shape_descs == nil do return 0
 	return svc.physics_shape_descs(authoring_index, out, capacity)
+}
+
+@(private)
+map_db_physics_service :: proc() -> ^Map_DB_Physics_Service_ABI {
+	return service_abi(MAPDB_PHYSICS_SERVICE_NAME, Map_DB_Physics_Service_ABI)
+}
+
+// engine_mapdb_remove_entity_physics clears an entity's physics authoring
+// header. The immutable document shape/point arrays stay allocated.
+engine_mapdb_remove_entity_physics :: proc(entity_index: u32) -> Map_DB_Service_Result {
+	svc := map_db_physics_service()
+	if svc == nil || svc.remove_entity_physics == nil {
+		return Map_DB_Service_Result{error = .Service_Missing}
+	}
+	return svc.remove_entity_physics(entity_index)
+}
+
+engine_mapdb_physics_constraint_count :: proc() -> u32 {
+	svc := map_db_physics_service()
+	if svc == nil || svc.physics_constraint_count == nil do return 0
+	return svc.physics_constraint_count()
+}
+
+engine_mapdb_physics_constraint_at :: proc(
+	index: u32,
+	out: ^Map_DB_Physics_Constraint,
+) -> Map_DB_Service_Result {
+	svc := map_db_physics_service()
+	if svc == nil || svc.physics_constraint_at == nil {
+		return Map_DB_Service_Result{error = .Service_Missing}
+	}
+	return svc.physics_constraint_at(index, out)
 }
 
