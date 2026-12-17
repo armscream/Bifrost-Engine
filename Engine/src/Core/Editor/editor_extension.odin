@@ -6,7 +6,7 @@ import UI "../UI"
 import Core ".."
 
 EDITOR_EXTENSION_POINT_SERVICE_NAME :: "BF_Editor.ExtensionPoint"
-EDITOR_EXTENSION_POINT_VERSION      :: u32(25)
+EDITOR_EXTENSION_POINT_VERSION      :: u32(26)
 
 @(private)
 editor_extension_point :: proc() -> ^Editor_Extension_Point {
@@ -343,4 +343,12 @@ Editor_Extension_Point :: struct {
 		instance: rawptr,
 		desc: ^Editor_Tool_Tab_Desc,
 	) -> u64,
+
+	// select_tool_tab makes an existing tool host's page current by key and
+	// shows the host if it was closed.
+	select_tool_tab: proc "c" (
+		instance: rawptr,
+		host_key: Editor_String,
+		tab_key: Editor_String,
+	) -> bool,
 }
