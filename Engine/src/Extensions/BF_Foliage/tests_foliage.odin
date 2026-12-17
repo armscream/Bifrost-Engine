@@ -625,6 +625,9 @@ test_foliage_static_bake :: proc(t: ^testing.T) {
 	testing.expect(t, result.triangle_count > 0)
 	testing.expect_value(t, result.lod_count, 3)
 	testing.expect_value(t, result.joint_count, 0)
+	verify := foliage_verify_bake_outputs(&species, &result, context.allocator)
+	defer foliage_output_verification_free(&verify, context.allocator)
+	testing.expectf(t, verify.ok, "static bake output verifies: %s", verify.message)
 
 	mesh_data, mesh_err := os.read_entire_file(mesh_path, context.allocator)
 	testing.expect(t, mesh_err == nil, "mesh file exists")
@@ -660,6 +663,15 @@ test_foliage_static_bake :: proc(t: ^testing.T) {
 			testing.expect_value(t, formats.bmodel_skeleton_source(&view, 0), "")
 			testing.expect(t, (view.models[0].flags & formats.BMODEL_FLAG_STATIC) != 0)
 			testing.expect_value(t, formats.bmodel_mesh_source(&view, view.meshes[0]), "foliage/meshes/bf_foliage_static.bmesh")
+			testing.expect(t, view.has_provenance, "static model carries provenance")
+			testing.expect_value(t, formats.bmodel_provenance_tool(&view), FOLIAGE_TOOL_NAME)
+			testing.expect_value(t, formats.bmodel_provenance_part(&view), "combined")
+			prov, prov_ok := formats.bmodel_provenance(&view)
+			testing.expect(t, prov_ok)
+			testing.expect_value(t, prov.generator_version, species.generator_version)
+			testing.expect_value(t, prov.schema_version, species.schema_version)
+			testing.expect_value(t, prov.seed, species.seed)
+			testing.expect_value(t, prov.parameters_hash, foliage_species_parameters_hash(&species))
 		}
 	}
 }
@@ -761,6 +773,9 @@ test_foliage_split_bake_and_reuse :: proc(t: ^testing.T) {
 	testing.expect(t, len(result.trunk_model_path) > 0 && len(result.branch_model_path) > 0)
 	testing.expect(t, os.exists(trunk_mesh) && os.exists(trunk_model))
 	testing.expect(t, os.exists(branch_mesh) && os.exists(branch_model))
+	verify_split := foliage_verify_bake_outputs(&species, &result, context.allocator)
+	defer foliage_output_verification_free(&verify_split, context.allocator)
+	testing.expectf(t, verify_split.ok, "split bake output verifies: %s", verify_split.message)
 
 	if data, err := os.read_entire_file(trunk_model, context.allocator); err == nil {
 		defer delete(data, context.allocator)
@@ -769,6 +784,7 @@ test_foliage_split_bake_and_reuse :: proc(t: ^testing.T) {
 			testing.expect_value(t, len(view.models), 1)
 			testing.expect_value(t, formats.bmodel_name(&view, view.models[0]), "bf_foliage_split_trunk")
 			testing.expect_value(t, formats.bmodel_mesh_source(&view, view.meshes[0]), "foliage/meshes/bf_foliage_split_trunk.bmesh")
+			testing.expect_value(t, formats.bmodel_provenance_part(&view), "trunk")
 		}
 	}
 	if data, err := os.read_entire_file(branch_model, context.allocator); err == nil {
@@ -778,6 +794,7 @@ test_foliage_split_bake_and_reuse :: proc(t: ^testing.T) {
 			testing.expect_value(t, len(view.models), 1)
 			testing.expect_value(t, formats.bmodel_name(&view, view.models[0]), "bf_foliage_split_branch")
 			testing.expect_value(t, formats.bmodel_mesh_source(&view, view.meshes[0]), "foliage/meshes/bf_foliage_split_branch.bmesh")
+			testing.expect_value(t, formats.bmodel_provenance_part(&view), "branch")
 		}
 	}
 
@@ -805,6 +822,9 @@ test_foliage_split_bake_and_reuse :: proc(t: ^testing.T) {
 		testing.expect_value(t, result_reuse.trunk_reuse_source, "foliage/models/bf_foliage_split_trunk.bmodel")
 		testing.expect(t, !os.exists(trunk_mesh) && !os.exists(trunk_model), "reused trunk is not rewritten")
 		testing.expect(t, os.exists(branch_mesh) && os.exists(branch_model), "branch asset is rewritten")
+		verify_reuse := foliage_verify_bake_outputs(&species, &result_reuse, context.allocator)
+		defer foliage_output_verification_free(&verify_reuse, context.allocator)
+		testing.expectf(t, verify_reuse.ok, "reuse split bake output verifies: %s", verify_reuse.message)
 	}
 }
 
@@ -943,6 +963,9 @@ test_foliage_skeletal_bake :: proc(t: ^testing.T) {
 	if !result.ok do return
 	testing.expect(t, result.joint_count > 0)
 	testing.expect(t, result.joint_count <= 32)
+	verify_skel := foliage_verify_bake_outputs(&species, &result, context.allocator)
+	defer foliage_output_verification_free(&verify_skel, context.allocator)
+	testing.expectf(t, verify_skel.ok, "skeletal bake output verifies: %s", verify_skel.message)
 
 	mesh_data, mesh_err := os.read_entire_file(mesh_path, context.allocator)
 	testing.expect(t, mesh_err == nil)
@@ -1014,4 +1037,348 @@ test_foliage_skeletal_bake :: proc(t: ^testing.T) {
 			)
 		}
 	}
+}
+
+@(test)
+test_foliage_parameters_hash_tracks_resolved_parameters :: proc(t: ^testing.T) {
+	species := foliage_species_default(.Tree, context.allocator)
+	defer foliage_species_free(&species, context.allocator)
+	base_hash := foliage_species_parameters_hash(&species)
+	testing.expect(t, base_hash != 0)
+
+	// Unrelated preset metadata does not change the generation fingerprint.
+	delete(species.name, context.allocator)
+	species.name = strings.clone("renamed", context.allocator)
+	testing.expect_value(t, foliage_species_parameters_hash(&species), base_hash)
+
+	species.trunk.height += 0.25
+	changed := foliage_species_parameters_hash(&species)
+	testing.expect(t, changed != base_hash, "resolved parameter changes alter the hash")
+	species.trunk.height -= 0.25
+	testing.expect_value(t, foliage_species_parameters_hash(&species), base_hash)
+}
+
+@(test)
+test_foliage_bake_verification_rejects_stale_species :: proc(t: ^testing.T) {
+	species := foliage_species_default(.Tree, context.allocator)
+	defer foliage_species_free(&species, context.allocator)
+	species.lod.count = 2
+	generation := foliage_generate(&species, context.allocator)
+	defer foliage_generation_free(&generation, context.allocator)
+	testing.expect(t, generation.ok)
+
+	mesh_path := foliage_test_temp_path(t, "bf_foliage_verify.bmesh")
+	model_path := foliage_test_temp_path(t, "bf_foliage_verify.bmodel")
+	defer {
+		_ = os.remove(mesh_path)
+		_ = os.remove(model_path)
+		delete(mesh_path, context.allocator)
+		delete(model_path, context.allocator)
+	}
+	result := foliage_cook_bake(
+		&species, &generation, mesh_path, model_path, "", "",
+		"bf_foliage_verify", "foliage/meshes/bf_foliage_verify.bmesh", "", context.allocator,
+	)
+	defer foliage_bake_result_free(&result, context.allocator)
+	testing.expect(t, result.ok)
+	if !result.ok do return
+
+	ok_verify := foliage_verify_bake_outputs(&species, &result, context.allocator)
+	defer foliage_output_verification_free(&ok_verify, context.allocator)
+	testing.expectf(t, ok_verify.ok, "matching species verifies: %s", ok_verify.message)
+
+	stale := foliage_species_clone(&species, context.allocator)
+	defer foliage_species_free(&stale, context.allocator)
+	stale.trunk.height += 1
+	stale_verify := foliage_verify_bake_outputs(&stale, &result, context.allocator)
+	defer foliage_output_verification_free(&stale_verify, context.allocator)
+	testing.expect(t, !stale_verify.ok, "changed species parameters fail verification")
+}
+
+@(test)
+test_foliage_runtime_animation_limits :: proc(t: ^testing.T) {
+	species := foliage_species_default(.Tree, context.allocator)
+	defer foliage_species_free(&species, context.allocator)
+	species.output.kind = .Skeletal
+	species.animation.enabled = true
+	species.animation.bone_limit = 0
+	invalid_low := foliage_species_validate(&species, context.allocator)
+	defer foliage_validation_free(&invalid_low, context.allocator)
+	testing.expect(t, !invalid_low.ok, "zero skeletal bone limit is rejected")
+
+	species.animation.bone_limit = FOLIAGE_RUNTIME_MAX_JOINTS + 1
+	invalid_high := foliage_species_validate(&species, context.allocator)
+	defer foliage_validation_free(&invalid_high, context.allocator)
+	testing.expect(t, !invalid_high.ok, "bone limit above the 8-bit skin range is rejected")
+
+	species.animation.bone_limit = 999
+	species.animation.clip_frames = 1
+	species.lod.count = 2
+	generation := foliage_generate(&species, context.allocator)
+	defer foliage_generation_free(&generation, context.allocator)
+	testing.expect(t, generation.ok)
+
+	mesh_path := foliage_test_temp_path(t, "bf_foliage_runtime.bmesh")
+	model_path := foliage_test_temp_path(t, "bf_foliage_runtime.bmodel")
+	skel_path := foliage_test_temp_path(t, "bf_foliage_runtime.bSK")
+	anim_path := foliage_test_temp_path(t, "bf_foliage_runtime.bANIM")
+	defer {
+		for path in ([]string{mesh_path, model_path, skel_path, anim_path}) {
+			_ = os.remove(path)
+			delete(path, context.allocator)
+		}
+	}
+	result := foliage_cook_bake(
+		&species, &generation, mesh_path, model_path, skel_path, anim_path,
+		"bf_foliage_runtime", "foliage/meshes/bf_foliage_runtime.bmesh",
+		"foliage/skeletons/bf_foliage_runtime.bSK", context.allocator,
+	)
+	defer foliage_bake_result_free(&result, context.allocator)
+	testing.expect(t, result.ok, "bake clamps out-of-range skeletal settings")
+	if !result.ok do return
+	testing.expect(t, result.joint_count > 0 && result.joint_count <= FOLIAGE_RUNTIME_MAX_JOINTS)
+	verify := foliage_verify_bake_outputs(&species, &result, context.allocator)
+	defer foliage_output_verification_free(&verify, context.allocator)
+	testing.expectf(t, verify.ok, "clamped skeletal output stays runtime compatible: %s", verify.message)
+
+	if data, err := os.read_entire_file(anim_path, context.allocator); err == nil {
+		defer delete(data, context.allocator)
+		if view, ok := formats.banim_view_parse(data, context.allocator); ok {
+			defer formats.banim_view_destroy(&view)
+			testing.expect_value(t, int(view.header.frame_count), FOLIAGE_CLIP_FRAMES_MIN)
+			testing.expect(t, view.header.joint_count == u32(result.joint_count))
+		}
+	}
+}
+
+@(private)
+foliage_test_silhouette_edge :: proc(a, b, p: [2]f32) -> f32 {
+	return (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x)
+}
+
+@(private)
+foliage_test_silhouette_project :: proc(
+	position: [3]f32,
+	bounds_min, bounds_max: [3]f32,
+	axis, w, h: int,
+) -> [2]f32 {
+	span_x := max(bounds_max[axis] - bounds_min[axis], f32(1e-4))
+	span_y := max(bounds_max.y - bounds_min.y, f32(1e-4))
+	return {
+		(position[axis] - bounds_min[axis]) / span_x * f32(w),
+		(position.y - bounds_min.y) / span_y * f32(h),
+	}
+}
+
+@(private)
+foliage_test_silhouette_view :: proc(
+	generation: ^Foliage_Generation,
+	lod_index, axis: int,
+) -> (
+	hash: u64,
+	covered: int,
+) {
+	SIZE :: 64
+	bitmap: [SIZE * SIZE]bool
+	if generation == nil || !generation.ok do return
+	if lod_index < 0 || lod_index >= len(generation.lods) do return
+	lod := &generation.lods[lod_index]
+	for &submesh in lod.submeshes {
+		if len(submesh.indices) < 3 || len(submesh.vertices) == 0 do continue
+		triangle_count := len(submesh.indices) / 3
+		for tri in 0 ..< triangle_count {
+			i0 := submesh.indices[tri * 3]
+			i1 := submesh.indices[tri * 3 + 1]
+			i2 := submesh.indices[tri * 3 + 2]
+			if int(i0) >= len(submesh.vertices) || int(i1) >= len(submesh.vertices) ||
+			   int(i2) >= len(submesh.vertices) {
+				continue
+			}
+			p0 := foliage_test_silhouette_project(
+				submesh.vertices[i0].position, generation.bounds_min, generation.bounds_max, axis, SIZE, SIZE,
+			)
+			p1 := foliage_test_silhouette_project(
+				submesh.vertices[i1].position, generation.bounds_min, generation.bounds_max, axis, SIZE, SIZE,
+			)
+			p2 := foliage_test_silhouette_project(
+				submesh.vertices[i2].position, generation.bounds_min, generation.bounds_max, axis, SIZE, SIZE,
+			)
+			area := foliage_test_silhouette_edge(p0, p1, p2)
+			if abs(area) < 1e-6 do continue
+			min_x := max(int(math.floor(min(p0.x, min(p1.x, p2.x)))), 0)
+			max_x := min(int(math.ceil(max(p0.x, max(p1.x, p2.x)))), SIZE - 1)
+			min_y := max(int(math.floor(min(p0.y, min(p1.y, p2.y)))), 0)
+			max_y := min(int(math.ceil(max(p0.y, max(p1.y, p2.y)))), SIZE - 1)
+			if min_x > max_x || min_y > max_y do continue
+			for y in min_y ..= max_y {
+				for x in min_x ..= max_x {
+					p := [2]f32{f32(x) + 0.5, f32(y) + 0.5}
+					w0 := foliage_test_silhouette_edge(p1, p2, p)
+					w1 := foliage_test_silhouette_edge(p2, p0, p)
+					w2 := foliage_test_silhouette_edge(p0, p1, p)
+					inside: bool
+					if area > 0 {
+						inside = w0 >= 0 && w1 >= 0 && w2 >= 0
+					} else {
+						inside = w0 <= 0 && w1 <= 0 && w2 <= 0
+					}
+					index := y * SIZE + x
+					if inside && !bitmap[index] {
+						bitmap[index] = true
+						covered += 1
+					}
+				}
+			}
+		}
+	}
+	hash = u64(0x7669_7375_616C_0001)
+	for y in 0 ..< SIZE {
+		mask: u64
+		for x in 0 ..< SIZE {
+			if bitmap[y * SIZE + x] do mask |= u64(1) << u64(x)
+		}
+		hash = foliage_hash_combine(hash, mask)
+	}
+	return hash, covered
+}
+
+@(private)
+foliage_test_silhouette :: proc(
+	generation: ^Foliage_Generation,
+	lod_index: int,
+) -> (
+	hash: u64,
+	covered: int,
+) {
+	front_hash, front_covered := foliage_test_silhouette_view(generation, lod_index, 0)
+	side_hash, side_covered := foliage_test_silhouette_view(generation, lod_index, 2)
+	return foliage_hash_combine(front_hash, side_hash), front_covered + side_covered
+}
+
+Foliage_Silhouette_Golden :: struct {
+	profile: Foliage_Profile,
+	rep:     Foliage_Leaf_Rep,
+	lod:     int,
+	hash:    u64,
+	covered: int,
+}
+
+// Silhouette goldens cover the default profiles, leaf representations and LOD
+// chain. Update these only when an intentional geometry/preview change lands.
+@(private)
+FOLIAGE_SILHOUETTE_GOLDENS := [?]Foliage_Silhouette_Golden {
+	{.Tree, .Cards, 0, 11653694283679410694, 1026},
+	{.Tree, .Cards, 1, 3983453732314180750, 984},
+	{.Tree, .Cards, 2, 17161157283634762423, 625},
+	{.Tree, .Cards, 3, 17979425328856825676, 639},
+	{.Tree, .Full, 0, 14815957205659944601, 1077},
+	{.Tree, .Hybrid, 0, 11653694283679410694, 1026},
+	{.Shrub, .Cards, 0, 18286820619635365054, 1596},
+	{.Grass, .Full, 0, 13753636155557233306, 556},
+	{.Fern, .Cards, 0, 2892705770970693933, 996},
+	{.Vine, .Cards, 0, 6284279563253891119, 571},
+}
+
+@(test)
+test_foliage_silhouette_goldens :: proc(t: ^testing.T) {
+	for golden in FOLIAGE_SILHOUETTE_GOLDENS {
+		species := foliage_species_default(golden.profile, context.allocator)
+		defer foliage_species_free(&species, context.allocator)
+		species.foliage.representation = golden.rep
+		generation := foliage_generate(&species, context.allocator)
+		defer foliage_generation_free(&generation, context.allocator)
+		testing.expect(t, generation.ok)
+		if !generation.ok do continue
+		hash, covered := foliage_test_silhouette(&generation, golden.lod)
+		testing.expectf(
+			t, hash == golden.hash && covered == golden.covered,
+			"%s/%s LOD%d silhouette golden got hash=%v covered=%d (expected hash=%v covered=%d)",
+			foliage_profile_name(golden.profile), FOLIAGE_LEAF_REP_NAMES[int(golden.rep)],
+			golden.lod, hash, covered, golden.hash, golden.covered,
+		)
+	}
+}
+
+@(test)
+test_foliage_silhouette_invariants :: proc(t: ^testing.T) {
+	species := foliage_species_default(.Tree, context.allocator)
+	defer foliage_species_free(&species, context.allocator)
+	first := foliage_generate(&species, context.allocator)
+	defer foliage_generation_free(&first, context.allocator)
+	second := foliage_generate(&species, context.allocator)
+	defer foliage_generation_free(&second, context.allocator)
+	first_hash, first_covered := foliage_test_silhouette(&first, 0)
+	second_hash, second_covered := foliage_test_silhouette(&second, 0)
+	testing.expect(t, first_hash != 0 && first_covered > 0)
+	testing.expect_value(t, first_hash, second_hash)
+	testing.expect_value(t, first_covered, second_covered)
+
+	low_hash, low_covered := foliage_test_silhouette(&first, len(first.lods) - 1)
+	_ = low_hash
+	testing.expect(t, low_covered > 0)
+	testing.expect(t, first_covered >= low_covered, "LOD0 silhouette covers at least the coarsest LOD")
+
+	full_species := foliage_species_default(.Tree, context.allocator)
+	defer foliage_species_free(&full_species, context.allocator)
+	full_species.foliage.representation = .Full
+	full_gen := foliage_generate(&full_species, context.allocator)
+	defer foliage_generation_free(&full_gen, context.allocator)
+	full_hash, _ := foliage_test_silhouette(&full_gen, 0)
+	testing.expect(t, full_hash != first_hash, "leaf representations produce distinct silhouettes")
+}
+
+@(private)
+foliage_test_preview_vertex_hash :: proc(vertices: []Core.Overlay_Line_Vertex) -> u64 {
+	h := u64(0x7072_6576_6965_7701)
+	h = foliage_hash_combine(h, u64(len(vertices)))
+	for vertex in vertices {
+		for axis in 0 ..< 3 {
+			h = foliage_hash_combine(h, u64(transmute(u32)vertex.position[axis]))
+		}
+		for channel in 0 ..< 4 {
+			h = foliage_hash_combine(h, u64(transmute(u32)vertex.color[channel]))
+		}
+	}
+	return h
+}
+
+FOLIAGE_PREVIEW_MESH_HASH :: u64(15974137834212890332)
+FOLIAGE_PREVIEW_LINE_HASH :: u64(5168504778627931861)
+
+@(test)
+test_foliage_preview_buffers_regression :: proc(t: ^testing.T) {
+	saved := FOLIAGE_EDITOR
+	defer {
+		foliage_generation_free(&FOLIAGE_EDITOR.generation, context.allocator)
+		foliage_species_free(&FOLIAGE_EDITOR.species, context.allocator)
+		delete(FOLIAGE_EDITOR.preview_mesh_verts)
+		delete(FOLIAGE_EDITOR.preview_line_verts)
+		FOLIAGE_EDITOR = saved
+	}
+	FOLIAGE_EDITOR = {}
+	FOLIAGE_EDITOR.species = foliage_species_default(.Tree, context.allocator)
+	FOLIAGE_EDITOR.species.lod.count = 3
+	FOLIAGE_EDITOR.generation = foliage_generate(&FOLIAGE_EDITOR.species, context.allocator)
+	testing.expect(t, FOLIAGE_EDITOR.generation.ok)
+	if !FOLIAGE_EDITOR.generation.ok do return
+	FOLIAGE_EDITOR.preview_mesh_verts = make([dynamic]Core.Overlay_Line_Vertex, 0, 1024)
+	FOLIAGE_EDITOR.preview_line_verts = make([dynamic]Core.Overlay_Line_Vertex, 0, 256)
+	FOLIAGE_EDITOR.buffers_dirty = true
+	FOLIAGE_EDITOR.show_skeleton = true
+	FOLIAGE_EDITOR.preview_lod = 0
+	foliage_rebuild_preview_buffers()
+	testing.expect(t, len(FOLIAGE_EDITOR.preview_mesh_verts) > 600, "ground plane plus LOD0 mesh")
+	testing.expect(t, len(FOLIAGE_EDITOR.preview_line_verts) > 0, "skeleton overlay lines")
+	mesh_hash := foliage_test_preview_vertex_hash(FOLIAGE_EDITOR.preview_mesh_verts[:])
+	line_hash := foliage_test_preview_vertex_hash(FOLIAGE_EDITOR.preview_line_verts[:])
+	testing.expectf(
+		t, mesh_hash == FOLIAGE_PREVIEW_MESH_HASH,
+		"preview mesh buffer golden got %v (%d verts)",
+		mesh_hash, len(FOLIAGE_EDITOR.preview_mesh_verts),
+	)
+	testing.expectf(
+		t, line_hash == FOLIAGE_PREVIEW_LINE_HASH,
+		"preview skeleton line buffer golden got %v (%d verts)",
+		line_hash, len(FOLIAGE_EDITOR.preview_line_verts),
+	)
 }

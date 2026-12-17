@@ -15,6 +15,7 @@
 //   5 SKELETONS     BMODEL_Skeleton[model_count] (optional)
 //   6 IMPORT_SRC    BMODEL_Import_Source (optional)
 //   7 NODES         BMODEL_Node[node_count] (optional; named sockets on static models)
+//   8 PROVENANCE    BMODEL_Provenance (optional; generator/tool provenance)
 //
 // The baked model name is derived from the glTF mesh name so the map, the
 // converter, and the loader cannot disagree.
@@ -26,7 +27,7 @@ import "base:runtime"
 BMODEL_MAGIC :: [4]u8{'B', 'M', 'O', 'D'}
 
 BMODEL_VERSION_MAJOR :: u32(1)
-BMODEL_VERSION_MINOR :: u32(3)
+BMODEL_VERSION_MINOR :: u32(4)
 BMODEL_VERSION_PATCH :: u32(0)
 
 BMODEL_VERSION :: u32(
@@ -55,6 +56,10 @@ BMODEL_SECTION_IMPORT_SOURCE :: u32(6)
 // be resolved to a node transform. Skinned models use the .bSK joint names
 // instead. Readers skip it when absent.
 BMODEL_SECTION_NODES :: u32(7)
+// PROVENANCE is additive: it records the authoring tool, generator/schema
+// versions, seed, source object id and resolved-parameter hash for generated
+// models. Readers skip it when absent.
+BMODEL_SECTION_PROVENANCE :: u32(8)
 
 BMODEL_File_Header :: File_Header
 BMODEL_Section_Header :: Section_Header
@@ -80,6 +85,24 @@ BMODEL_Skeleton :: struct #packed {
 
 BMODEL_Import_Source :: struct #packed {
 	source_offset: u32,
+}
+
+// BMODEL_Provenance records how a generated model was authored. String offsets
+// index the shared STRINGS table (0 = empty); id fields mirror the 128-bit
+// authoring object id. Fixed 64-byte record.
+BMODEL_Provenance :: struct #packed {
+	tool_offset:           u32,
+	tool_version_offset:   u32,
+	part_offset:           u32,
+	generator_version:     u32,
+	schema_version:        u32,
+	reserved0:             u32,
+	reserved1:             u32,
+	reserved2:             u32,
+	seed:                  u64,
+	parameters_hash:       u64,
+	source_id_lo:          u64,
+	source_id_hi:          u64,
 }
 
 // BMODEL_Node is one named transform of a static model. `parent` indexes the
@@ -116,6 +139,8 @@ Bmodel_View :: struct {
 	meshes:               []BMODEL_Mesh,
 	skeletons:            []BMODEL_Skeleton,
 	nodes:                []BMODEL_Node,
+	provenance:           BMODEL_Provenance,
+	has_provenance:       bool,
 	// import_source_offset points into STRINGS when the file carries an
 	// IMPORT_SOURCE section; has_import_source guards the empty case because
 	// offset 0 is a valid string-table entry (the model name).
@@ -198,6 +223,13 @@ bmodel_view_parse :: proc(
 		runtime.mem_copy(raw_data(view.nodes), raw_data(node_bytes), len(node_bytes))
 	}
 
+	if provenance_bytes := container_section(&container, BMODEL_SECTION_PROVENANCE);
+	   len(provenance_bytes) >= size_of(BMODEL_Provenance) {
+		if read_struct_at(provenance_bytes, &view.provenance) {
+			view.has_provenance = true
+		}
+	}
+
 	// Validate every model's mesh range exactly once.
 	for model in view.models {
 		if int(model.mesh_offset) + int(model.mesh_count) > mesh_count {
@@ -257,4 +289,25 @@ bmodel_find_node :: proc(view: ^Bmodel_View, name: string) -> int {
 		if bmodel_node_name(view, node) == name do return node
 	}
 	return -1
+}
+
+// bmodel_provenance returns the model's provenance record when present.
+bmodel_provenance :: proc(view: ^Bmodel_View) -> (provenance: BMODEL_Provenance, ok: bool) {
+	if view == nil || !view.has_provenance do return {}, false
+	return view.provenance, true
+}
+
+bmodel_provenance_tool :: #force_inline proc(view: ^Bmodel_View) -> string {
+	if view == nil || !view.has_provenance do return ""
+	return string_at(view.strings, view.provenance.tool_offset)
+}
+
+bmodel_provenance_tool_version :: #force_inline proc(view: ^Bmodel_View) -> string {
+	if view == nil || !view.has_provenance do return ""
+	return string_at(view.strings, view.provenance.tool_version_offset)
+}
+
+bmodel_provenance_part :: #force_inline proc(view: ^Bmodel_View) -> string {
+	if view == nil || !view.has_provenance do return ""
+	return string_at(view.strings, view.provenance.part_offset)
 }

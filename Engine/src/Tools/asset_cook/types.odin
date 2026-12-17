@@ -43,6 +43,20 @@ Cook_Model_Mesh :: struct {
 	material_index:  u32,
 }
 
+// Cook_Model_Provenance is optional generator metadata written into a
+// `.bmodel` PROVENANCE section. All strings are borrowed for the write call.
+Cook_Model_Provenance :: struct {
+	tool:              string,
+	tool_version:      string,
+	part:              string,
+	generator_version: u32,
+	schema_version:    u32,
+	seed:              u64,
+	parameters_hash:   u64,
+	source_id_lo:      u64,
+	source_id_hi:      u64,
+}
+
 // Cook_Model_Node is one named transform of a static model, cooked for socket
 // resolution. `name` is borrowed by cook_write_bmodel; `parent` is an index
 // into the model's node array, or COOK_NODE_ROOT for a root.

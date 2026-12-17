@@ -247,7 +247,7 @@ foliage_build_rig :: proc(
 ) -> Foliage_Rig {
 	rig: Foliage_Rig
 	if skeleton == nil || len(skeleton.segments) == 0 do return rig
-	bone_limit := clamp(int(species.animation.bone_limit), 1, 255)
+	bone_limit := clamp(int(species.animation.bone_limit), 1, FOLIAGE_RUNTIME_MAX_JOINTS)
 	max_joints := min(bone_limit, len(skeleton.segments))
 	segment_index := make(map[u64]int, len(skeleton.segments), allocator)
 	defer delete(segment_index)
@@ -507,6 +507,7 @@ foliage_cook_bake :: proc(
 		foliage_cook_set_error(&result, "cancelled", allocator)
 		return result
 	}
+	provenance := foliage_model_provenance(species, "combined")
 	model_ok, model_msg := cook.cook_write_bmodel(
 		model_path,
 		model_name_effective,
@@ -516,6 +517,7 @@ foliage_cook_bake :: proc(
 		skeleton_ref,
 		"",
 		nil,
+		&provenance,
 	)
 	if !model_ok {
 		foliage_cook_set_error(&result, model_msg, allocator)
@@ -560,6 +562,7 @@ foliage_cook_write_part :: proc(
 	rig: ^Foliage_Rig,
 	lod_limit: int,
 	mesh_path, model_path, model_name, mesh_source, skeleton_ref: string,
+	provenance: ^cook.Cook_Model_Provenance,
 	ap: ^Core.Asset_Pipeline_Settings,
 	allocator: mem.Allocator,
 	cancel: ^b32 = nil,
@@ -611,6 +614,7 @@ foliage_cook_write_part :: proc(
 		skeleton_ref,
 		"",
 		nil,
+		provenance,
 	)
 	if !model_ok {
 		result.message = strings.clone(model_msg, allocator)
@@ -730,10 +734,11 @@ foliage_cook_bake_split :: proc(
 		}
 		name_buf: [256]u8
 		part_name := fmt.bprintf(name_buf[:], "%s_trunk", model_name_effective)
+		trunk_provenance := foliage_model_provenance(species, "trunk")
 		part := foliage_cook_write_part(
 			species, &part_generation, skinned, &rig, lod_limit,
 			trunk_mesh_path, trunk_model_path, part_name, trunk_mesh_source, skeleton_ref,
-			ap, allocator, cancel,
+			&trunk_provenance, ap, allocator, cancel,
 		)
 		defer foliage_part_cook_result_destroy(&part, allocator)
 		if !part.ok {
@@ -764,10 +769,11 @@ foliage_cook_bake_split :: proc(
 		}
 		name_buf: [256]u8
 		part_name := fmt.bprintf(name_buf[:], "%s_branch", model_name_effective)
+		branch_provenance := foliage_model_provenance(species, "branch")
 		part := foliage_cook_write_part(
 			species, &part_generation, skinned, &rig, lod_limit,
 			branch_mesh_path, branch_model_path, part_name, branch_mesh_source, skeleton_ref,
-			ap, allocator, cancel,
+			&branch_provenance, ap, allocator, cancel,
 		)
 		defer foliage_part_cook_result_destroy(&part, allocator)
 		if !part.ok {
@@ -803,7 +809,7 @@ foliage_cook_write_sway_clip :: proc(
 	allocator: mem.Allocator,
 ) -> cook.Write_Result {
 	if rig == nil || rig.joint_count == 0 do return {false, "no skeleton joints for clip"}
-	frame_count := clamp(int(species.animation.clip_frames), 2, 64)
+	frame_count := clamp(int(species.animation.clip_frames), FOLIAGE_CLIP_FRAMES_MIN, FOLIAGE_CLIP_FRAMES_MAX)
 	sample_rate := f32(4)
 	frames := make([]formats.BANIM_Joint_TRS, frame_count * rig.joint_count, allocator)
 	defer delete(frames, allocator)

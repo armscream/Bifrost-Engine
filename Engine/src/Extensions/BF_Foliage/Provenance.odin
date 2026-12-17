@@ -1,0 +1,125 @@
+// Generated-output provenance for cooked foliage assets. The resolved species
+// parameters are fingerprinted and written alongside the generator/schema
+// version, seed and source species id in the model's additive PROVENANCE
+// section, so a baked asset can be traced without leaking the preset itself.
+package BF_Foliage
+
+import cook "../../Tools/asset_cook"
+
+FOLIAGE_TOOL_NAME :: "BF_Foliage"
+FOLIAGE_TOOL_VERSION :: "0.1.0"
+
+@(private)
+foliage_provenance_mix_bool :: proc(h: u64, value: bool) -> u64 {
+	return foliage_hash_combine(h, value ? 1 : 0)
+}
+
+@(private)
+foliage_provenance_mix_u32 :: proc(h: u64, value: u32) -> u64 {
+	return foliage_hash_combine(h, u64(value))
+}
+
+@(private)
+foliage_provenance_mix_f32 :: proc(h: u64, value: f32) -> u64 {
+	return foliage_hash_combine(h, u64(transmute(u32)value))
+}
+
+// foliage_species_parameters_hash fingerprints every generation parameter a
+// species resolves to. Any change to a parameter that feeds geometry or output
+// changes the hash; names, ids and unused material metadata do not.
+foliage_species_parameters_hash :: proc(species: ^Foliage_Species) -> u64 {
+	if species == nil do return 0
+	h := u64(0x666F_6C69_6167_6531)
+	h = foliage_provenance_mix_u32(h, u32(species.generator))
+	h = foliage_provenance_mix_u32(h, species.generator_version)
+	h = foliage_hash_combine(h, species.seed)
+
+	h = foliage_provenance_mix_f32(h, species.trunk.height)
+	h = foliage_provenance_mix_f32(h, species.trunk.radius)
+	h = foliage_provenance_mix_f32(h, species.trunk.taper)
+	h = foliage_provenance_mix_f32(h, species.trunk.lean[0])
+	h = foliage_provenance_mix_f32(h, species.trunk.lean[1])
+	h = foliage_provenance_mix_f32(h, species.trunk.curvature)
+	h = foliage_provenance_mix_u32(h, species.trunk.segments)
+	h = foliage_provenance_mix_u32(h, species.trunk.stem_count)
+
+	h = foliage_provenance_mix_bool(h, species.roots.enabled)
+	h = foliage_provenance_mix_u32(h, species.roots.count)
+	h = foliage_provenance_mix_f32(h, species.roots.length)
+	h = foliage_provenance_mix_f32(h, species.roots.radius)
+	h = foliage_provenance_mix_f32(h, species.roots.flare)
+	h = foliage_provenance_mix_f32(h, species.roots.spread)
+	h = foliage_provenance_mix_u32(h, species.roots.segments)
+
+	h = foliage_provenance_mix_u32(h, species.branches.levels)
+	h = foliage_provenance_mix_u32(h, species.branches.count)
+	h = foliage_provenance_mix_f32(h, species.branches.whorl_spacing)
+	h = foliage_provenance_mix_f32(h, species.branches.start_height)
+	h = foliage_provenance_mix_f32(h, species.branches.angle_deg)
+	h = foliage_provenance_mix_f32(h, species.branches.length_ratio)
+	h = foliage_provenance_mix_f32(h, species.branches.taper)
+	h = foliage_provenance_mix_f32(h, species.branches.curl)
+	h = foliage_provenance_mix_f32(h, species.branches.length_variation)
+	h = foliage_provenance_mix_f32(h, species.branches.angle_variation)
+	h = foliage_provenance_mix_u32(h, species.branches.segments)
+
+	h = foliage_provenance_mix_u32(h, u32(species.foliage.representation))
+	h = foliage_provenance_mix_f32(h, species.foliage.density)
+	h = foliage_provenance_mix_u32(h, species.foliage.cluster_size)
+	h = foliage_provenance_mix_f32(h, species.foliage.leaf_size)
+	h = foliage_provenance_mix_f32(h, species.foliage.card_size)
+	h = foliage_provenance_mix_u32(h, species.foliage.cards_per_cluster)
+	h = foliage_provenance_mix_u32(h, species.foliage.start_depth)
+	h = foliage_provenance_mix_f32(h, species.foliage.droop)
+	h = foliage_provenance_mix_f32(h, species.foliage.color[0])
+	h = foliage_provenance_mix_f32(h, species.foliage.color[1])
+	h = foliage_provenance_mix_f32(h, species.foliage.color[2])
+
+	h = foliage_provenance_mix_u32(h, u32(species.output.kind))
+	h = foliage_provenance_mix_bool(h, species.output.write_lods)
+	h = foliage_provenance_mix_bool(h, species.output.write_collision)
+	h = foliage_provenance_mix_u32(h, species.lod.count)
+	for lod in 0 ..< min(int(species.lod.count), FOLIAGE_MAX_LODS) {
+		h = foliage_provenance_mix_f32(h, species.lod.distances[lod])
+	}
+	h = foliage_provenance_mix_bool(h, species.animation.enabled)
+	h = foliage_provenance_mix_f32(h, species.animation.sway_amplitude)
+	h = foliage_provenance_mix_f32(h, species.animation.sway_speed)
+	h = foliage_provenance_mix_u32(h, species.animation.bone_limit)
+	h = foliage_provenance_mix_u32(h, species.animation.clip_frames)
+	h = foliage_provenance_mix_bool(h, species.collision.enabled)
+	h = foliage_provenance_mix_f32(h, species.collision.capsule_radius)
+	h = foliage_provenance_mix_f32(h, species.collision.capsule_height)
+
+	h = foliage_provenance_mix_bool(h, species.parts.separate_trunk_branches)
+	h = foliage_provenance_mix_u32(h, species.limits.max_depth)
+	h = foliage_provenance_mix_u32(h, species.limits.max_segments)
+	h = foliage_provenance_mix_u32(h, species.limits.max_branches)
+	h = foliage_provenance_mix_u32(h, species.limits.max_leaves)
+	h = foliage_provenance_mix_u32(h, species.limits.max_vertices)
+	h = foliage_provenance_mix_u32(h, species.limits.max_triangles)
+	return h
+}
+
+// foliage_model_provenance builds the cook provenance record for one model
+// output. `part` identifies combined/split outputs.
+foliage_model_provenance :: proc(
+	species: ^Foliage_Species,
+	part: string,
+) -> cook.Cook_Model_Provenance {
+	prov := cook.Cook_Model_Provenance {
+		tool           = FOLIAGE_TOOL_NAME,
+		tool_version   = FOLIAGE_TOOL_VERSION,
+		part           = part,
+	}
+	if species == nil do return prov
+	id := u128(species.id)
+	prov.generator_version = species.generator_version
+	prov.schema_version = species.schema_version
+	prov.seed = species.seed
+	prov.parameters_hash = foliage_species_parameters_hash(species)
+	prov.source_id_lo = u64(id)
+	prov.source_id_hi = u64(id >> 64)
+	return prov
+}
+

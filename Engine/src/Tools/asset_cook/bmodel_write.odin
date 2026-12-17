@@ -39,6 +39,7 @@ cook_write_bmodel :: proc(
 	skeleton_source: string = "",
 	import_source: string = "",
 	nodes: []Cook_Model_Node = nil,
+	provenance: ^Cook_Model_Provenance = nil,
 ) -> (ok: bool, message: string) {
 	group := Cook_Model_Group {
 		name       = model_name,
@@ -46,7 +47,7 @@ cook_write_bmodel :: proc(
 		bounds_max = model_bounds_max,
 		meshes     = meshes,
 	}
-	return cook_write_bmodel_groups(path, {group}, skeleton_source, import_source, nodes)
+	return cook_write_bmodel_groups(path, {group}, skeleton_source, import_source, nodes, provenance)
 }
 
 // cook_write_bmodel_groups serializes a manifest with one BMODEL_Model per
@@ -58,6 +59,7 @@ cook_write_bmodel_groups :: proc(
 	skeleton_source: string = "",
 	import_source: string = "",
 	nodes: []Cook_Model_Node = nil,
+	provenance: ^Cook_Model_Provenance = nil,
 ) -> (ok: bool, message: string) {
 	mesh_total := 0
 	for group in groups do mesh_total += len(group.meshes)
@@ -143,6 +145,25 @@ cook_write_bmodel_groups :: proc(
 		}
 	}
 
+	provenance_record: formats.BMODEL_Provenance
+	if provenance != nil {
+		if len(provenance.tool) > 0 {
+			provenance_record.tool_offset = string_table_add(&strings, provenance.tool)
+		}
+		if len(provenance.tool_version) > 0 {
+			provenance_record.tool_version_offset = string_table_add(&strings, provenance.tool_version)
+		}
+		if len(provenance.part) > 0 {
+			provenance_record.part_offset = string_table_add(&strings, provenance.part)
+		}
+		provenance_record.generator_version = provenance.generator_version
+		provenance_record.schema_version = provenance.schema_version
+		provenance_record.seed = provenance.seed
+		provenance_record.parameters_hash = provenance.parameters_hash
+		provenance_record.source_id_lo = provenance.source_id_lo
+		provenance_record.source_id_hi = provenance.source_id_hi
+	}
+
 	file_flags := formats.BMODEL_FLAG_LITTLE_ENDIAN
 	if any_skin {
 		file_flags |= formats.BMODEL_FLAG_SKINNED
@@ -179,6 +200,12 @@ cook_write_bmodel_groups :: proc(
 		append(&sections, formats.Container_Section_Data{
 			id = formats.BMODEL_SECTION_NODES,
 			data = mem.slice_to_bytes(node_records),
+		})
+	}
+	if provenance != nil {
+		append(&sections, formats.Container_Section_Data{
+			id = formats.BMODEL_SECTION_PROVENANCE,
+			data = mem.ptr_to_bytes(&provenance_record),
 		})
 	}
 

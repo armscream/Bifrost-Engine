@@ -18,6 +18,9 @@ FOLIAGE_MAX_TRUNK_SEGMENTS :: 64
 FOLIAGE_MAX_BRANCH_SEGMENTS :: 32
 FOLIAGE_MAX_LODS :: 4
 FOLIAGE_MAX_MATERIALS :: 64
+FOLIAGE_RUNTIME_MAX_JOINTS :: 255 // packed 8-bit skin joint indices
+FOLIAGE_CLIP_FRAMES_MIN :: 2
+FOLIAGE_CLIP_FRAMES_MAX :: 64
 
 Foliage_Profile :: enum u8 {
 	Tree,
@@ -739,6 +742,34 @@ foliage_species_validate :: proc(
 	}
 	if len(species.output.name) == 0 {
 		foliage_validation_add(&validation, .Warning, "output has no model name; a default name is used", allocator)
+	}
+	if species.output.kind == .Skeletal &&
+	   (species.animation.bone_limit == 0 || species.animation.bone_limit > FOLIAGE_RUNTIME_MAX_JOINTS) {
+		foliage_validation_add(
+			&validation, .Error,
+			fmt.tprintf(
+				"skeletal bone limit must be between 1 and %d", FOLIAGE_RUNTIME_MAX_JOINTS,
+			),
+			allocator,
+		)
+	}
+	if species.animation.enabled {
+		if species.animation.clip_frames < FOLIAGE_CLIP_FRAMES_MIN ||
+		   species.animation.clip_frames > FOLIAGE_CLIP_FRAMES_MAX {
+			foliage_validation_add(
+				&validation, .Warning,
+				fmt.tprintf(
+					"animation clip frames will be clamped to %d..%d",
+					FOLIAGE_CLIP_FRAMES_MIN, FOLIAGE_CLIP_FRAMES_MAX,
+				),
+				allocator,
+			)
+		}
+		if !(species.animation.sway_amplitude >= 0 && species.animation.sway_amplitude <= 1) {
+			foliage_validation_add(
+				&validation, .Warning, "animation sway amplitude will be clamped to 0..1", allocator,
+			)
+		}
 	}
 	if species.variation.count == 0 || species.variation.count > FOLIAGE_MAX_VARIANTS {
 		foliage_validation_add(

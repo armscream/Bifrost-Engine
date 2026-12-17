@@ -70,6 +70,85 @@ bmodel_without_nodes_has_no_sockets :: proc(t: ^testing.T) {
 }
 
 @(test)
+bmodel_provenance_round_trip :: proc(t: ^testing.T) {
+	// "" | "BF_Foliage" | "0.1.0" | "trunk"
+	strings := []u8{
+		0,
+		'B', 'F', '_', 'F', 'o', 'l', 'i', 'a', 'g', 'e', 0,
+		'0', '.', '1', '.', '0', 0,
+		't', 'r', 'u', 'n', 'k', 0,
+	}
+	header := BMODEL_Header{model_count = 0, mesh_count = 0}
+	provenance := BMODEL_Provenance{
+		tool_offset         = 1,
+		tool_version_offset = 12,
+		part_offset         = 18,
+		generator_version   = 3,
+		schema_version      = 2,
+		seed                = 0xDEAD_BEEF,
+		parameters_hash     = 0x1122_3344_5566_7788,
+		source_id_lo        = 7,
+		source_id_hi        = 9,
+	}
+	data, ok := container_encode(
+		BMODEL_MAGIC,
+		BMODEL_VERSION,
+		BMODEL_FLAG_LITTLE_ENDIAN,
+		[]Container_Section_Data {
+			{id = BMODEL_SECTION_STRINGS, data = strings},
+			{id = BMODEL_SECTION_HEADER, data = mem.ptr_to_bytes(&header)},
+			{id = BMODEL_SECTION_PROVENANCE, data = mem.ptr_to_bytes(&provenance)},
+		},
+	)
+	testing.expect(t, ok)
+	if !ok do return
+	defer delete(data)
+
+	view, parsed := bmodel_view_parse(data)
+	testing.expect(t, parsed)
+	if !parsed do return
+	defer bmodel_view_destroy(&view)
+	testing.expect(t, view.has_provenance)
+	testing.expect_value(t, bmodel_provenance_tool(&view), "BF_Foliage")
+	testing.expect_value(t, bmodel_provenance_tool_version(&view), "0.1.0")
+	testing.expect_value(t, bmodel_provenance_part(&view), "trunk")
+	got, found := bmodel_provenance(&view)
+	testing.expect(t, found)
+	testing.expect_value(t, got.generator_version, u32(3))
+	testing.expect_value(t, got.schema_version, u32(2))
+	testing.expect_value(t, got.seed, u64(0xDEAD_BEEF))
+	testing.expect_value(t, got.parameters_hash, u64(0x1122_3344_5566_7788))
+	testing.expect_value(t, got.source_id_lo, u64(7))
+	testing.expect_value(t, got.source_id_hi, u64(9))
+}
+
+@(test)
+bmodel_without_provenance_has_none :: proc(t: ^testing.T) {
+	header := BMODEL_Header{model_count = 0, mesh_count = 0}
+	data, ok := container_encode(
+		BMODEL_MAGIC,
+		BMODEL_VERSION,
+		BMODEL_FLAG_LITTLE_ENDIAN,
+		[]Container_Section_Data {
+			{id = BMODEL_SECTION_STRINGS, data = []u8{0}},
+			{id = BMODEL_SECTION_HEADER, data = mem.ptr_to_bytes(&header)},
+		},
+	)
+	testing.expect(t, ok)
+	if !ok do return
+	defer delete(data)
+
+	view, parsed := bmodel_view_parse(data)
+	testing.expect(t, parsed)
+	if !parsed do return
+	defer bmodel_view_destroy(&view)
+	_, found := bmodel_provenance(&view)
+	testing.expect(t, !found)
+	testing.expect_value(t, bmodel_provenance_tool(&view), "")
+	testing.expect_value(t, bmodel_provenance_part(&view), "")
+}
+
+@(test)
 bsk_joint_names_round_trip :: proc(t: ^testing.T) {
 	// "" | "Skel" | "Hip" | "Hand" | "OldHip" | "OldHand"
 	strings := []u8{
