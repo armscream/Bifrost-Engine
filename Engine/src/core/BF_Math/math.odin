@@ -218,6 +218,35 @@ mat4_from_trs :: proc(position: Vec3, rotation: quaternion128, scale: Vec3) -> M
 	return out
 }
 
+// fov_y is in radians. Right-handed, looking down -Z, clip depth [0, 1].
+mat4_perspective :: proc(fov_y, aspect, near, far: f32) -> Mat4 {
+	out: Mat4
+	if fov_y <= 0 || aspect <= 0 || near <= 0 || far <= near {
+		return MAT4_IDENTITY
+	}
+	f := 1.0 / math.tan(fov_y * 0.5)
+	out[0] = f / aspect
+	out[5] = f
+	out[10] = far / (near - far)
+	out[11] = -1
+	out[14] = (far * near) / (near - far)
+	return out
+}
+
+// `height` is the full vertical extent in world units.
+mat4_orthographic :: proc(height, aspect, near, far: f32) -> Mat4 {
+	out: Mat4
+	if height <= 0 || aspect <= 0 || far <= near {
+		return MAT4_IDENTITY
+	}
+	out[0] = 2.0 / (height * aspect)
+	out[5] = 2.0 / height
+	out[10] = 1.0 / (near - far)
+	out[14] = near / (near - far)
+	out[15] = 1
+	return out
+}
+
 mat4_inverse :: proc(m: Mat4) -> (inv: Mat4, ok: bool) {
 	inv[0] =  m[5]*m[10]*m[15] - m[5]*m[11]*m[14] - m[9]*m[6]*m[15] + m[9]*m[7]*m[14] + m[13]*m[6]*m[11] - m[13]*m[7]*m[10]
 	inv[4] = -m[4]*m[10]*m[15] + m[4]*m[11]*m[14] + m[8]*m[6]*m[15] - m[8]*m[7]*m[14] - m[12]*m[6]*m[11] + m[12]*m[7]*m[10]

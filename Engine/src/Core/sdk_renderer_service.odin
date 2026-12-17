@@ -1,6 +1,16 @@
 // Engine/src/Core/sdk_renderer_service.odin
 package Core
 
+// One 3D view pane: a window-normalised rect (0..1, top-left origin), the
+// camera used for the pane, and the debug view that pane composites. Panes are
+// authored by the editor and rendered by the renderer; a zero count keeps the
+// legacy single clipped view.
+Renderer_View_Pane :: struct {
+	rect:       [4]f32,
+	camera:     Camera_Desc,
+	debug_view: u8,
+}
+
 Renderer_Service_ABI :: struct {
 	instance:        rawptr,
 	destroy:         proc(instance: rawptr),
@@ -221,6 +231,9 @@ Renderer_Service_ABI :: struct {
 		strength: f32,
 		shoulder: f32,
 	) -> bool,
+	// Split-view panes, appended so the ABI is never reordered. A zero count
+	// restores the legacy single clipped scene pass.
+	set_view_panes: proc(panes: [^]Renderer_View_Pane, count: u32),
 }
 
 @(private)

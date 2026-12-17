@@ -5,7 +5,9 @@
 **Owner:** `Engine/src/Extensions/BF_Editor_Level` (extension)
 **Host:** `Engine/src/Modules/BF_Editor` (module)
 **UI:** `Engine/src/Modules/BF_UI` (module) + vendored CalcUI
-**Status:** current as of 2026-12-16.
+**Status:** current as of 2026-12-17.
+
+**Landed (2026-12-17, latest):** Blender-style split viewports — `BF_GPU/View_Panes.odin` adds the renderer multi-view pass: Core `Renderer_Service_ABI` appends `set_view_panes` with `Renderer_View_Pane { rect, camera, debug_view }`, the GPU scene appends up to four synthetic pane cameras past the real camera entity ids, panes render at the shared maximum pane extent through one post-chain target set, and `Vk_Frame` records a full cull/compaction/shadow/geometry/post chain per pane. Per-pane `render_record_view_begin`/`end` patch the shared frame-context GPU buffer (active/cull/main camera entities, Forward+ cluster range) and clip rect before each pane and restore the base context after; split frames disable HZB occlusion to avoid mixing pane cameras, and leaving split mode pushes the base upload again. `BF_Editor/view_panes.odin` adds Single/Vertical/Horizontal/Quad layouts, ratio-clamped draggable splitters, per-pane camera/projection/debug-view/gizmo state, focus-follows-press, context-menu Split Vertical/Split Horizontal/Close Pane, and per-frame pane publishing; viewport ray, picking, marquee, body drag, camera pan and overlay gizmo use the focused or pointer pane, and extension `viewport_count`/`viewport_info` report every pane's rect, focus and projection. `mat4_perspective` / `mat4_orthographic` move to `Core/BF_Math` (BF_GPU aliases them). Headless tests cover pane rect layouts, split clamping, rect sanitization and shared pane target extent. Per-pane pick/gizmo/icon provider routing remains in §21.8.
 
 **Landed (2026-12-16, latest):** Blender-style viewport controls, sculpt brush set and panel split - `BF_Editor_Level/Viewport_UI.odin` adds a viewport-clamped overlay with a top-left mode icon bar and a left-side sculpt tool column owning generated pixel-icon textures (mode and sculpt buttons, active/disabled styling, tooltips, pointer occlusion for viewport picking and sculpt clicks). `LEVEL_SCULPT_TOOL` expands to 15 Blender-style brushes (`DrawSharp`, `Clay`, `ClayStrips`, `Layer`, `Inflate`, `Crease`, `Scrape`, `Fill`, `Pinch` alongside existing tools) with deterministic kernels in `Terrain_Deform.odin` and `B` / `Shift+B` cycling. Sculpt controls move to an Inspector `Sculpt` tab (`select_tool_tab` extension point v26 opens and focuses it from Sculpt mode) with compact tight rows; `Sockets` and `PCG` become standalone dock tools with the Level Tools panel keeping Layers/Validation/Prefabs. `BF_Editor` adds the v26 `select_tool_tab` facade, tool-tab selection, dock layout allowance for multiple top-left tools, and manually positioned Inspector resource slots. Headless tests cover the extended brush classes, `DrawSharp`/`Scrape`/`Fill` shapes; `BF_Editor_Level` passes 260 tests and `BF_Editor` 39.
 
@@ -251,7 +253,7 @@ greenfield "Level Editing Extension" or a new "Level Authoring SDK".
 | Area | Current state | Consequence for this plan |
 | --- | --- | --- |
 | Editor shell | `BF_Editor` module. Docks panels, owns camera, selection, Inspector, Viewport, Asset Browser, Folder Tree, Terminal and Play. | Level authoring is an extension of this, not a replacement. |
-| Extension API | `Core/editor_extension.odin` (v26): `add_tool`, dialog routing, log, viewport rect/pointer/active and per-index `viewport_count` / `viewport_info`, one external gizmo target, one viewport pick provider and one viewport press handler, entity select/add/place/delete/duplicate, `select_entity_mods` and `selected_entities` (multi-selection), a level-sidecar IO handler, an external undo-command bridge (`push_external_command` / `drop_external_commands`), `add_hotkey` / `remove_hotkey`, `set_preview_mode` / `preview_mode`, `frame_bounds`, `set_camera_pose`, `focus_inspector_component` / `focus_inspector_system`, `set_cancel_handler`, `refresh_asset_browser`, `set_asset_drop_handler`, `set_asset_drag_handler` (v24), `get_camera_pose`, `add_tool_tab` (v25) and `select_tool_tab` (v26). | Split panes still need per-index pick/gizmo/icon providers; the renderer has one scene pass. The host places `.bmodel` tiles itself and forwards other browser drops (currently `.bprefab`) to the registered extension handler. |
+| Extension API | `Core/editor_extension.odin` (v26): `add_tool`, dialog routing, log, viewport rect/pointer/active and per-index `viewport_count` / `viewport_info`, one external gizmo target, one viewport pick provider and one viewport press handler, entity select/add/place/delete/duplicate, `select_entity_mods` and `selected_entities` (multi-selection), a level-sidecar IO handler, an external undo-command bridge (`push_external_command` / `drop_external_commands`), `add_hotkey` / `remove_hotkey`, `set_preview_mode` / `preview_mode`, `frame_bounds`, `set_camera_pose`, `focus_inspector_component` / `focus_inspector_system`, `set_cancel_handler`, `refresh_asset_browser`, `set_asset_drop_handler`, `set_asset_drag_handler` (v24), `get_camera_pose`, `add_tool_tab` (v25) and `select_tool_tab` (v26). | Split-view rendering, pane layout and per-pane `viewport_info` landed; per-index pick/gizmo/icon providers still route through the focused pane. The host places `.bmodel` tiles itself and forwards other browser drops (currently `.bprefab`) to the registered extension handler. |
 | Level document | `BF_MapDB` `.bmap`: entities, assets, chunks, lights, hierarchy, entity assets, terrain, paged terrain tiles and post overrides. Sections are additive. | This is the current level document. Authoring still lives in `.blevel`. |
 | Extension data | `BF_Editor_Level` owns terrain regions (with authored names in `.blevel` section 14 `REGION_META`), splat, deformation deltas, surface rules, post override, `LEVEL_SURFACE`/`LEVEL_BRUSH`, splines (plus branch links), PCG generators, prefab instances, sockets, layers, decal records, graph state, and `.bgraph` files. `.blevel` has sections for doc, terrain, splat, brushes, regions, terrain-extra, post, terrain-meta, brush flags, splines (section 10), PCG generators (section 11), PCG generator extras (section 12: model asset references and committed entity mapping), prefab instances (section 13: source path, placement transform and stable-ID ↔ entity mapping), region names (section 14), brush face records (section 15 `BRUSH_FACES`), authored decals (section 16 `DECALS`), PCG manual overrides (section 17 `PCG_OVERRIDES`), `.slayer` paths (section 18 `SPLAT_LAYERS`), sockets (section 19 `SOCKETS`: owner, local frame, category/tags, connection rules and limits), layers (section 20 `LAYERS`: visibility/lock flags and authoring-object membership), additive section 21 (`PREFAB_OVERRIDES` storing instance-local sparse prefab overrides aligned with `PREFABS`) and section 22 (`SPLINE_BRANCHES`: stable branch IDs linking two spline/point anchors). Brushes store per-brush texture, hidden state and per-face materials/UVs, splines store transform/flags/points/tangents/width/roll/tags with welded branch links, generators store graph path/version, input refs, assets, seed, bounds, output policy, source hash, status, committed mappings and transform overrides, instances store root flags for spawned entities and instance-local overrides, and decals store position/radius/normal/depth/strength/shoulder. | Generator previews/jobs are transient; `.Bake_Assets` writes deterministic `pcg/{meshes,models}/pcg_<id>` cooked outputs. Decals persist and replay from `.blevel`; the renderer layer itself is still transient. Layers cover authoring objects only, not MapDB entities. |
 | Foliage generator | `BF_Foliage` extension: tool-local `.bspecies` species presets, deterministic skeleton/geometry/LOD generation (full/cards/hybrid leaf representations), static and skeletal output through `Tools/asset_cook`, a Foliage Generator panel and map-free main-viewport preview on overlay mesh/line layer 3. | Species stay out of `.blevel`, MapDB, the asset DB and PCG; PCG handles distribution through baked `Asset_ID` assets. |
@@ -262,7 +264,7 @@ greenfield "Level Editing Extension" or a new "Level Authoring SDK".
 | Tooltips | ABI v22: `UI_Widget_Service.set_tooltip` clones text into BF_UI and calls `GUI.Widget_Set_Tooltip`; `ui_tooltip` / `level_tip` wrappers cover Level panel sections, Scene Hierarchy, Inspector rows, environment/post/terrain/splat/sculpt/geometry controls, the viewport overlay (projection, active View button, transform, snap, Culling Bounds freeze), the viewport mode/sculpt icon buttons, menus, Tools visibility rows and Asset Browser controls. | Per-debug-view popup row tooltips remain nice-to-have gaps. |
 | Hotkeys | Configurable table in `BF_Editor/hotkeys.odin`; the Editor Settings dialog renders, validates and persists every row in `editor.toml` `[hotkeys]`. Extension point exposes `add_hotkey` / `remove_hotkey`. Blender-style `1..5` mode shortcuts register from `BF_Editor_Level`; terrain-grid toggle and debug-view next/previous/off are configurable rows. Camera movement keys are configurable `.Camera` rows that rebind BF_Input actions. | Debug-view popup row tooltips remain; no other hotkey gaps are tracked. |
 | Gizmo | `BF_Editor` owns one gizmo with World/Local space and translate/rotate/scale modes. An extension can publish exactly one external object through `set_gizmo_object`; the host mirrors mode, space and snap settings and calls begin/update/end. Host multi-selection translates, rotates and scales all selected entities under one grouped undo command (rotate/scale pivot at the selection bounds centre). Handle size is a persisted Editor Settings > Viewport multiplier (`gizmo_size`, 0.25..4) applied through `UI_Gizmo3D_State.size`. | Brushes, spline points/whole splines, prefab instance placements and PCG generator bounds use the external gizmo. |
-| Viewport | Perspective and orthographic camera support exists in `BF_GPU`. The editor camera has a perspective free-fly mode plus fixed-axis top/front/side views with a projection picker, MMB pan and keyboard/wheel zoom. Extensions can read `active_camera_view_proj`, the viewport rect/pointer, and call `frame_bounds` / `set_camera_pose`. Host viewport selection supports marquee box select, overlap-click cycling, isolate/hide and a right-click context menu. `BF_Editor_Level/Viewport_UI.odin` adds the top-left mode icon bar and Sculpt mode tool column clamped to the viewport cell. | Split panes still need per-index pick/gizmo/icon providers and a renderer multi-view pass. |
+| Viewport | Perspective and orthographic camera support exists in `BF_GPU`. The editor camera has a perspective free-fly mode plus fixed-axis top/front/side views with a projection picker, MMB pan and keyboard/wheel zoom. Split viewports (Single/Vertical/Horizontal/Quad) render independent pane cameras and debug views with draggable splitters. Extensions can read `active_camera_view_proj`, the viewport rect/pointer, `viewport_count`/`viewport_info`, and call `frame_bounds` / `set_camera_pose`. Host viewport selection supports marquee box select, overlap-click cycling, isolate/hide and a right-click context menu. `BF_Editor_Level/Viewport_UI.odin` adds the top-left mode icon bar and Sculpt mode tool column clamped to the viewport cell. | Per-pane pick/gizmo/icon provider hooks remain focused-pane only. |
 | Overlays | Layered line buffers (`overlay_layer_lines_set/clear`, layers 0–7) and layered mesh buffers (`overlay_layer_mesh_set/clear`, layers 0–7) work outside `ODIN_DEBUG`. Terrain uses mesh layer 0; brushes use mesh layer 1; splines use line layer 1 (curves, handles, point markers); PCG uses line layer 2 (points/normals/bounds) and mesh layer 2 (point markers); foliage uses mesh and line layer 3; sockets use line layer 4. | Hidden layers skip overlay output. |
 | Undo | `BF_Editor/undo.odin` is a bounded stack for MapDB entity commands, authored component/system edits and opaque extension commands. `BF_Editor_Level/Undo.odin` pushes terrain (including clear deformation, spline corridor modes/splat painting and region lifecycle/resize snapshots), splat, decal stamp/clear/track, brush-add, brush-remove, grouped brush properties/transforms/visibility/face edits, multi-brush delete, grouped brush replacements (clip/subtract/union/intersect/hollow), spline add/remove/edit, PCG generator add/remove/edit (including asset and output-policy edits), grouped PCG generator transforms, PCG commit entity create/remove records, prefab instance add/remove/edit (including instance-local Bounds/Light override rebuilds), hierarchy entity reparent, socket add/remove/edit and layer changes through `push_external_command`; shared prefab/PCG gizmo drags and viewport brush/handle drags use grouped commands keyed by stable IDs. | Terrain lifecycle/resize undo uses bounded region snapshots; tiled regions are skipped and keep their existing non-undoable behavior. |
 | Asset browser | `BF_Editor/browser.odin`: one directory; `.bmodel` tiles place at the cursor (terrain surface alignment when enabled, y = 0 fallback) or at the origin from toolbar Place, support array copies along +X under one grouped undo, and can replace the selected entity's model in place preserving transform; `.bprefab` entries route through extension point v21 `set_asset_drop_handler` to create persisted prefab instances at the cursor/origin with undo. | Sparse per-node `.bprefab` component overrides and instance-local overrides (section 21, panel edits Name/Asset/Transform) landed. Prefab instance placement/editing also lives in the Level Tools Prefabs section. Mesh-raycast surface hits await a mesh raycast path. |
@@ -452,6 +454,15 @@ Level_Object_ID :: distinct u128
 - Orthographic top/front/side views have landed in `BF_Editor`: projection picker, MMB
   pan and keyboard/wheel zoom. `Camera_Desc` carries `orthographic` / `ortho_height`.
   Mouse-wheel zoom uses `UI_Pointer_State.wheel` for both ortho and perspective.
+- Split viewports have landed: `BF_Editor/view_panes.odin` lays out Single/Vertical/
+  Horizontal/Quad panes with draggable ratio splitters, per-pane camera/projection,
+  debug view and gizmo state, and publishes `Renderer_View_Pane` entries through
+  `Renderer_Service_ABI.set_view_panes`. `BF_GPU` renders each pane into the shared
+  maximum-pane target and blits it to the pane rect; overlays draw per pane with the
+  pane camera. Picking, marquee, body drag, camera pan and the shared gizmo follow the
+  focused or pointer pane. Extension point `viewport_rect` / `viewport_pointer` operate
+  on the focused pane while `viewport_count` / `viewport_info` enumerate every pane;
+  per-index pick/gizmo/icon providers remain open.
 - `UI_Pointer_State.mods` carries the shift/ctrl/alt bits from the last UI input event
   and is used by host multi-select (Shift adds, Ctrl toggles).
 - `frame_bounds` and `set_camera_pose` (ABI v16) let tools frame generated/loaded terrain
@@ -1271,7 +1282,10 @@ Remaining (detailed in §21):
 - [x] Inspector parenting field, Euler rotation mode, transform reset and copy/paste with
   a `Transform (Local)` indicator.
 - [x] GLTF-light and invisible-object viewport icons plus a terrain-centre icon.
-- [x] Split-viewport ABI and host reporting; renderer multi-view passes remain.
+- [x] Split-viewport ABI, editor pane layout and renderer multi-view passes (Single/
+  Vertical/Horizontal/Quad, per-pane cameras/debug views, splitters, focused-pane picking
+  and extension `viewport_count`/`viewport_info`); per-index extension provider hooks
+  remain.
 
 ## 19. Acceptance criteria
 
@@ -1347,8 +1361,9 @@ Remaining:
    placement/gizmo/authoring UI, Asset Browser drag/drop and Prefabs-section override
    controls for Transform/Name/Asset/Bounds/Light).
 4. Editor UX completion - viewport mode/sculpt controls, Sculpt Inspector tab, standalone
-   Sockets/PCG panels and sculpt brush set landed; remaining object-glyph/billboard
-   polish and split viewports. Tracked in section 21.
+   Sockets/PCG panels, sculpt brush set and split viewports landed; remaining
+   object-glyph/billboard polish and per-pane extension pick/gizmo/icon hooks. Tracked
+   in section 21.
 5. PCG completion — `parallel_for` point batching and per-point asset preview
    thumbnails (asset baking landed).
 6. Foliage polish — automatic Asset Browser refresh after bake landed; additional
@@ -1598,23 +1613,32 @@ authoring; P3 hotkeys and viewport controls.
 - [ ] If hundreds of icons become expensive, replace the UI overlay with a layered
   renderer billboard pass (the ABI layer path is already available).
 
-### 21.8 Split viewports (Blender-style) [ABI foundation landed]
+### 21.8 Split viewports (Blender-style) [landed; per-pane extension hooks partial]
 
 - [done] Core extension point v14 appends `viewport_count` and `viewport_info`, with
-  `Editor_Viewport_Info { rect, visible, focused, projection }`. The ABI is per-index
-  so split panes only grow the count; existing `viewport_rect` / `viewport_pointer`
-  keep their single-cell meaning.
-- [done] `BF_Editor` answers index 0 from the current viewport cell and the active
-  camera projection. No extension has to special-case the split state yet.
-- [ ] BF_GPU still renders one scene pass with one active camera and one normalized
-  scene clip. Independent panes need a renderer ABI that accepts N
-  `{rect, camera}` entries and repeats the scene + post chain per entry (or renders
-  each pane to an offscreen target). This is the blocking piece.
-- [ ] Editor-side layout: N panes with per-pane projection/orientation, debug view,
-  gizmo mode/space and overlay state; splitters; focus follows the last pointer
-  press inside a pane.
-- [ ] Pointer/ray routing: `editor_viewport_ray`, picking, body drag, camera
-  navigation and the shared gizmo read the focused pane instead of
-  `dock_viewport`.
-- [ ] Per-viewport extension hooks: pass the pane index to pick, gizmo and icon
-  providers; keep selection and undo shared.
+  `Editor_Viewport_Info { rect, visible, focused, projection }`. The host answers every
+  published pane's rect, focus and projection; `viewport_rect` / `viewport_pointer` still
+  follow the focused pane for single-object tools.
+- [done] `BF_Editor` publishes per-pane info from the split layout. Extensions that do
+  not need per-pane routing keep using the focused pane.
+- [done] BF_GPU multi-view rendering: `Renderer_Service_ABI.set_view_panes` (append-only)
+  accepts up to four `{rect, camera, debug_view}` panes. `BF_GPU/View_Panes.odin` appends
+  synthetic pane cameras to the GPU camera pool past the real camera entity ids, renders
+  each pane at the shared maximum pane extent through the existing post-chain target set,
+  and `Vk_Frame` records cull/compaction/shadow/geometry/post per pane. Pane begin/end
+  patch the shared frame-context GPU buffer and clip rect, restore the base context after
+  the last pane, and split frames disable HZB occlusion because its temporal validity is
+  computed against one camera.
+- [done] Editor-side layout: `BF_Editor/view_panes.odin` implements Single/Vertical/
+  Horizontal/Quad panes with per-pane camera pose/projection/ortho height, debug view,
+  gizmo mode/space/pivot, draggable ratio-clamped splitters, Reset Layout, context-menu
+  Split Vertical/Split Horizontal/Close Pane, and focus follows the last viewport press.
+  The camera frame/reset functions replicate the framed camera across panes.
+- [done] Pointer/ray routing: `editor_viewport_ray`, picking, body drag, marquee,
+  camera pan, gizmo projection and scene clipping read the focused or pointer pane
+  instead of `dock_viewport`.
+- [ ] Per-viewport extension hooks: pass the pane index to pick, gizmo and icon providers;
+  keep selection and undo shared. `viewport_count`/`viewport_info` are live, but the
+  level extension still routes overlays and authoring UI through the focused pane's
+  `viewport_rect` / `viewport_pointer`, and the focused ECS camera carries the pane aspect
+  for `active_camera_view_proj` consumers.
