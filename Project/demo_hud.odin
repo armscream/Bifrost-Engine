@@ -7,7 +7,7 @@ package Project
 import Core "../Engine/src/Core"
 import mth "../Engine/src/Core/BF_Math"
 
-DEMO_HUD_HINT :: "WASD Move  •  SPACE Jump  •  CTRL Strafe Mode  •  TAB Camera  •  Y Character  •  MMB Orbit / Wheel Zoom (Third Person)  •  Mouse Look (First Person)"
+DEMO_HUD_HINT :: "WASD Move  •  SPACE Jump  •  CTRL Strafe Mode  •  ALT Free-look  •  TAB Camera  •  Y Character  •  MMB Orbit / Wheel Zoom (Third Person)  •  Mouse Look (First Person)"
 DEMO_HEALTH_BAR_WIDTH :: f32(60)
 DEMO_HEALTH_BAR_HEIGHT :: f32(8)
 DEMO_HEALTH_BAR_HEAD_OFFSET :: f32(2.05)

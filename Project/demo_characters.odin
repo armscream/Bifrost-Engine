@@ -153,6 +153,31 @@ project_demo_toggle_orientation :: proc(entity: Core.Entity_Handle) {
 	_ = Core.engine_ecs_component_set(entity, "character_mover", "", update[:])
 }
 
+@(private = "file")
+project_demo_toggle_free_look :: proc(entity: Core.Entity_Handle) {
+	if entity == Core.ENTITY_HANDLE_INVALID do return
+	if !Core.engine_ecs_entity_is_alive(entity) do return
+	fields_buf: [32]Core.Component_Field_Value
+	count, ok := Core.engine_ecs_component_get(entity, "camera", "FirstPerson", fields_buf[:])
+	current := i32(0)
+	if ok && count > 0 {
+		fields := fields_buf[:min(int(count), len(fields_buf))]
+		if field, found := Core.component_field_values_find(fields, "look_mode"); found {
+			#partial switch field.value.type {
+			case .I32, .Enum: current = field.value.i32_value
+			case .F32: current = i32(field.value.f32_value)
+			}
+		}
+	}
+	// 0 = Free-look (camera yaw independent of body, clamped relative to body),
+	// 1 = Orient to Camera (body yaw follows the first-person camera).
+	next := current == 0 ? i32(1) : i32(0)
+	update := [1]Core.Component_Field_Value {
+		{name = "look_mode", value = Core.component_value_i32(next)},
+	}
+	_ = Core.engine_ecs_component_set(entity, "camera", "FirstPerson", update[:])
+}
+
 project_demo_control_tick :: proc() {
 	st := &PROJECT_DEMO_CONTROL
 	controller := Core.engine_controller_local()
@@ -219,6 +244,9 @@ project_demo_control_tick :: proc() {
 	}
 	if Core.engine_input_action_triggered(DEMO_INPUT_PLAYER, "Player.ToggleOrientation") {
 		project_demo_toggle_orientation(st.possessed)
+	}
+	if Core.engine_input_action_triggered(DEMO_INPUT_PLAYER, "Player.ToggleFreeLook") {
+		project_demo_toggle_free_look(st.possessed)
 	}
 
 	project_demo_write_movement(st.possessed)

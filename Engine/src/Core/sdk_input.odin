@@ -37,7 +37,8 @@ Input_Key :: enum u32 {
 	F11        = 68,
 	F12        = 69,
 	LeftControl = 224,
-	LeftShift  = 225,
+	LeftShift   = 225,
+	LeftAlt     = 226,
 	// Letter keys the sample editor camera uses. Values are SDL scancodes.
 	L          = 15,
 	R          = 21,

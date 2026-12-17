@@ -1,6 +1,6 @@
 # Character Controller Demo (`CCdemo`) — Design and Implementation Plan
 
-**Status:** complete — stages 1-16 landed; no remaining work
+**Status:** complete — stages 1-17 landed; no remaining work
 **Level:** `Project/import/maps/CCdemo.bmap` (built from cropped `terraintest` terrain + `human-character` instances/`entity-spawn` node)
 **Related plans:** `Plans/box3d-physics-architecture-outline.md`,
 `Plans/box3d-physics-integration-plan.md`, `Plans/editorplan.md`,
@@ -899,6 +899,8 @@ sections + generated system sections:
 14. [DONE] Normalize +Z-facing glTF/Mixamo character rigs at skin load
     (root/head frames, head inverse bind, clip frames) so rendering, sockets,
     look-at and character facing all agree on -Z forward.
+15. [DONE] Left Alt (`Player.ToggleFreeLook`) toggles the FirstPerson camera
+    between Free-look and Orient to Camera.
 
 ---
 
@@ -975,6 +977,8 @@ sections + generated system sections:
     movement direction.
   - `Y` cycles active character and retargets camera views.
   - `TAB` cycles first-person (head socket) and third-person (spring arm).
+  - `ALT` toggles first-person Free-look (`look_mode` 0) and Orient to Camera
+    (`look_mode` 1) on the FirstPerson camera component.
   - first-person uses captured mouse look; third-person MMB+mouse orbits
     around socket; mouse wheel zooms arm within exposed min/max limits;
     optional spring smooths follow.
@@ -1278,4 +1282,13 @@ tool visibility, travel-busy hide) and Core/BF_DAG/BF_MapDB tests landed.
   to the camera (previously its front was shown), so WASD facing and head/gaze
   look-at agree with the camera and cursor. No cooked asset regeneration was
   needed.
-- **Plan complete:** all stages 1-16 are landed; no remaining planned work.
+- **Stage 17 — Left Alt first-person free-look toggle: done.** Added
+  `Core.Input_Key.LeftAlt` (SDL scancode 226) and project action
+  `Player.ToggleFreeLook` bound to Left Alt, listed in the Controls rebind
+  panel and shown in the HUD hint. Pressing it while possessing flips the
+  `FirstPerson` camera component's authored `look_mode` via
+  `engine_ecs_component_set` (0 = Free-look, 1 = Orient to Camera), matching
+  the existing strafe-mode toggle pattern; `Camera_Rig` already reads
+  `look_mode` dynamically. `odin check Project -no-entry-point` passes and the
+  Debug profile rebuilds cleanly.
+- **Plan complete:** all stages 1-17 are landed; no remaining planned work.

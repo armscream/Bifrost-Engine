@@ -31,6 +31,7 @@ DEMO_INPUT_DEFAULT_BINDINGS := [?]Demo_Input_Binding {
 	{"Jump", u32(Core.Input_Key.Space), false},
 	{"Player.NextCharacter", u32(Core.Input_Key.Y), false},
 	{"Player.ToggleOrientation", u32(Core.Input_Key.LeftControl), false},
+	{"Player.ToggleFreeLook", u32(Core.Input_Key.LeftAlt), false},
 	{"Camera.NextView", u32(Core.Input_Key.Tab), false},
 	{"Map.TravelCCdemo", u32(Core.Input_Key.F5), true},
 	{"Map.TravelTerrainTest", u32(Core.Input_Key.F6), true},
@@ -44,6 +45,7 @@ DEMO_INPUT_BINDABLE_ACTIONS :: []string {
 	"Jump",
 	"Player.NextCharacter",
 	"Player.ToggleOrientation",
+	"Player.ToggleFreeLook",
 	"Camera.NextView",
 	"Map.TravelCCdemo",
 	"Map.TravelTerrainTest",
@@ -100,6 +102,7 @@ project_demo_input_init :: proc() {
 	demo_input_register_action("Jump", .Bool)
 	demo_input_register_action("Player.NextCharacter", .Bool)
 	demo_input_register_action("Player.ToggleOrientation", .Bool)
+	demo_input_register_action("Player.ToggleFreeLook", .Bool)
 	demo_input_register_action("Camera.NextView", .Bool)
 	demo_input_register_action("Camera.Orbit", .Bool)
 	demo_input_register_action("Camera.Zoom", .Float)
@@ -210,6 +213,7 @@ project_input_key_name :: proc(scancode: u32) -> string {
 	case u32(Core.Input_Key.F12): return "F12"
 	case u32(Core.Input_Key.LeftControl): return "Left Control"
 	case u32(Core.Input_Key.LeftShift): return "Left Shift"
+	case u32(Core.Input_Key.LeftAlt): return "Left Alt"
 	case 0: return "-"
 	}
 	if scancode >= 4 && scancode <= 29 do return DEMO_INPUT_KEY_LETTERS[scancode - 4]
@@ -226,6 +230,7 @@ project_demo_input_action_label :: proc(action: string) -> string {
 	case "Jump": return "Jump"
 	case "Player.NextCharacter": return "Next Character"
 	case "Player.ToggleOrientation": return "Toggle Strafe Mode"
+	case "Player.ToggleFreeLook": return "Toggle Free-look (First Person)"
 	case "Camera.NextView": return "Next Camera"
 	case "Map.TravelCCdemo": return "Travel: CCdemo"
 	case "Map.TravelTerrainTest": return "Travel: Terrain Test"
