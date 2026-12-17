@@ -20,7 +20,7 @@ document owns the detailed design; this file owns ordering and acceptance.
 | 0 | Foundations, P0 gates, build/module wiring, recording/replay handles | Landed |
 | 1 | SDK v2 runtime core: bodies, shapes, joints, queries, events, debug draw | Landed |
 | 2 | Asset collision cooking: settings, `.bmesh`/`.bSKM` collision, hulls | Landed |
-| 3 | ECS/MapDB: compact components, side arrays, active sync, streaming, `.bmap` | Planned |
+| 3 | ECS/MapDB: compact components, side arrays, active sync, streaming, `.bmap` | Landed |
 | 4 | Editor v1: physics tab, overlays, pick/gizmo, collider editing, undo | Planned |
 | 5 | Constraints, `.bphys` physics assets, Physics Asset Editor | Planned |
 | 6 | Vehicles (`.bvehicle`) and unified flight models (`.bflight`) | Planned |
@@ -29,7 +29,7 @@ document owns the detailed design; this file owns ordering and acceptance.
 | 9 | `BF_Ballistics` plugin: profiles, spread groups, penetration/ricochet | Planned |
 | 10 | Hardening, benchmarks, SIMD glue loops, docs | Planned |
 
-Stages 0-2 are landed (2026-12-17). Update this table and the stage
+Stages 0-3 are landed (2026-12-17). Update this table and the stage
 checkboxes as later stages land.
 
 ## 2. Dependency graph
@@ -319,14 +319,14 @@ static/foliage collision is grouped per chunk.
 
 ### Definition of done
 
-- [ ] A physics-enabled level streams in and simulates.
-- [ ] Dynamic transforms reach ECS/render; static bodies sync only when dirty.
-- [ ] 65k entities with sparse physics do not scan every entity per frame.
-- [ ] `.blevel` save/load preserves authoring; Save bakes the `.bmap` runtime
+- [x] A physics-enabled level streams in and simulates.
+- [x] Dynamic transforms reach ECS/render; static bodies sync only when dirty.
+- [x] 65k entities with sparse physics do not scan every entity per frame.
+- [x] `.blevel` save/load preserves authoring; Save bakes the `.bmap` runtime
       records; `.bmap` round-trips.
-- [ ] Chunk unload destroys bodies and handles; no stale handles.
-- [ ] Prefab/duplicate/undo preserve physics data.
-- [ ] Component size assertions and allocation assertions pass.
+- [x] Chunk unload destroys bodies and handles; no stale handles.
+- [x] Prefab/duplicate/undo preserve physics data.
+- [x] Component size assertions and allocation assertions pass.
 
 ### Validation
 
@@ -336,6 +336,65 @@ odin test Engine/src/Modules/BF_MapDB
 odin test Engine/src/Modules/BF_Box3D_Physics
 odin check Project -no-entry-point
 ```
+
+### Landed notes
+
+- Core SDK additions are append-only: `Physics_Body_Flag`/`Physics_Body_Flags`,
+  `Physics_State_Flag`/`Physics_State_Flags`, `Physics_Vehicle_Input`,
+  `Physics_Flight_Input`, `engine_physics_body_set_awake`, plus MapDB physics
+  records (`Map_DB_Physics`, `Map_DB_Physics_Shape`), `Map_DB_Entity_Desc`/`Info`
+  physics fields (including borrowed shape/point views on Info), shape clone
+  helpers and `engine_mapdb_set_entity_physics` / `get_physics_shape` /
+  `physics_shape_descs`. `PHYSICS_ACCESS_WORLD` is already the reserved mask bit
+  and is now consumed by the sync system.
+- BF_ECS: `Schema.odin` replaces the physics stubs with POD components and size
+  asserts (`Physics_Body <= 56`, `Physics_Collider <= 24`,
+  `Physics_Constraint <= 32`); `Builtin.odin` registers the six tables;
+  `Physics.odin` owns the fixed-capacity component event queue and add/remove
+  helpers; `Physics_Sync.odin` owns the active list, 256/frame create and
+  destroy budgets, shape resolution through the MapDB service, batch dynamic
+  readback, static/kinematic change-only updates, chunk-grouped static/foliage
+  bodies, streamed asleep start, `PHYSICS_ACCESS_WORLD` masks and the
+  `BF_Box3D_Physics.Sync` `.Update` system (owned by BF_ECS because its tests
+  import `BF_Box3D_Physics`, which cannot import BF_ECS without a cycle).
+  Grouped static members now rebuild or destroy their chunk body on entity
+  removal; dynamic transform propagation clearing `dirty` is handled by
+  comparing pushed transforms.
+- BF_MapDB: `Physics.odin` owns flat `physics_shapes`/`physics_points`/
+  `physics_constraints` arrays and service access; `Physics_BMAP.odin` writes
+  additive sections 16 (entity headers + flat shapes/points) and 17 (constraints)
+  and validates caps/ranges on decode; `Mutation.odin` copies desc physics into
+  the side arrays and exposes borrowed views on Info; `Stream.odin` mirrors
+  physics into ECS components with add/remove events and `Start_Asleep`; captured
+  detach/restore retains the flat ranges for undo. `mapdb_set_entity_physics`
+  marks the owning chunk dirty for streaming sync.
+- Preservation: BF_Editor duplicate and add undo records own cloned shape/point
+  arrays and `undo_drop` frees them (fixing redo lifetime); BF_Editor_Level
+  prefabs carry additive physics section 4 plus `prefab_node_set_physics` and
+  `prefab_unpack` desc data; PCG commit snapshots clone physics for created and
+  removed entities; `.blevel` stores additive section 27 physics authoring
+  (`Physics_Authoring.odin`) harvested from the live MapDB document and applied
+  back on sidecar load, while Save continues to bake the live document into
+  `.bmap`.
+- New tests: `BF_ECS/tests_physics_sync.odin` (create/destroy, dirty static,
+  batch dynamic readback, grouped static rebuild, asleep streaming, create
+  budget, sparse world, access masks); `BF_MapDB/tests_physics.odin` (`.bmap`
+  physics/constraints round-trip, decoder range/cap rejection, captured undo,
+  stream add/remove) and `tests_physics_stream_sync.odin` (stream -> ECS sync ->
+  Box3D asleep/awake simulation -> unstream stale handle);
+  `BF_Editor/tests_physics.odin` (duplicate + undo/redo);
+  `BF_Editor_Level/tests_physics.odin` (`.blevel` authoring, prefab, PCG
+  snapshot).
+- Validation run 2026-12-17: serial test runs pass — `BF_Box3D_Physics` (26),
+  `BF_ECS` (33), `BF_MapDB` (51), `BF_Editor` (47), `BF_Editor_Level` (299);
+  `odin check` on Core, all touched modules and `Project/main.odin -file`
+  passes. The default parallel test runner shares package globals across tests
+  and produces pre-existing flaky failures; `-define:ODIN_TEST_THREADS=1` is the
+  reliable validation invocation. `odin check Project -no-entry-point` is
+  currently blocked by an unrelated untracked `Project/scripts_inspect_bmodel.odin`
+  (`package main`) in the Project root.
+- Deferred: joint/constraint runtime creation (Stage 5), vehicle/flight
+  controller sync (Stage 6), and `Physics_Constraint` authoring edits (Stage 5).
 
 ---
 
@@ -627,10 +686,10 @@ odin check Project -no-entry-point
 
 ## Stage checklist summary
 
-- [ ] Stage 0 — Foundations and P0 gates
-- [ ] Stage 1 — SDK v2 runtime core
-- [ ] Stage 2 — Asset collision cooking
-- [ ] Stage 3 — ECS and MapDB integration
+- [x] Stage 0 — Foundations and P0 gates
+- [x] Stage 1 — SDK v2 runtime core
+- [x] Stage 2 — Asset collision cooking
+- [x] Stage 3 — ECS and MapDB integration
 - [ ] Stage 4 — Editor v1
 - [ ] Stage 5 — Constraints and physics assets
 - [ ] Stage 6 — Vehicles and flight

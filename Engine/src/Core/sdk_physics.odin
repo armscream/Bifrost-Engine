@@ -152,6 +152,36 @@ Physics_Shape_Desc :: struct {
 	heightfield_handle:  Physics_Heightfield_Handle,
 }
 
+Physics_Body_Flag :: enum u8 {
+	Start_Asleep,
+	Group_Static,
+	Foliage,
+	Kinematic_Target,
+}
+Physics_Body_Flags :: bit_set[Physics_Body_Flag; u8]
+
+Physics_State_Flag :: enum u8 {
+	Sleeping,
+	Awake,
+	Kinematic_Target,
+	Physics_Driven,
+}
+Physics_State_Flags :: bit_set[Physics_State_Flag; u8]
+
+Physics_Vehicle_Input :: struct {
+	throttle:  f32,
+	brake:     f32,
+	steering:  f32,
+	handbrake: f32,
+}
+
+Physics_Flight_Input :: struct {
+	pitch:    f32,
+	roll:     f32,
+	yaw:      f32,
+	throttle: f32,
+}
+
 Physics_Motion_Lock :: enum u8 {
 	Linear_X,
 	Linear_Y,
@@ -620,6 +650,9 @@ move_and_slide: proc(
 		emit: Physics_Debug_Emit_Proc,
 		user: rawptr,
 	) -> u32,
+
+	// Stage 3 ECS sync support (append-only).
+	body_set_awake: proc(handle: Physics_Body_Handle, awake: bool) -> Physics_Service_Result,
 }
 
 @(private)
@@ -1493,6 +1526,15 @@ engine_physics_world_draw :: proc(
 	svc := physics_service()
 	if svc == nil || svc.world_draw == nil do return 0
 	return svc.world_draw(flags, emit, user)
+}
+
+engine_physics_body_set_awake :: proc(
+	handle: Physics_Body_Handle,
+	awake: bool,
+) -> Physics_Service_Result {
+	svc := physics_service()
+	if svc == nil || svc.body_set_awake == nil do return Physics_Service_Result{error = .Service_Missing}
+	return svc.body_set_awake(handle, awake)
 }
 
 

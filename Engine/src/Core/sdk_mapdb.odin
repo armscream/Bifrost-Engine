@@ -1,6 +1,7 @@
 // Engine/src/Core/sdk_mapdb.odin
 package Core
 
+import "base:runtime"
 import "core:log"
 import mth "BF_Math"
 
@@ -102,6 +103,35 @@ Map_DB_Render_Model_Desc :: struct {
 	has_model: bool,
 }
 
+// Runtime physics header for an entity. Mirrors the .bmap BMAP_Physics_Entity
+// record without the entity index; shapes live in the document's flat side
+// array and are referenced by {shape_offset, shape_count}.
+Map_DB_Physics :: struct {
+	body_type:      u8,
+	flags:          u8,
+	shape_count:    u16,
+	shape_offset:   u32,
+	gravity_scale:  f32,
+	linear_damping: f32,
+	angular_damping: f32,
+	mass:           f32,
+	profile:        u32,
+}
+
+// Map_DB_Physics_Shape mirrors the packed .bmap shape record in unpacked form.
+Map_DB_Physics_Shape :: struct {
+	type:           u8,
+	local_position: [3]f32,
+	local_rotation: [4]f32,
+	local_scale:    [3]f32,
+	params:         [8]f32,
+	surface:        [4]f32,
+	filter:         [3]u64,
+	flags:          u32,
+	point_offset:   u32,
+	point_count:    u32,
+}
+
 Map_DB_Entity_Desc :: struct {
 	name:          string,
 	parent:        u32,
@@ -127,6 +157,16 @@ Map_DB_Entity_Desc :: struct {
 	// normally light-only nodes.
 	has_light: bool,
 	light:     Map_DB_Light,
+
+	// Additive physics authoring/runtime record. When physics_shapes is set the
+	// shapes and points are appended to the document side arrays and the header
+	// offsets are computed; otherwise the header references existing ranges.
+	has_physics:        bool,
+	physics:            Map_DB_Physics,
+	physics_shapes:     [^]Map_DB_Physics_Shape,
+	physics_shape_count: u32,
+	physics_points:     [^][3]f32,
+	physics_point_count: u32,
 }
 
 // Map_DB_Entity_Info is the read side of DP1. `name` points into the document
@@ -177,6 +217,16 @@ Map_DB_Entity_Info :: struct {
 	// Visibility, active/enabled and static state, derived from Spatial_State
 	// and Render_Model flags.
 	flags:            Map_DB_Entity_Flags,
+
+	// Additive physics header. Shapes are read through the physics shape API.
+	has_physics: bool,
+	physics:     Map_DB_Physics,
+	// Borrowed view of this entity's shapes and the document point array. Shape
+	// `point_offset`s index into `physics_points`. Valid until the next mutation.
+	physics_shapes:      [^]Map_DB_Physics_Shape,
+	physics_shape_count: u32,
+	physics_points:      [^][3]f32,
+	physics_point_count: u32,
 }
 
 Map_DB_String_Info :: struct {
@@ -435,6 +485,33 @@ Map_DB_Service_ABI :: struct {
 		out: [^]u32,
 		capacity: u32,
 	) -> u32,
+
+	// Stage 3 physics authoring/runtime records (append-only).
+	set_entity_physics: proc(
+		entity_index: u32,
+		physics: Map_DB_Physics,
+		shapes: [^]Map_DB_Physics_Shape,
+		shape_count: u32,
+		points: [^][3]f32,
+		point_count: u32,
+	) -> Map_DB_Service_Result,
+	get_physics_shape: proc(
+		entity_index: u32,
+		index: u32,
+		out: ^Map_DB_Physics_Shape,
+	) -> Map_DB_Service_Result,
+	physics_shape_descs: proc(
+		authoring_index: u32,
+		out: [^]Physics_Shape_Desc,
+		capacity: u32,
+	) -> u32,
+
+	// Per-level environment HDR source (the .bmap ENVIRONMENT section).
+	// environment_hdr returns the level's override; empty falls back to the
+	// project environment_hdr. set_environment_hdr stores an override (empty
+	// clears it) and applies it to the renderer.
+	environment_hdr:     proc() -> string,
+	set_environment_hdr: proc(path: string) -> bool,
 }
 
 // map_db_service resolves the BF_MapDB.Service handle from the
@@ -683,6 +760,24 @@ engine_mapdb_set_post_settings :: proc(settings: ^Level_Post_Settings) -> bool {
 	svc := map_db_service()
 	if svc == nil || svc.set_post_settings == nil do return false
 	return svc.set_post_settings(settings)
+}
+
+// engine_mapdb_environment_hdr returns the loaded document's per-level
+// environment HDR override (the .bmap ENVIRONMENT section). Empty means the
+// level uses the project's environment_hdr.
+engine_mapdb_environment_hdr :: proc() -> string {
+	svc := map_db_service()
+	if svc == nil || svc.environment_hdr == nil do return ""
+	return svc.environment_hdr()
+}
+
+// engine_mapdb_set_environment_hdr stores the loaded document's per-level
+// environment HDR override and queues a live rebake. An empty path clears the
+// override so the level falls back to the project default.
+engine_mapdb_set_environment_hdr :: proc(path: string) -> bool {
+	svc := map_db_service()
+	if svc == nil || svc.set_environment_hdr == nil do return false
+	return svc.set_environment_hdr(path)
 }
 
 //* DOCUMENT MUTATION (DP1)
@@ -1015,5 +1110,124 @@ engine_mapdb_system_at :: proc(
 	svc := map_db_service()
 	if svc == nil || svc.system_at == nil do return Map_DB_Service_Result{error = .Service_Missing}
 	return svc.system_at(entity_index, index, out)
+}
+
+@(private)
+map_db_physics_clone_arrays :: proc(
+	shape_src: [^]Map_DB_Physics_Shape,
+	shape_count: u32,
+	point_src: [^][3]f32,
+	point_count: u32,
+	allocator: runtime.Allocator,
+) -> (shapes: []Map_DB_Physics_Shape, points: [][3]f32) {
+	if shape_src == nil || shape_count == 0 do return nil, nil
+	count := min(int(shape_count), PHYSICS_MAX_SHAPES_PER_BODY)
+	total_points := 0
+	for i in 0 ..< count {
+		s := shape_src[i]
+		if s.point_count == 0 do continue
+		p_start := int(s.point_offset)
+		p_count := int(s.point_count)
+		if point_src != nil && p_start >= 0 && p_start + p_count <= int(point_count) {
+			total_points += p_count
+		}
+	}
+	shapes = make([]Map_DB_Physics_Shape, count, allocator)
+	if total_points > 0 do points = make([][3]f32, total_points, allocator)
+	written := 0
+	for i in 0 ..< count {
+		s := shape_src[i]
+		p_start := int(s.point_offset)
+		p_count := int(s.point_count)
+		if p_count > 0 && point_src != nil && p_start >= 0 &&
+		   p_start + p_count <= int(point_count) {
+			s.point_offset = u32(written)
+			for j in 0 ..< p_count {
+				points[written + j] = point_src[p_start + j]
+			}
+			written += p_count
+		} else {
+			s.point_offset = 0
+			s.point_count = 0
+		}
+		shapes[i] = s
+	}
+	return shapes, points
+}
+
+// map_db_physics_shapes_clone copies an entity's borrowed physics shapes and the
+// convex points they reference into compact caller-owned arrays. Shape
+// `point_offset`s index into the returned `points` slice.
+map_db_physics_shapes_clone :: proc(
+	info: ^Map_DB_Entity_Info,
+	allocator: runtime.Allocator,
+) -> (shapes: []Map_DB_Physics_Shape, points: [][3]f32) {
+	if info == nil || !info.has_physics do return nil, nil
+	return map_db_physics_clone_arrays(
+		info.physics_shapes, info.physics_shape_count,
+		info.physics_points, info.physics_point_count,
+		allocator,
+	)
+}
+
+map_db_physics_desc_shapes_clone :: proc(
+	desc: ^Map_DB_Entity_Desc,
+	allocator: runtime.Allocator,
+) -> (shapes: []Map_DB_Physics_Shape, points: [][3]f32) {
+	if desc == nil || !desc.has_physics do return nil, nil
+	return map_db_physics_clone_arrays(
+		desc.physics_shapes, desc.physics_shape_count,
+		desc.physics_points, desc.physics_point_count,
+		allocator,
+	)
+}
+
+map_db_physics_shapes_destroy :: proc(
+	shapes: []Map_DB_Physics_Shape,
+	points: [][3]f32,
+	allocator: runtime.Allocator,
+) {
+	if shapes != nil do delete(shapes, allocator)
+	if points != nil do delete(points, allocator)
+}
+
+// Stage 3 physics authoring/runtime record access.
+engine_mapdb_set_entity_physics :: proc(
+	entity_index: u32,
+	physics: Map_DB_Physics,
+	shapes: []Map_DB_Physics_Shape = nil,
+	points: [][3]f32 = nil,
+) -> Map_DB_Service_Result {
+	svc := map_db_service()
+	if svc == nil || svc.set_entity_physics == nil do return Map_DB_Service_Result{error = .Service_Missing}
+	shape_ptr: [^]Map_DB_Physics_Shape
+	if len(shapes) > 0 do shape_ptr = raw_data(shapes)
+	point_ptr: [^][3]f32
+	if len(points) > 0 do point_ptr = raw_data(points)
+	return svc.set_entity_physics(
+		entity_index, physics, shape_ptr, u32(len(shapes)), point_ptr, u32(len(points)),
+	)
+}
+
+engine_mapdb_get_physics_shape :: proc(
+	entity_index: u32,
+	index: u32,
+	out: ^Map_DB_Physics_Shape,
+) -> Map_DB_Service_Result {
+	svc := map_db_service()
+	if svc == nil || svc.get_physics_shape == nil do return Map_DB_Service_Result{error = .Service_Missing}
+	return svc.get_physics_shape(entity_index, index, out)
+}
+
+// engine_mapdb_physics_shape_descs expands an entity's authoring shapes into
+// Core.Physics_Shape_Desc array, returning how many were written.
+engine_mapdb_physics_shape_descs :: proc(
+	authoring_index: u32,
+	out: [^]Physics_Shape_Desc,
+	capacity: u32,
+) -> u32 {
+	svc := map_db_service()
+	if svc == nil || svc.physics_shape_descs == nil do return 0
+	return svc.physics_shape_descs(authoring_index, out, capacity)
 }
 
