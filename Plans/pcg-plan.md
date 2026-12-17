@@ -71,6 +71,24 @@ emitted yet (PCG uses manual variant lists plus cooked model socket/provenance m
 full socket compatibility/occupancy/modular assembly is deferred; and there is no batched
 runtime instance source.
 
+**Landed (2026-12-17, Phase 14 mesh sampling):** `PCG_Mesh_Sampling.odin`
+adds `Surface Sampler` and `Mesh to Points` nodes over cooked `.bmodel`/
+`.bmesh` assets through the shared bake decoder. `Surface Sampler` does
+deterministic area-weighted triangle sampling (`Count` or area-derived
+`Spacing` mode, `Seed`, `Offset` along the interpolated normal, optional
+`Align to Normal`, spacing-guide disc hint, point-budget truncation) with
+stable per-sample IDs; `Mesh to Points` converts cooked mesh vertices with
+optional `Merge Vertices` position welding, `Offset` and `Align to Normal`.
+Worker job requests snapshot the resolved asset root so node-referenced
+assets resolve without touching live editor state, and graph metadata
+dependency files are content-hashed into the graph source hash so asset edits
+invalidate referencing bounds. `PCG_Validation.odin` reports missing `Asset`
+sources, unknown surface modes and non-positive count/spacing. Tests
+(`tests_pcg_mesh_sampling.odin`) cover catalog/validation, deterministic
+surface sampling/offset/align/spacing mode/missing assets, deterministic
+mesh-to-points and vertex merging, dependency content hashing and
+generator asset-root resolution.
+
 **Landed (2026-12-17, Phase 14 control flow):** `PCG_Control_Flow.odin` adds `Branch`,
 `Switch` and bounded `For Loop` nodes. `Branch` reads a `Condition` bool config and lazily
 passes only the matching `True`/`False` input to the matching output; `Switch` reads an
@@ -647,11 +665,18 @@ terrain sampling, min spacing and point budget logging), `Spline Points` `Mode`
 optional projection/offset, max tilt, yaw preservation), `Rotate to Normal`, `Scale by
 Density`, `Copy Transform` (stable-ID matched reference transforms with unmatched
 drop/rejection), `Spacing Guide` (pass-through disc hint for ghosts) and `Placement
-Output` (object-pipeline output sink accepted alongside `PCG Output`). Validation
+`Placement Output` (object-pipeline output sink accepted alongside `PCG Output`). Validation
 reports invalid cluster/spline/spacing/distance settings; rejection reasons gained
 `Distance`, `Tag` and `Transform`; `tests_pcg_node_catalog.odin` covers catalog
 registration, determinism, filter/transform semantics, placement output, spacing hints
 and validation.
+
+Landed mesh sampling: `Surface Sampler` area-weighted deterministic triangle
+sampling over cooked `.bmodel`/`.bmesh` assets (`Count` or area-derived
+`Spacing`, `Seed`, `Offset`, optional `Align to Normal`, spacing-guide disc
+hint) and `Mesh to Points` vertex conversion with optional `Merge Vertices`
+welding; both resolve `Asset` sources against the worker-snapshotted asset root,
+and dependency file content hashes feed the graph source hash.
 
 ### Object pipeline and Asset Type semantics
 
@@ -1153,10 +1178,11 @@ Every node should report why it dropped or rejected input.
 - Done in Phase 14: bounding-box `Volume Grid` sampling, `Level Sockets` sampler,
   `Merge Points`/`Difference`/`Intersect` set operations, `Density Filter`,
   `Transform Points`, `Project to Terrain`, explicit point-set/object-pipeline
-  conversion nodes, and the typed columnar attribute store with `Set Attribute` /
-  `Attribute Filter` nodes plus node/preview attribute debug text.
-- Remaining: spatial index/tiling for spacing/cluster, mesh/surface sampling, richer
-  attribute inspector UI, remaining samplers/filters.
+  conversion nodes, cooked mesh `Surface Sampler`/`Mesh to Points`, and the typed
+  columnar attribute store with `Set Attribute` / `Attribute Filter` nodes plus
+  node/preview attribute debug text.
+- Remaining: spatial index/tiling for spacing/cluster, richer attribute inspector
+  UI, remaining samplers/filters.
 
 ### Phase 3 — Generator records and preview [landed v1, evolving to bounds]
 
@@ -1293,7 +1319,7 @@ Every node should report why it dropped or rejected input.
   override authoring UI; full socket compatibility/occupancy and modular assembly; graph
   panel per-pipeline inspector beyond ghost stats.
 
-### Phase 14 — UE5 graph UX parity and node catalog expansion [in progress, parameters, subgraphs, inline expansion, node library, control flow, point attributes, second-wave catalog and parameter authoring UI landed]
+### Phase 14 — UE5 graph UX parity and node catalog expansion [in progress, parameters, subgraphs, inline expansion, node library, control flow, point attributes, second-wave catalog, parameter authoring UI and mesh sampling landed]
 
 - [done] Graph/user parameters: `.bgraph` metadata declarations (`parameter:Name` default
   plus optional `.min`/`.max`/`.description`), `$Name`/`${Name}` node config binding during
@@ -1369,13 +1395,23 @@ Every node should report why it dropped or rejected input.
   ranges and empty metadata keys. `tests_pcg_parameters.odin` covers metadata authoring,
   conflicts/failed-edit atomicity, unique names, expose binding/evaluation, rename
   reference rewriting, delete diagnostics, save/parse round-trip and validation.
-- Remaining: remaining node catalog gaps (surface/mesh sampling and mesh-to-points,
-  texture/layer masks, commit/bake output nodes, deeper spline/cluster distribution
-  variants); richer attribute inspector UI beyond the compact schema/sample debug text;
-  graph editing quality-of-life (full validation report panel, graph metadata inspector,
-  documentation/tooltips, live preview surfacing beyond node stats); end-to-end tests and
-  benchmarks across graph asset, bounds, ghost, splat route, variation and commit/bake
-  workflows.
+- [done] Mesh sampling: `PCG_Mesh_Sampling.odin` adds `Surface Sampler`
+  (deterministic area-weighted cooked model/mesh triangle sampling with
+  `Count`/`Spacing` modes, `Seed`, normal `Offset`, `Align to Normal` and a
+  spacing-guide disc hint) and `Mesh to Points` (cooked vertex conversion with
+  `Merge Vertices`, `Offset`, `Align to Normal`). Both resolve relative
+  `Asset` sources against the asset root captured in worker job requests;
+  graph dependency files are content-hashed into the source hash; validation
+  reports missing sources, unknown modes and invalid count/spacing; tests
+  (`tests_pcg_mesh_sampling.odin`) cover catalog/validation, determinism,
+  offsets/alignment, merging, dependency hashing and generator asset-root
+  resolution.
+- Remaining: remaining node catalog gaps (texture/layer masks, commit/bake output
+  nodes, deeper spline/cluster distribution variants); richer attribute inspector UI
+  beyond the compact schema/sample debug text; graph editing quality-of-life (full
+  validation report panel, graph metadata inspector, documentation/tooltips, live
+  preview surfacing beyond node stats); end-to-end tests and benchmarks across graph
+  asset, bounds, ghost, splat route, variation and commit/bake workflows.
 
 ## 14. Acceptance criteria
 
