@@ -1,7 +1,7 @@
 package UI
 
 UI_WIDGET_SERVICE_NAME    :: "BF_UI.Widgets"
-UI_WIDGET_SERVICE_VERSION :: u32(44)
+UI_WIDGET_SERVICE_VERSION :: u32(45)
 
 UI_ICON_NONE :: u32(0)
 
@@ -5036,5 +5036,15 @@ UI_Widget_Service :: struct {
 		index: i32,
 		text: [^]u8,
 		text_len: u32,
+	),
+
+	// combo_box_set_item_disabled disables or re-enables one combo box option.
+	// Disabled options are shown greyed and cannot be picked from the list.
+	combo_box_set_item_disabled: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		index: i32,
+		disabled: bool,
 	),
 }

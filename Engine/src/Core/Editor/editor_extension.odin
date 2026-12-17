@@ -6,7 +6,7 @@ import UI "../UI"
 import Core ".."
 
 EDITOR_EXTENSION_POINT_SERVICE_NAME :: "BF_Editor.ExtensionPoint"
-EDITOR_EXTENSION_POINT_VERSION      :: u32(26)
+EDITOR_EXTENSION_POINT_VERSION      :: u32(27)
 
 @(private)
 editor_extension_point :: proc() -> ^Editor_Extension_Point {
@@ -146,6 +146,33 @@ Editor_Asset_Drag_Handler :: proc "c" (
 	position: [3]f32,
 	active: bool,
 )
+
+// Terrain material graph bridge. The level extension owns the terrain document
+// and its material graphs; the editor's Inspector resource slot asks it whether
+// an entity is the terrain, reads and writes the bound graph path, and opens
+// the create-new flow.
+Editor_Terrain_Graph_Is :: proc "c" (user: rawptr, entity: u32) -> bool
+Editor_Terrain_Graph_Get :: proc "c" (
+	user: rawptr,
+	entity: u32,
+	out: [^]u8,
+	capacity: u32,
+) -> u32
+Editor_Terrain_Graph_Set :: proc "c" (
+	user: rawptr,
+	entity: u32,
+	path: [^]u8,
+	path_len: u32,
+) -> bool
+Editor_Terrain_Graph_Create :: proc "c" (user: rawptr, entity: u32) -> bool
+
+Editor_Terrain_Graph_Handler :: struct {
+	user:       rawptr,
+	is_terrain: Editor_Terrain_Graph_Is,
+	get_path:   Editor_Terrain_Graph_Get,
+	set_path:   Editor_Terrain_Graph_Set,
+	create_new: Editor_Terrain_Graph_Create,
+}
 
 Editor_Viewport_Info :: struct {
 	rect:       [4]f32,
@@ -350,5 +377,12 @@ Editor_Extension_Point :: struct {
 		instance: rawptr,
 		host_key: Editor_String,
 		tab_key: Editor_String,
+	) -> bool,
+
+	// set_terrain_material_graph_handler registers the level extension's terrain
+	// material graph provider used by the Inspector resource slot.
+	set_terrain_material_graph_handler: proc "c" (
+		instance: rawptr,
+		handler: ^Editor_Terrain_Graph_Handler,
 	) -> bool,
 }
