@@ -4,20 +4,36 @@
 // dependency tracking). It is deliberately small and never executes a graph.
 package asset_formats
 
+import "core:mem"
 import "core:strconv"
 import "core:strings"
 
 PCG_GRAPH_KIND :: "PCG"
 
+// A graph parameter is declared in `.bgraph` metadata as
+// `meta key="parameter:Name" value="<default>"` with optional
+// `parameter:Name.min`, `parameter:Name.max` and `parameter:Name.description`
+// keys. Node config strings of the form `$Name` bind to the parameter value.
+PCG_Graph_Parameter :: struct {
+	name:          string, // owned
+	description:   string, // owned
+	default_value: f32,
+	min_value:     f32,
+	max_value:     f32,
+	have_min:      bool,
+	have_max:      bool,
+}
+
 PCG_Graph_Metadata :: struct {
-	is_pcg:      bool,
-	version:     u32,
+	is_pcg:       bool,
+	version:      u32,
 	display_name: string, // owned
 	description:  string, // owned
 	source_hash:  u64,
 	node_count:   int,
 	subgraphs:    [dynamic]string, // owned `.bgraph` references
 	dependencies: [dynamic]string, // owned referenced asset sources
+	parameters:   [dynamic]PCG_Graph_Parameter, // owned
 }
 
 // pcg_graph_hash_bytes returns a stable FNV-1a 64-bit hash of graph text.
@@ -41,7 +57,89 @@ pcg_graph_metadata_destroy :: proc(
 	if meta.subgraphs != nil do delete(meta.subgraphs)
 	for value in meta.dependencies do delete(value, allocator)
 	if meta.dependencies != nil do delete(meta.dependencies)
+	for &parameter in meta.parameters {
+		if len(parameter.name) > 0 do delete(parameter.name, allocator)
+		if len(parameter.description) > 0 do delete(parameter.description, allocator)
+	}
+	if meta.parameters != nil do delete(meta.parameters)
 	meta^ = {}
+}
+
+@(private)
+pcg_graph_strip_suffix_fold :: proc(value, suffix: string) -> (head: string, ok: bool) {
+	if len(value) < len(suffix) do return value, false
+	tail := value[len(value) - len(suffix):]
+	if !strings.equal_fold(tail, suffix) do return value, false
+	return value[:len(value) - len(suffix)], true
+}
+
+@(private)
+pcg_graph_parameter_meta_name :: proc(key: string) -> (rest: string, ok: bool) {
+	if len(key) >= 6 && strings.equal_fold(key[:6], "param:") do return key[6:], true
+	if len(key) >= 10 && strings.equal_fold(key[:10], "parameter:") do return key[10:], true
+	return key, false
+}
+
+@(private)
+pcg_graph_parameter_get_or_add :: proc(
+	meta: ^PCG_Graph_Metadata,
+	name: string,
+	allocator: mem.Allocator,
+) -> ^PCG_Graph_Parameter {
+	clean := strings.trim_space(name)
+	if len(clean) == 0 do return nil
+	for &parameter in meta.parameters {
+		if strings.equal_fold(parameter.name, clean) do return &parameter
+	}
+	if meta.parameters == nil {
+		meta.parameters = make([dynamic]PCG_Graph_Parameter, 0, 4, allocator)
+	}
+	append(&meta.parameters, PCG_Graph_Parameter{
+		name = strings.clone(clean, allocator),
+	})
+	return &meta.parameters[len(meta.parameters) - 1]
+}
+
+@(private)
+pcg_graph_meta_apply_parameter :: proc(
+	meta: ^PCG_Graph_Metadata,
+	rest, value: string,
+	allocator: mem.Allocator,
+) {
+	name := rest
+	if head, ok := pcg_graph_strip_suffix_fold(rest, ".description"); ok {
+		parameter := pcg_graph_parameter_get_or_add(meta, head, allocator)
+		if parameter == nil do return
+		if len(parameter.description) > 0 do delete(parameter.description, allocator)
+		parameter.description = pcg_graph_clone_unescaped(value, allocator)
+		return
+	}
+	if head, ok := pcg_graph_strip_suffix_fold(rest, ".min"); ok {
+		ns := strings.trim_space(value)
+		if parsed, parsed_ok := strconv.parse_f32(ns); parsed_ok {
+			if parameter := pcg_graph_parameter_get_or_add(meta, head, allocator); parameter != nil {
+				parameter.min_value = parsed
+				parameter.have_min = true
+			}
+		}
+		return
+	}
+	if head, ok := pcg_graph_strip_suffix_fold(rest, ".max"); ok {
+		ns := strings.trim_space(value)
+		if parsed, parsed_ok := strconv.parse_f32(ns); parsed_ok {
+			if parameter := pcg_graph_parameter_get_or_add(meta, head, allocator); parameter != nil {
+				parameter.max_value = parsed
+				parameter.have_max = true
+			}
+		}
+		return
+	}
+	ns := strings.trim_space(value)
+	if parsed, parsed_ok := strconv.parse_f32(ns); parsed_ok {
+		if parameter := pcg_graph_parameter_get_or_add(meta, name, allocator); parameter != nil {
+			parameter.default_value = parsed
+		}
+	}
 }
 
 @(private)
@@ -178,6 +276,10 @@ pcg_graph_metadata_parse :: proc(
 			key, key_ok := pcg_graph_line_attr(line, "key")
 			value, value_ok := pcg_graph_line_attr(line, "value")
 			if !key_ok || !value_ok do continue
+			if rest, is_param := pcg_graph_parameter_meta_name(key); is_param {
+				pcg_graph_meta_apply_parameter(&meta, rest, value, allocator)
+				continue
+			}
 			switch {
 			case strings.equal_fold(key, "description"):
 				if len(meta.description) > 0 do delete(meta.description, allocator)

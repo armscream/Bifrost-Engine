@@ -603,6 +603,13 @@ the Inspector edits it. Do not hide constants behind unconnected pins only.
   default, category, description) so each bounds instance can override them without
   duplicating the graph asset. Instance overrides are keyed by stable parameter ID/name,
   validated on load and editable in the bounds Inspector.
+- Landed format: `.bgraph` metadata declares float parameters as
+  `meta key="parameter:Name" value="<default>"` (or `param:Name`) with optional
+  `parameter:Name.min`, `parameter:Name.max` and `parameter:Name.description` keys. Node
+  config strings `$Name` or `${Name}` bind to the resolved parameter value during
+  evaluation; unknown references are diagnostics. Bounds overrides are validated against
+  the declarations, clamped to the declared range, unknown/invalid names are reported and
+  remain clearable/resettable from the bounds Inspector.
 
 Register a `PCG Graph` tool keyed `pcg_graph`, dock it as a `.Center` tab like the terrain
 graph, and save graphs under `assets/graphs/pcg/`. Opening a graph asset from the Asset
@@ -1095,9 +1102,9 @@ Every node should report why it dropped or rejected input.
   registration with subgraph/dependency refs, combined hash and cycle rejection;
   generation source hash includes graph and parameter hashes; graph-change scan/refresh
   re-evaluates all referencing bounds; undo/redo coverage for bounds edits.
-- Remaining: exposed graph parameter editing/override UI and reset; bounds multi-select
-  beyond the active record; dedicated handles for spline/terrain-region bounds (extent is
-  derived from the existing spline/terrain input).
+- Remaining: bounds multi-select beyond the active record; dedicated handles for
+  spline/terrain-region bounds (extent is derived from the existing spline/terrain input).
+  Graph parameter override UI and reset landed in Phase 14.
 
 ### Phase 11 — Ghost previews (spacing and applied output) [landed v1]
 
@@ -1157,18 +1164,24 @@ Every node should report why it dropped or rejected input.
   override authoring UI; full socket compatibility/occupancy and modular assembly; graph
   panel per-pipeline inspector beyond ghost stats.
 
-### Phase 14 — UE5 graph UX parity and node catalog expansion
+### Phase 14 — UE5 graph UX parity and node catalog expansion [in progress, parameters landed]
 
-- User parameters/graph parameters exposed in the bounds Inspector with override
-  validation/reset; graph asset metadata/dependencies/description/version.
-- Subgraph assets with typed interfaces, cycle rejection and inline/open UX; control flow
-  (branch/switch/bounded loops).
-- Expanded UE5-style node catalog (object/asset, samplers, filters, set ops, transforms,
-  outputs, debug), type checking/conversion diagnostics and per-node debug/attribute views.
-- Graph editing quality-of-life: node search/categories, comments/regions, reroutes,
-  copy/paste, live preview/stats, graph validation report, documentation/tooltips.
-- End-to-end tests and benchmarks across graph asset, bounds, ghost, splat route, variation
-  and commit/bake workflows.
+- [done] Graph/user parameters: `.bgraph` metadata declarations (`parameter:Name` default
+  plus optional `.min`/`.max`/`.description`), `$Name`/`${Name}` node config binding during
+  evaluation with unknown-reference diagnostics, per-bounds override validation/clamping
+  with unknown/invalid override reporting, bounds Inspector status + name/value fields +
+  Set Parameter / Reset Parameters controls with undo and re-evaluation, and cached graph
+  metadata (display name, description, node/dependency counts, version) shown in the graph
+  status. Tests cover metadata parsing, resolve/clamp/invalid/reset, cache metadata and
+  end-to-end parameter-bound evaluation (including missing-reference failure).
+- Remaining: graph-panel authoring UI for parameter declarations/exposures; subgraph
+  assets with typed interfaces, cycle rejection and inline/open UX; control flow
+  (branch/switch/bounded loops); expanded UE5-style node catalog (object/asset, samplers,
+  filters, set ops, transforms, outputs, debug), type checking/conversion diagnostics and
+  per-node debug/attribute views; graph editing quality-of-life (node search/categories,
+  comments/regions, reroutes, copy/paste, live preview/stats, graph validation report,
+  documentation/tooltips); end-to-end tests and benchmarks across graph asset, bounds,
+  ghost, splat route, variation and commit/bake workflows.
 
 ## 14. Acceptance criteria
 
@@ -1240,6 +1253,10 @@ Locked:
    slot.
 10. PCG asset selection uses `Asset_ID` plus persistent source; MapDB entity descriptors
     carry both and `.bmap` persists them in `ENTITY_ASSETS`.
+11. Graph parameter declarations live in `.bgraph` metadata (`parameter:Name` + optional
+    `.min`/`.max`/`.description`); node config strings `$Name`/`${Name}` bind to resolved
+    values. Bounds overrides are validated/clamped at edit and evaluation time, with unknown
+    or invalid overrides reported rather than applied.
 
 Remaining:
 
@@ -1255,8 +1272,9 @@ Remaining:
    handles are needed.
 5. Per-sampler stable-ID policy and override rebasing when density/distribution/bounds
    transform changes.
-6. Graph parameter exposure format and whether subgraphs are separate assets only or also
-   inline collapsed nodes.
+6. Whether subgraphs are separate assets only or also inline collapsed nodes; graph-panel
+   authoring UI for parameter declarations/exposures (declaration format itself is locked
+   above).
 7. Renderer ghost-preview capability for alpha-blended textured ghosts beyond line/mesh
    overlay proxies.
 8. Manual-override operations that ship first and their UI selection (multi-select,
