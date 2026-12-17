@@ -126,6 +126,19 @@ interface metadata/catalog, nested deterministic evaluation with parameter overr
 missing/unconnected diagnostics, runtime cycle rejection, disk pin sync and recursive
 text collection.
 
+**Landed (2026-12-17, Phase 14 subgraph inline expansion):** `PCG_Subgraphs.odin` adds
+`level_pcg_subgraph_inline_node`, which replaces a selected `PCG Subgraph` node with the
+referenced subgraph's internal nodes, configs, ports and wires, splices interface input/
+output wires directly (including passthrough graphs), rebases nested relative `.bgraph`
+references to the parent graph directory, carries child parameter declarations into
+parent metadata when the parent does not already declare the same name (outer
+declarations still win), and restores the parent from a `Graph_Save` snapshot on any
+failure. The graph panel exposes toolbar and Inspector `Inline Subgraph` actions wrapped
+in graph undo; `For Loop` nodes, missing references/files, missing pins, unconnected
+outputs and undeclared input passthroughs are rejected with diagnostics. Tests
+(`tests_pcg_subgraphs.odin`) cover expansion wiring/config/evaluation equivalence,
+passthrough, parameter carry-over and override precedence, error diagnostics and rollback.
+
 **Landed (2026-12-16, Phase 13):** `PCG_Asset_Pipelines.odin` adds the Asset Type input
 node (`asset_type` pin) with variant filtering, weighted/round-robin/stable-cell picks,
 transform variation ranges, align/project, density scaling, foliage seed semantics and a
@@ -1248,7 +1261,7 @@ Every node should report why it dropped or rejected input.
   override authoring UI; full socket compatibility/occupancy and modular assembly; graph
   panel per-pipeline inspector beyond ghost stats.
 
-### Phase 14 — UE5 graph UX parity and node catalog expansion [in progress, parameters, subgraphs, node library, control flow and point attributes landed]
+### Phase 14 — UE5 graph UX parity and node catalog expansion [in progress, parameters, subgraphs, inline expansion, node library, control flow and point attributes landed]
 
 - [done] Graph/user parameters: `.bgraph` metadata declarations (`parameter:Name` default
   plus optional `.min`/`.max`/`.description`), `$Name`/`${Name}` node config binding during
@@ -1265,6 +1278,17 @@ Every node should report why it dropped or rejected input.
   unconnected/unknown-type diagnostics, runtime cycle and nesting rejection, recursive
   subgraph snapshot in worker job requests, panel double-click open/Back history and
   interface status, plus `tests_pcg_subgraphs.odin` coverage.
+- [done] Subgraph inline expansion: `PCG_Subgraphs.odin` adds
+  `level_pcg_subgraph_inline_node`, replacing a selected `PCG Subgraph` node with the
+  referenced graph's internal nodes/configs/ports/wires, splicing interface wires
+  directly (including input-to-output passthrough), rebasing nested relative `.bgraph`
+  references, carrying child parameter declarations into the parent when not already
+  declared (outer declarations win), and rolling the parent back from a snapshot on
+  failure. The graph panel exposes toolbar and Inspector `Inline Subgraph` actions under
+  graph undo; `For Loop` nodes, missing references/files, missing pins, unconnected
+  outputs and undeclared input passthroughs are diagnosed. `tests_pcg_subgraphs.odin`
+  covers expansion equivalence, passthrough, parameter carry-over/override precedence,
+  error diagnostics and rollback.
 - [done] Expanded node catalog, graph validation and node debug stats:
   `PCG_Node_Library.odin` adds `Volume Grid`, `Level Sockets`, `Merge Points` (stable-ID
   dedup), `Difference`/`Intersect` (spatial proximity), `Density Filter`,
@@ -1295,9 +1319,8 @@ Every node should report why it dropped or rejected input.
   node debug readout surface it, validation checks `Name`/`Type`/`Comparison`, and
   `tests_pcg_attributes.odin` covers the store, catalog, deterministic set/filter,
   debug text, transform/merge preservation, diagnostics and validation.
-- Remaining: graph-panel authoring UI for parameter declarations/exposures; subgraph
-  inline expansion into the parent graph (interface pins inline and open/Back navigation
-  landed); remaining node catalog gaps
+- Remaining: graph-panel authoring UI for parameter declarations/exposures; remaining node
+  catalog gaps
   (remaining samplers/filters/transforms/outputs); richer attribute inspector UI beyond
   the compact schema/sample debug text; graph editing quality-of-life (full validation
   report panel, documentation/tooltips, live preview surfacing beyond node stats);
