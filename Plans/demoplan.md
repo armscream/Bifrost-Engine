@@ -1,6 +1,6 @@
 # Character Controller Demo (`CCdemo`) — Design and Implementation Plan
 
-**Status:** complete — stages 1-15 landed; no remaining work
+**Status:** complete — stages 1-16 landed; no remaining work
 **Level:** `Project/import/maps/CCdemo.bmap` (built from cropped `terraintest` terrain + `human-character` instances/`entity-spawn` node)
 **Related plans:** `Plans/box3d-physics-architecture-outline.md`,
 `Plans/box3d-physics-integration-plan.md`, `Plans/editorplan.md`,
@@ -896,6 +896,9 @@ sections + generated system sections:
     Idle.fbx retargeted clip and speed-weighted Idle->Run blending.
 13. [DONE] Rendered-camera movement basis for WASD and third-person cursor
     world look-at.
+14. [DONE] Normalize +Z-facing glTF/Mixamo character rigs at skin load
+    (root/head frames, head inverse bind, clip frames) so rendering, sockets,
+    look-at and character facing all agree on -Z forward.
 
 ---
 
@@ -1251,4 +1254,28 @@ tool visibility, travel-busy hide) and Core/BF_DAG/BF_MapDB tests landed.
   tests in `Project/tests_demo_movement.odin`. `odin check Project
   -no-entry-point` and Project tests (11) pass; unrelated in-progress BF_ECS
   working-tree edits were left untouched.
-- **Plan complete:** all stages 1-15 are landed; no remaining planned work.
+- **Stage 16 — character rig forward-basis normalization (input inversion fix):
+  done.** Root cause of the still-inverted controls: the cooked Ch36 rig is
+  authored +Z-forward (glTF/Mixamo convention: rest toes and face along +Z,
+  and the head joint's local -Z points out of the back of the head), while
+  engine character facing, third-person camera placement, socket cameras and
+  the look-at solver all assume -Z-forward. The body therefore faced backwards
+  relative to movement and camera, and the head look-at (including the
+  cursor-targeted third-person look-at) aimed opposite the mouse. Added
+  `Engine/src/Modules/BF_GPU/Skin_Rig_Basis.odin`, which detects +Z-facing
+  humanoid rigs from the rest-pose foot->toe horizontal direction at skin load
+  and normalizes them: the root local frame is premultiplied by a 180-degree Y
+  rotation (rotating the skinned result and sockets in model space; inverse
+  binds untouched), the head joint local frame is rotated by the same 180
+  degrees in its own space with the head inverse bind and child locals
+  compensated so the rendered pose is unchanged while the head's local -Z
+  becomes the face direction, and the same edits are applied to every decoded
+  clip frame. `BF_GPU/Skin_Loader.odin` computes the plan and applies it to
+  rest/IBM/CPU-source/clip data before upload or socket evaluation. Added CPU
+  tests in `BF_GPU/tests_skin_basis.odin`; BF_GPU tests (202) and
+  `odin check Project -no-entry-point` pass. Rebuilt Debug and recaptured
+  `CCdemo`: the third-person camera now sits behind the character with its back
+  to the camera (previously its front was shown), so WASD facing and head/gaze
+  look-at agree with the camera and cursor. No cooked asset regeneration was
+  needed.
+- **Plan complete:** all stages 1-16 are landed; no remaining planned work.
