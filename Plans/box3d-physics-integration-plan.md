@@ -19,7 +19,7 @@ document owns the detailed design; this file owns ordering and acceptance.
 | ---: | --- | --- |
 | 0 | Foundations, P0 gates, build/module wiring, recording/replay handles | Landed |
 | 1 | SDK v2 runtime core: bodies, shapes, joints, queries, events, debug draw | Landed |
-| 2 | Asset collision cooking: settings, `.bmesh`/`.bSKM` collision, hulls | Planned |
+| 2 | Asset collision cooking: settings, `.bmesh`/`.bSKM` collision, hulls | Landed |
 | 3 | ECS/MapDB: compact components, side arrays, active sync, streaming, `.bmap` | Planned |
 | 4 | Editor v1: physics tab, overlays, pick/gizmo, collider editing, undo | Planned |
 | 5 | Constraints, `.bphys` physics assets, Physics Asset Editor | Planned |
@@ -29,7 +29,7 @@ document owns the detailed design; this file owns ordering and acceptance.
 | 9 | `BF_Ballistics` plugin: profiles, spread groups, penetration/ricochet | Planned |
 | 10 | Hardening, benchmarks, SIMD glue loops, docs | Planned |
 
-Stages 0-1 are landed (2026-12-17). Update this table and the stage
+Stages 0-2 are landed (2026-12-17). Update this table and the stage
 checkboxes as later stages land.
 
 ## 2. Dependency graph
@@ -248,12 +248,12 @@ mesh.
 
 ### Definition of done
 
-- [ ] Reference meshes always produce at least one simple collider.
-- [ ] Bounds/convex/decomposition outputs match expected counts and bounds.
-- [ ] Hull points are quantized and deterministic for identical input.
-- [ ] Oversized hulls/shapes hit caps with a clear cook error/warning.
-- [ ] Runtime loader exposes collision without GPU upload.
-- [ ] Collision is never baked per render LOD.
+- [x] Reference meshes always produce at least one simple collider.
+- [x] Bounds/convex/decomposition outputs match expected counts and bounds.
+- [x] Hull points are quantized and deterministic for identical input.
+- [x] Oversized hulls/shapes hit caps with a clear cook error/warning.
+- [x] Runtime loader exposes collision without GPU upload.
+- [x] Collision is never baked per render LOD.
 
 ### Validation
 
@@ -262,6 +262,34 @@ odin test Engine/src/Tools/asset_cook
 odin test Engine/src/Shared/Asset_Formats
 odin check Project -no-entry-point
 ```
+
+### Landed notes
+
+- `Core.Asset_Pipeline_Settings` gained `collision_mode`,
+  `collision_max_hulls`, `collision_max_vertices`, `collision_merge`,
+  `collision_min_hull_volume`, `collision_simplify` and
+  `collision_generate_hitboxes`, with defaults, validation, canonical hashing
+  and TOML read/write (`Collision_Mode` in `settings_enums.odin`).
+- `Shared/Asset_Formats/mesh_collision.odin` defines
+  `BMESH_SECTION_SIMPLE_COLLISION` (id 21), the packed header/shape records,
+  `[3]i16` quantized shared points, shared complex-mesh indices and the
+  quantize/dequantize helpers. `bmesh_view_parse` exposes `has_collision`,
+  `collision_shapes`, `collision_points`, `collision_indices` and
+  `bmesh_collision_point` / `bmesh_collision_shape_point` without any GPU
+  upload; malformed collision sections reject the file.
+- `Tools/asset_cook/collision_cook.odin` provides the public glTF-independent
+  `cook_mesh_collision` and `collision_serialize` path: bounds box/sphere/capsule
+  per submesh, convex hull through `b3.CreateHull`, connected-component
+  decomposition with volume merge and hull caps, and static-only complex mesh
+  collision with optional `meshopt` simplification. Failed hulls/decomposition
+  fall back to the bounds box and every fallback or cap records a warning.
+- `cook_write_bmesh` embeds the collision section for both `.bmesh` and `.bSKM`,
+  logs report lines/warnings and always uses LOD0 geometry, never render LODs.
+  Identical quantized hulls share one point range by content hash.
+- `collision_generate_hitboxes` is stored/validated now; per-bone `.bphys`
+  hitbox generation remains Stage 5.
+- Validation run 2026-12-17: `asset_cook` tests (6) and `Asset_Formats` tests
+  (21) pass; `odin check` on Core, `asset_converter` and `Project` passes.
 
 ---
 

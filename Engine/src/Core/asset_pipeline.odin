@@ -72,12 +72,21 @@ Asset_Pipeline_Settings :: struct {
 	meshlet_max_triangles: u32,
 	meshlet_cone_weight:   f32,
 
+	collision_mode:              Collision_Mode,
+	collision_max_hulls:         u32,
+	collision_max_vertices:      u32,
+	collision_merge:             bool,
+	collision_min_hull_volume:   f32,
+	collision_simplify:          f32,
+	collision_generate_hitboxes: bool,
+
 	emit_skinning:  bool,
 	cook_report:    bool,
 	cook_manifest:  bool,
 }
 
 LOD_TARGET_ERROR_COUNT :: 8
+ASSET_COLLISION_MAX_HULLS_LIMIT :: 64
 
 
 DEFAULT_ASSET_PIPELINE_SETTINGS := Asset_Pipeline_Settings {
@@ -134,6 +143,14 @@ DEFAULT_ASSET_PIPELINE_SETTINGS := Asset_Pipeline_Settings {
 	meshlet_max_vertices  = 64,
 	meshlet_max_triangles = 124,
 	meshlet_cone_weight   = 0.25,
+
+	collision_mode              = .Bounds_Box,
+	collision_max_hulls         = 8,
+	collision_max_vertices      = PHYSICS_MAX_CONVEX_HULL_VERTICES,
+	collision_merge             = true,
+	collision_min_hull_volume   = 0.001,
+	collision_simplify          = 0.0,
+	collision_generate_hitboxes = false,
 
 	emit_skinning = false,
 	cook_report   = true,
@@ -237,6 +254,27 @@ validate_asset_pipeline_settings :: proc(s: ^Asset_Pipeline_Settings) -> string 
 			return "asset_pipeline.meshlet_max_triangles must be in [1, 512]"
 		}
 	}
+	if s.collision_max_hulls < 1 || s.collision_max_hulls > ASSET_COLLISION_MAX_HULLS_LIMIT {
+		return fmt.tprintf(
+			"asset_pipeline.collision_max_hulls must be in [1, %d]; got %d",
+			ASSET_COLLISION_MAX_HULLS_LIMIT, s.collision_max_hulls,
+		)
+	}
+	if s.collision_max_vertices < 4 || s.collision_max_vertices > PHYSICS_MAX_CONVEX_HULL_VERTICES {
+		return fmt.tprintf(
+			"asset_pipeline.collision_max_vertices must be in [4, %d]; got %d",
+			PHYSICS_MAX_CONVEX_HULL_VERTICES, s.collision_max_vertices,
+		)
+	}
+	if s.collision_min_hull_volume < 0 {
+		return "asset_pipeline.collision_min_hull_volume must be >= 0"
+	}
+	if s.collision_simplify < 0 || s.collision_simplify > 1 {
+		return fmt.tprintf(
+			"asset_pipeline.collision_simplify must be in [0, 1]; got %.3f",
+			s.collision_simplify,
+		)
+	}
 	return ""
 }
 
@@ -317,6 +355,13 @@ asset_pipeline_settings_canonical_text :: proc(s: ^Asset_Pipeline_Settings) -> s
 	append(&lines, fmt.tprintf("meshlet_max_vertices=%d", s.meshlet_max_vertices))
 	append(&lines, fmt.tprintf("meshlet_max_triangles=%d", s.meshlet_max_triangles))
 	append(&lines, fmt.tprintf("meshlet_cone_weight=%g", s.meshlet_cone_weight))
+	append(&lines, fmt.tprintf("collision_mode=%s", collision_mode_to_string(s.collision_mode)))
+	append(&lines, fmt.tprintf("collision_max_hulls=%d", s.collision_max_hulls))
+	append(&lines, fmt.tprintf("collision_max_vertices=%d", s.collision_max_vertices))
+	append(&lines, fmt.tprintf("collision_merge=%v", s.collision_merge))
+	append(&lines, fmt.tprintf("collision_min_hull_volume=%g", s.collision_min_hull_volume))
+	append(&lines, fmt.tprintf("collision_simplify=%g", s.collision_simplify))
+	append(&lines, fmt.tprintf("collision_generate_hitboxes=%v", s.collision_generate_hitboxes))
 	append(&lines, fmt.tprintf("emit_skinning=%v", s.emit_skinning))
 	append(&lines, fmt.tprintf("cook_report=%v", s.cook_report))
 	append(&lines, fmt.tprintf("cook_manifest=%v", s.cook_manifest))

@@ -605,6 +605,14 @@ asset_pipeline_section_into :: proc(doc: ^ts.Document, a: Core.Asset_Pipeline_Se
 	ts.t_add_int(&t, "meshlet_max_triangles", int(a.meshlet_max_triangles))
 	ts.t_add_float(&t, "meshlet_cone_weight", f64(a.meshlet_cone_weight))
 
+	ts.t_add_string(&t, "collision_mode", Core.collision_mode_to_string(a.collision_mode))
+	ts.t_add_int(&t, "collision_max_hulls", int(a.collision_max_hulls))
+	ts.t_add_int(&t, "collision_max_vertices", int(a.collision_max_vertices))
+	ts.t_add_bool(&t, "collision_merge", a.collision_merge)
+	ts.t_add_float(&t, "collision_min_hull_volume", f64(a.collision_min_hull_volume))
+	ts.t_add_float(&t, "collision_simplify", f64(a.collision_simplify))
+	ts.t_add_bool(&t, "collision_generate_hitboxes", a.collision_generate_hitboxes)
+
 	ts.t_add_bool(&t, "emit_skinning", a.emit_skinning)
 	ts.t_add_bool(&t, "cook_report", a.cook_report)
 	ts.t_add_bool(&t, "cook_manifest", a.cook_manifest)

@@ -378,6 +378,27 @@ cook_write_bmesh :: proc(
 		)
 	}
 
+	collision := cook_mesh_collision(submeshes, ap, context.allocator)
+	defer cooked_collision_destroy(&collision)
+	serialized_collision := collision_serialize(&collision, context.allocator)
+	defer serialized_collision_destroy(&serialized_collision)
+	for warning in collision.warnings {
+		log.warnf("[asset_cook] %q: %s", output_path, warning)
+	}
+	if ap.cook_report {
+		log.infof(
+			"[asset_cook] %q collision: %d shape(s), %d point(s), %d index(es)",
+			output_path, len(serialized_collision.shapes), len(serialized_collision.points),
+			len(serialized_collision.indices),
+		)
+	}
+	if len(serialized_collision.shapes) > 0 && len(serialized_collision.payload) > 0 {
+		append(&sections, formats.Container_Section_Data {
+			id   = formats.BMESH_SECTION_SIMPLE_COLLISION,
+			data = serialized_collision.payload,
+		})
+	}
+
 	if !formats.container_write_file(
 		output_path,
 		formats.BMESH_MAGIC,
@@ -394,6 +415,7 @@ cook_write_bmesh :: proc(
 		append(&parts, fmt.tprintf("S%d=%d", si, len(s.records)))
 	}
 	submesh_summary := cstrings.join(parts[:], " ")
+	defer delete(submesh_summary)
 
 	log.infof(
 		"[asset_cook] wrote %q (%d vertices, %d submesh(es), %s, %s indices)",

@@ -88,6 +88,9 @@ BMESH_SECTION_MESHLET_COLLIDERS   :: u32(19)
 // IMPORT_SOURCE is additive: it names the scene (glTF/GLB) this mesh was
 // cooked from, so the editor can reimport a mesh asset without a manifest.
 BMESH_SECTION_IMPORT_SOURCE       :: u32(20)
+// SIMPLE_COLLISION is additive: cooked simple collision shapes, quantized hull
+// points and complex-mesh indices (see mesh_collision.odin).
+BMESH_SECTION_SIMPLE_COLLISION    :: u32(21)
 
 BMESH_File_Header            :: File_Header
 BMESH_Section_Header         :: Section_Header
@@ -335,6 +338,13 @@ Bmesh_View :: struct {
 	// offset 0 is a valid string-table entry.
 	has_import_source:    bool,
 	import_source_offset: u32,
+	// Cooked simple collision (empty unless BMESH_SECTION_SIMPLE_COLLISION is
+	// present). Parsed on load without touching GPU state.
+	collision_header:  BMESH_Simple_Collision_Header,
+	collision_shapes:  []BMESH_Collision_Shape,
+	collision_points:  [][3]i16,
+	collision_indices: []u32,
+	has_collision:     bool,
 	allocator:      runtime.Allocator,
 }
 
@@ -456,6 +466,14 @@ bmesh_view_parse :: proc(
 		runtime.mem_copy(raw_data(view.lods), raw_data(lod_bytes), len(lod_bytes))
 	}
 
+	if coll_bytes := container_section(&container, BMESH_SECTION_SIMPLE_COLLISION); len(coll_bytes) > 0 {
+		if !bmesh_parse_collision(&view, coll_bytes) {
+			bmesh_view_destroy(&view)
+			return {}, false
+		}
+		view.has_collision = true
+	}
+
 	// A cooked runtime mesh MUST carry the GPU-ready arrays; fail loudly
 	// instead of uploading garbage.
 	if len(view.gpu_positions) == 0 || len(view.gpu_attributes) == 0 {
@@ -465,10 +483,51 @@ bmesh_view_parse :: proc(
 	return view, true
 }
 
+@(private)
+bmesh_parse_collision :: proc(view: ^Bmesh_View, bytes: []u8) -> bool {
+	header: BMESH_Simple_Collision_Header
+	if !read_struct_at(bytes, &header) do return false
+
+	shapes_start := size_of(BMESH_Simple_Collision_Header)
+	shapes_end := shapes_start + int(header.shape_count) * size_of(BMESH_Collision_Shape)
+	points_end := shapes_end + int(header.point_count) * size_of([3]i16)
+	indices_end := points_end + int(header.index_count) * size_of(u32)
+	if shapes_end < shapes_start || indices_end > len(bytes) do return false
+	if indices_end != len(bytes) do return false
+
+	view.collision_header = header
+	if header.shape_count > 0 {
+		view.collision_shapes = make([]BMESH_Collision_Shape, int(header.shape_count), view.allocator)
+		runtime.mem_copy(raw_data(view.collision_shapes), raw_data(bytes[shapes_start:shapes_end]), shapes_end - shapes_start)
+	}
+	if header.point_count > 0 {
+		view.collision_points = make([][3]i16, int(header.point_count), view.allocator)
+		runtime.mem_copy(raw_data(view.collision_points), raw_data(bytes[shapes_end:points_end]), points_end - shapes_end)
+	}
+	if header.index_count > 0 {
+		view.collision_indices = make([]u32, int(header.index_count), view.allocator)
+		runtime.mem_copy(raw_data(view.collision_indices), raw_data(bytes[points_end:indices_end]), indices_end - points_end)
+	}
+
+	for shape in view.collision_shapes {
+		if shape.point_count > 0 && int(shape.point_offset) + int(shape.point_count) > int(header.point_count) do return false
+		if shape.index_count > 0 {
+			if int(shape.index_offset) + int(shape.index_count) > int(header.index_count) do return false
+			for i in 0 ..< int(shape.index_count) {
+				if view.collision_indices[int(shape.index_offset) + i] >= shape.point_count do return false
+			}
+		}
+	}
+	return true
+}
+
 bmesh_view_destroy :: proc(view: ^Bmesh_View) {
 	if view == nil do return
 	if view.dequants != nil do delete(view.dequants, view.allocator)
 	if view.colliders != nil do delete(view.colliders, view.allocator)
+	if view.collision_shapes != nil do delete(view.collision_shapes, view.allocator)
+	if view.collision_points != nil do delete(view.collision_points, view.allocator)
+	if view.collision_indices != nil do delete(view.collision_indices, view.allocator)
 	if view.meshlet_submeshes != nil do delete(view.meshlet_submeshes, view.allocator)
 	if view.meshlet_descriptors != nil do delete(view.meshlet_descriptors, view.allocator)
 	if view.meshlet_draws != nil do delete(view.meshlet_draws, view.allocator)
@@ -531,4 +590,25 @@ bmesh_skin_weights_wide :: #force_inline proc(view: ^Bmesh_View) -> []Skin_Weigh
 	if len(view.skin_weights) < size_of(Skin_Weights_Wide) do return nil
 	count := len(view.skin_weights) / size_of(Skin_Weights_Wide)
 	return ([^]Skin_Weights_Wide)(raw_data(view.skin_weights))[:count]
+}
+
+bmesh_has_collision :: #force_inline proc(view: ^Bmesh_View) -> bool {
+	return view != nil && view.has_collision
+}
+
+// bmesh_collision_point dequantizes one shared collision point.
+bmesh_collision_point :: proc(view: ^Bmesh_View, index: int) -> [3]f32 {
+	if view == nil || index < 0 || index >= len(view.collision_points) do return {}
+	return collision_dequantize_point(
+		view.collision_header.point_scale,
+		view.collision_header.point_bias,
+		view.collision_points[index],
+	)
+}
+
+// bmesh_collision_shape_point dequantizes point `local_index` of a shape's
+// point range (convex hull points or complex mesh vertices).
+bmesh_collision_shape_point :: proc(view: ^Bmesh_View, shape: BMESH_Collision_Shape, local_index: int) -> [3]f32 {
+	if local_index < 0 || local_index >= int(shape.point_count) do return {}
+	return bmesh_collision_point(view, int(shape.point_offset) + local_index)
 }

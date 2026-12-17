@@ -38,6 +38,16 @@ Lod_Ratio_Mode :: enum {
 	Sequential,
 }
 
+Collision_Mode :: enum u8 {
+	None,
+	Bounds_Box,
+	Bounds_Sphere,
+	Bounds_Capsule,
+	Convex_Hull,
+	Convex_Decomposition,
+	Complex_Mesh,
+}
+
 
 texture_compression_to_string :: proc(v: Texture_Compression_Format) -> string {
 	switch v {
@@ -111,6 +121,26 @@ lod_ratio_mode_to_string :: proc(v: Lod_Ratio_Mode) -> string {
 	return "BaseRelative"
 }
 
+collision_mode_to_string :: proc(v: Collision_Mode) -> string {
+	switch v {
+	case .None:
+		return "None"
+	case .Bounds_Box:
+		return "Bounds_Box"
+	case .Bounds_Sphere:
+		return "Bounds_Sphere"
+	case .Bounds_Capsule:
+		return "Bounds_Capsule"
+	case .Convex_Hull:
+		return "Convex_Hull"
+	case .Convex_Decomposition:
+		return "Convex_Decomposition"
+	case .Complex_Mesh:
+		return "Complex_Mesh"
+	}
+	return "Bounds_Box"
+}
+
 
 parse_texture_compression :: proc(s: string) -> (Texture_Compression_Format, bool) {
 	switch s {
@@ -164,4 +194,17 @@ parse_lod_ratio_mode :: proc(s: string) -> (Lod_Ratio_Mode, bool) {
 	case "Sequential":   return .Sequential, true
 	}
 	return .BaseRelative, false
+}
+
+parse_collision_mode :: proc(s: string) -> (Collision_Mode, bool) {
+	switch s {
+	case "None":                 return .None, true
+	case "Bounds_Box":           return .Bounds_Box, true
+	case "Bounds_Sphere":        return .Bounds_Sphere, true
+	case "Bounds_Capsule":       return .Bounds_Capsule, true
+	case "Convex_Hull":          return .Convex_Hull, true
+	case "Convex_Decomposition": return .Convex_Decomposition, true
+	case "Complex_Mesh":         return .Complex_Mesh, true
+	}
+	return .Bounds_Box, false
 }
