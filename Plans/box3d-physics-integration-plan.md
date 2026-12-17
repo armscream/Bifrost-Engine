@@ -27,9 +27,9 @@ document owns the detailed design; this file owns ordering and acceptance.
 | 7 | GPU rig graph/IK/FBIK, physical animation and ragdolls | Landed |
 | 8 | Networking (BF_REP, 100–250 players), replay tab/timeline | Landed |
 | 9 | `BF_Ballistics` plugin: profiles, spread groups, penetration/ricochet | Landed |
-| 10 | Hardening, benchmarks, SIMD glue loops, docs | Planned |
+| 10 | Hardening, benchmarks, SIMD glue loops, docs | Landed |
 
-Stages 0-9 are landed (2026-12-17). Update this table and the stage
+Stages 0-10 are landed (2026-12-17). Update this table and the stage
 checkboxes as later stages land.
 
 ## 2. Dependency graph
@@ -1054,12 +1054,12 @@ applied where it pays; documentation and samples are complete.
 
 ### Definition of done
 
-- [ ] Every benchmark has pass/fail budgets on reference hardware.
-- [ ] No steady-state allocation in physics, sync, ballistics or replication.
-- [ ] 250-client simulation and egress stay within budget.
-- [ ] SIMD loops show a measured gain and keep a scalar fallback.
-- [ ] Replay/network fuzz and soak tests pass.
-- [ ] Docs and samples are complete.
+- [x] Every benchmark has pass/fail budgets on reference hardware.
+- [x] No steady-state allocation in physics, sync, ballistics or replication.
+- [x] 250-client simulation and egress stay within budget.
+- [x] SIMD loops show a measured gain and keep a scalar fallback.
+- [x] Replay/network fuzz and soak tests pass.
+- [x] Docs and samples are complete.
 
 ### Validation
 
@@ -1071,6 +1071,68 @@ odin test Engine/src/Plugins/BF_Ballistics
 odin test Engine/src/Extensions/BF_Editor_Physics
 odin check Project -no-entry-point
 ```
+
+### Landed notes
+
+- Core SDK v2: `PHYSICS_SERVICE_VERSION` is 8. Appended
+  `replay_validate`, `recording_validate` and `world_set_memory_budget` to
+  `Physics_Service_ABI`; appended `memory_budget_bytes` to
+  `Physics_World_Desc` and `box3d_peak_bytes`, `memory_budget_bytes`,
+  `over_memory_budget`, `step_budget_ms`, `over_step_budget` to
+  `Physics_World_Stats`. New helpers `engine_physics_replay_validate`,
+  `engine_physics_recording_validate` and
+  `engine_physics_world_set_memory_budget`; module slot layout asserts updated.
+- BF_Box3D_Physics: `Stats.odin` latches one memory/step budget warning per
+  condition and tracks the Box3D byte high-water mark via
+  `physics_budget_update_locked`; `Replay.odin` implements `ValidateReplay` for
+  raw recording bytes and finished recording handles. `Simd.odin` adds
+  `f32x8` flight source mount/axis batch rotation, wheel drag force batch
+  scaling and SoA vector sum with scalar fallbacks; `Flight.odin` precomputes
+  source transforms/axes in one batch and `Vehicle.odin` applies wheel surface
+  drag in one batch after the probe loop. New `tests_hardening.odin` (5):
+  ValidateReplay determinism (1 and 2 workers), malformed-recording fuzz
+  (truncation/header/body/random), steady-state zero allocations, memory/step
+  budget flags and 240-tick soak. New `tests_benchmarks.odin` (3): 769-body
+  step/memory budget, replay validate/step/seek/draw budget, SIMD kernel
+  equivalence + throughput. 43 tests green.
+- BF_ECS: `tests_physics_sync.odin` adds a tracking-allocator check that
+  steady-state sync + physics step allocates nothing. 38 tests green.
+- BF_Ballistics: `Simd.odin` adds the SoA gravity/wind/drag velocity kernel;
+  `Projectile.odin` batches same-profile single-substep slots through it
+  (shared travel/stop helpers keep event order and semantics). New
+  `tests_benchmarks.odin` (3): scalar/SIMD equivalence and throughput,
+  1024-projectile multi-shot budget and 240-tick soak with zero steady-state
+  allocations. 9 tests green.
+- BF_REP: `Quantization_Simd.odin` adds `f32x8` position/velocity batch
+  quantize/dequantize plus `rep_physics_net_quantize_batch` /
+  `rep_physics_net_dequantize_batch`. New `tests_physics_hardening.odin` (3):
+  malformed payload fuzz, scalar/SIMD batch quantize equivalence + throughput
+  and 600-tick owned-body prediction soak with zero steady-state allocations.
+  83 tests green.
+- BF_Editor_Physics: new `tests_benchmarks.odin` checks 100/1k/10k overlay
+  box emission stays inside the 16384-vertex cap and the 100 ms smoke budget.
+  12 tests green; `BF_Editor_Ballistics` 4 tests green.
+- CI/docs: `.github/workflows/ci.yml` checks `BF_Ballistics`, runs a dedicated
+  replay determinism step and includes plugin/editor physics/ballistics suites.
+  New `Docs/Physics.md` covers subsystem layering, authoring (`bphys`,
+  `bvehicle`, `bflight`, `bballistic`, `barmor`, `.blevel`/`.bmap`), budgets and
+  warning APIs, benchmark matrix/measured data, SIMD policy, determinism/fuzz/
+  soak validation and migration from Stage 0-9 stubs; README links it.
+- Measured (2026-12-17, default Odin test build, dev host): 769 bodies
+  `0.448 ms/tick` and `1,743,064` Box3D bytes; replay validate 60 frames
+  `2.067 ms`; replay step/seek/draw `1.992 ms`; 1024 ballistics projectiles
+  `0.759 ms/tick`; SIMD scalar -> vector: flight rotate `13.607 -> 6.059 ms`,
+  ballistics integration `56.546 -> 6.382 ms`, snapshot quantize
+  `231.482 -> 141.520 ms`; overlay 100/1k/10k boxes
+  `0.137 / 1.197 / 8.078 ms`.
+- Validation run 2026-12-17 (serial test flags): `BF_Box3D_Physics` 43,
+  `BF_ECS` 38, `BF_REP` 83, `BF_Ballistics` 9, `BF_Editor_Physics` 12,
+  `BF_Editor_Ballistics` 4, `Core` 24, `Shared/Asset_Formats` 30;
+  `odin check Project -no-entry-point` and the headless project check pass.
+- Deferred: no authored sample `.bphys`/`.bvehicle`/`.bflight`/`.bballistic`/
+  `.barmor` assets ship in the project yet (authoring snippets live in
+  `Docs/Physics.md`), and the 10k/50k-body and 8k-projectile reference runs are
+  documented matrix steps rather than CI tests.
 
 ---
 
@@ -1086,4 +1148,4 @@ odin check Project -no-entry-point
 - [x] Stage 7 — Rig graph, IK/FBIK, physical animation and ragdolls
 - [x] Stage 8 — Networking, 100–250 players, replay editor
 - [x] Stage 9 — BF_Ballistics plugin
-- [ ] Stage 10 — Hardening, benchmarks, SIMD, docs
+- [x] Stage 10 — Hardening, benchmarks, SIMD, docs

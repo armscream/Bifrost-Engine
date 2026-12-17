@@ -53,6 +53,11 @@ jobs:
           odin check Engine/src/Modules/BF_GPU -no-entry-point
           odin check Engine/src/Modules/BF_REP -no-entry-point
           odin check Engine/src/Modules/BF_UI -no-entry-point
+          odin check Engine/src/Plugins/BF_Ballistics -no-entry-point
+
+      - name: Validate replay determinism
+        shell: bash
+        run: odin test Engine/src/Modules/BF_Box3D_Physics -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_NAMES=BF_Box3D_Physics.test_replay_validate_reports_no_divergence
 
       - name: Run module tests
         shell: bash
@@ -70,7 +75,10 @@ jobs:
             Engine/src/Modules/BF_Box3D_Physics \
             Engine/src/Modules/BF_GPU \
             Engine/src/Modules/BF_REP \
-            Engine/src/Modules/BF_UI; do
+            Engine/src/Modules/BF_UI \
+            Engine/src/Plugins/BF_Ballistics \
+            Engine/src/Extensions/BF_Editor_Physics \
+            Engine/src/Extensions/BF_Editor_Ballistics; do
             echo "::group::$pkg"
             odin test "$pkg" -define:ODIN_TEST_THREADS=1
             echo "::endgroup::"

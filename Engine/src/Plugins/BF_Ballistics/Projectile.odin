@@ -666,6 +666,74 @@ ballistics_apply_drag_locked :: proc(
 }
 
 @(private)
+ballistics_slot_emit_zero_speed_locked :: proc(
+	index: int,
+	profile: ^Core.Ballistics_Projectile_Profile,
+) {
+	slot := &BALLISTICS.projectile_slots[index]
+	sink := Event_Sink{ring = true}
+	shot := Ballistics_Shot {
+		handle = slot.handle, group = slot.group, owner = slot.owner,
+		seed = slot.seed, profile = profile, profile_asset = slot.profile_asset,
+		position = slot.position, direction = {0, 0, 1}, speed = 0,
+		ricochets = slot.ricochets, penetrations = slot.penetrations,
+		impacts = slot.impacts, age = slot.age, distance = slot.distance,
+		active = true, ignore_body = slot.ignore_body,
+	}
+	ev := ballistics_shot_event(&shot, .Stopped, slot.position, {}, {}, 0, 0, 0)
+	ballistics_sink_emit(&sink, ev)
+	ballistics_deactivate_slot_locked(index)
+}
+
+@(private)
+ballistics_slot_travel_once_locked :: proc(
+	index: int,
+	profile: ^Core.Ballistics_Projectile_Profile,
+	sub_dt: f32,
+) {
+	slot := &BALLISTICS.projectile_slots[index]
+	if !slot.active do return
+	speed := mth.vec3_len(slot.velocity)
+	if speed <= 1e-3 {
+		ballistics_slot_emit_zero_speed_locked(index, profile)
+		return
+	}
+	dir := ballistics_vec3_scale(slot.velocity, 1.0 / speed)
+	shot := Ballistics_Shot {
+		handle        = slot.handle,
+		group         = slot.group,
+		owner         = slot.owner,
+		seed          = slot.seed,
+		profile       = profile,
+		profile_asset = slot.profile_asset,
+		position      = slot.position,
+		direction     = dir,
+		speed         = speed,
+		remaining     = speed * sub_dt,
+		distance      = slot.distance,
+		age           = slot.age,
+		ricochets     = slot.ricochets,
+		penetrations  = slot.penetrations,
+		impacts       = slot.impacts,
+		ignore_body   = slot.ignore_body,
+		active        = true,
+	}
+	sink := Event_Sink{ring = true}
+	ballistics_travel_locked(&shot, &sink)
+	slot.position = shot.position
+	slot.velocity = ballistics_vec3_scale(shot.direction, shot.speed)
+	slot.distance = shot.distance
+	slot.age = shot.age
+	slot.ricochets = shot.ricochets
+	slot.penetrations = shot.penetrations
+	slot.impacts = shot.impacts
+	slot.ignore_body = shot.ignore_body
+	if !shot.active {
+		ballistics_deactivate_slot_locked(index)
+	}
+}
+
+@(private)
 ballistics_simulate_slot_locked :: proc(index: int, dt: f32, gravity: mth.Vec3) {
 	slot := &BALLISTICS.projectile_slots[index]
 	if !slot.active do return
@@ -711,55 +779,55 @@ ballistics_simulate_slot_locked :: proc(index: int, dt: f32, gravity: mth.Vec3) 
 			slot.velocity = ballistics_vec3_add(slot.velocity, ballistics_vec3_scale(g, sub_dt))
 		}
 		ballistics_apply_drag_locked(profile, &slot.velocity, sub_dt)
-		speed := mth.vec3_len(slot.velocity)
-		if speed <= 1e-3 {
-			sink := Event_Sink{ring = true}
-			shot := Ballistics_Shot {
-				handle = slot.handle, group = slot.group, owner = slot.owner,
-				seed = slot.seed, profile = profile, profile_asset = slot.profile_asset,
-				position = slot.position, direction = {0, 0, 1}, speed = 0,
-				ricochets = slot.ricochets, penetrations = slot.penetrations,
-				impacts = slot.impacts, age = slot.age, distance = slot.distance,
-				active = true, ignore_body = slot.ignore_body,
-			}
-			ev := ballistics_shot_event(&shot, .Stopped, slot.position, {}, {}, 0, 0, 0)
-			ballistics_sink_emit(&sink, ev)
-			ballistics_deactivate_slot_locked(index)
-			break
-		}
-		dir := ballistics_vec3_scale(slot.velocity, 1.0 / speed)
-		shot := Ballistics_Shot {
-			handle        = slot.handle,
-			group         = slot.group,
-			owner         = slot.owner,
-			seed          = slot.seed,
-			profile       = profile,
-			profile_asset = slot.profile_asset,
-			position      = slot.position,
-			direction     = dir,
-			speed         = speed,
-			remaining     = speed * sub_dt,
-			distance      = slot.distance,
-			age           = slot.age,
-			ricochets     = slot.ricochets,
-			penetrations  = slot.penetrations,
-			impacts       = slot.impacts,
-			ignore_body   = slot.ignore_body,
-			active        = true,
-		}
-		sink := Event_Sink{ring = true}
-		ballistics_travel_locked(&shot, &sink)
-		slot.position = shot.position
-		slot.velocity = ballistics_vec3_scale(shot.direction, shot.speed)
-		slot.distance = shot.distance
-		slot.age = shot.age
-		slot.ricochets = shot.ricochets
-		slot.penetrations = shot.penetrations
-		slot.impacts = shot.impacts
-		slot.ignore_body = shot.ignore_body
-		if !shot.active {
-			ballistics_deactivate_slot_locked(index)
-		}
+		ballistics_slot_travel_once_locked(index, profile, sub_dt)
+	}
+}
+
+@(private)
+ballistics_slot_batchable_locked :: proc(index: int, dt: f32) -> bool {
+	slot := &BALLISTICS.projectile_slots[index]
+	if !slot.active do return false
+	if slot.profile_index < 0 || slot.profile_index >= BALLISTICS_MAX_PROFILES do return false
+	profile_slot := &BALLISTICS.profiles[slot.profile_index]
+	if !profile_slot.active do return false
+	profile := &profile_slot.profile
+	if .Substep in profile.features {
+		substeps := clamp(int(profile.limits.max_substeps), 1, 8)
+		if substeps > 1 do return false
+	}
+	if profile.limits.max_time > 0 && slot.age + dt > profile.limits.max_time {
+		return false
+	}
+	return true
+}
+
+@(private)
+ballistics_flush_batch_locked :: proc(indices: []int, dt: f32, gravity: mth.Vec3) {
+	if len(indices) == 0 do return
+	slot0 := &BALLISTICS.projectile_slots[indices[0]]
+	profile := &BALLISTICS.profiles[slot0.profile_index].profile
+	features := profile.features
+	vx, vy, vz: [8]f32
+	for idx, i in indices {
+		slot := &BALLISTICS.projectile_slots[idx]
+		slot.age += dt
+		vx[i] = slot.velocity.x
+		vy[i] = slot.velocity.y
+		vz[i] = slot.velocity.z
+	}
+	has_drag := .Drag in features || .Ballistic_Coefficient in features
+	has_wind := .Wind in features && BALLISTICS.wind_enabled
+	ballistics_integrate_velocities(
+		&vx[0], &vy[0], &vz[0], len(indices), dt, gravity, profile.gravity_scale,
+		.Gravity in features, has_drag, has_wind,
+		.Ballistic_Coefficient in features,
+		BALLISTICS.wind, profile.wind_response,
+		profile.cross_section, profile.mass, profile.ballistic_coefficient,
+	)
+	for idx, i in indices {
+		slot := &BALLISTICS.projectile_slots[idx]
+		slot.velocity = {vx[i], vy[i], vz[i]}
+		ballistics_slot_travel_once_locked(idx, profile, dt)
 	}
 }
 
@@ -773,13 +841,35 @@ ballistics_step_locked :: proc(dt: f32) {
 	}
 	for bucket in 0 ..< len(BALLISTICS.bucket_heads) {
 		node := BALLISTICS.bucket_heads[bucket]
+		batch: [8]int
+		batch_count := 0
+		batch_profile := -1
 		for node != 0 {
 			idx := int(node - 1)
 			next := BALLISTICS.projectile_slots[idx].bucket_next
 			if BALLISTICS.projectile_slots[idx].active {
-				ballistics_simulate_slot_locked(idx, dt, gravity)
+				if ballistics_slot_batchable_locked(idx, dt) {
+					profile_index := BALLISTICS.projectile_slots[idx].profile_index
+					if batch_count > 0 &&
+					   (profile_index != batch_profile || batch_count == len(batch)) {
+						ballistics_flush_batch_locked(batch[:batch_count], dt, gravity)
+						batch_count = 0
+					}
+					if batch_count == 0 do batch_profile = profile_index
+					batch[batch_count] = idx
+					batch_count += 1
+				} else {
+					if batch_count > 0 {
+						ballistics_flush_batch_locked(batch[:batch_count], dt, gravity)
+						batch_count = 0
+					}
+					ballistics_simulate_slot_locked(idx, dt, gravity)
+				}
 			}
 			node = next
+		}
+		if batch_count > 0 {
+			ballistics_flush_batch_locked(batch[:batch_count], dt, gravity)
 		}
 	}
 }

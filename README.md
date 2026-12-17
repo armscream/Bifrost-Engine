@@ -39,7 +39,9 @@ odin check Engine/src/Modules/BF_REP -no-entry-point
 ```
 
 GitHub Actions (`.github/workflows/ci.yml`) checks the modules and runs the
-same suites on Ubuntu and Windows, plus a headless project check.
+same suites on Ubuntu and Windows, plus a headless project check and the
+headless replay determinism check. Physics subsystem docs, budgets, authoring
+guides and the Stage 10 benchmark matrix live in `Docs/Physics.md`.
 
 ## Asset conversion (offline tool)
 

@@ -14,7 +14,7 @@ import mth "BF_Math"
 PHYSICS_SERVICE_NAME    :: "BF_Box3D_Physics.World"
 // Bumped whenever fields are appended to Physics_Service_ABI. The existing
 // field order is frozen; new entries always go at the end.
-PHYSICS_SERVICE_VERSION :: u32(7)
+PHYSICS_SERVICE_VERSION :: u32(8)
 
 // P0 data-layout and collision caps. These are shared with the cook and editor.
 PHYSICS_MAX_SHAPES_PER_BODY      :: 8
@@ -35,6 +35,11 @@ PHYSICS_VEHICLE_LOD_NEAR       :: f32(60)
 PHYSICS_VEHICLE_LOD_FAR        :: f32(140)
 PHYSICS_FLIGHT_LOD_NEAR        :: f32(120)
 PHYSICS_FLIGHT_LOD_FAR         :: f32(300)
+
+// Stage 10 runtime budgets. Memory defaults to the architecture target for
+// Box3D runtime state; the step budget is a warning threshold, not a hard limit.
+PHYSICS_DEFAULT_MEMORY_BUDGET_BYTES :: u64(64 * 1024 * 1024)
+PHYSICS_STEP_BUDGET_MS              :: f32(8.0)
 
 // Stage 7 ragdolls and physical animation caps/LOD. Active ragdoll
 // simulation is capped so a crowd never spends the whole frame in Box3D.
@@ -318,6 +323,8 @@ Physics_World_Desc :: struct {
 	worker_count:      u32,
 	enable_sleep:      bool,
 	enable_continuous: bool,
+	// Stage 10 append-only: 0 selects PHYSICS_DEFAULT_MEMORY_BUDGET_BYTES.
+	memory_budget_bytes: u64,
 }
 
 // Physics_World_Stats combines module counters with Box3D's profile/counters
@@ -333,6 +340,12 @@ Physics_World_Stats :: struct {
 	collide_ms:    f32,
 	solve_ms:      f32,
 	box3d_bytes:   u64,
+	// Stage 10 append-only: high-water marks and budget flags.
+	box3d_peak_bytes:    u64,
+	memory_budget_bytes: u64,
+	over_memory_budget:  bool,
+	step_budget_ms:      f32,
+	over_step_budget:    bool,
 }
 
 Physics_Replay_Info :: struct {
@@ -755,6 +768,12 @@ move_and_slide: proc(
 	// Stage 9 gravity readback (append-only) for ballistics/other modules that
 	// need the live world gravity without reaching into the module state.
 	world_gravity: proc() -> mth.Vec3,
+
+	// Stage 10 hardening (append-only): deterministic replay validation and
+	// runtime memory budget updates.
+	replay_validate: proc(data: rawptr, size: i32, worker_count: u32) -> bool,
+	recording_validate: proc(handle: Physics_Recording_Handle, worker_count: u32) -> bool,
+	world_set_memory_budget: proc(bytes: u64),
 }
 
 @(private)
@@ -1048,6 +1067,12 @@ engine_physics_world_stats :: proc(out: ^Physics_World_Stats) {
 	svc.world_stats(out)
 }
 
+engine_physics_world_set_memory_budget :: proc(bytes: u64) {
+	svc := physics_service()
+	if svc == nil || svc.world_set_memory_budget == nil do return
+	svc.world_set_memory_budget(bytes)
+}
+
 engine_physics_body_transforms_read :: proc(
 	bodies: [^]Physics_Body_Handle,
 	out: [^]Physics_Transform,
@@ -1144,6 +1169,17 @@ engine_physics_recording_destroy :: proc(recording: Physics_Recording_Handle) {
 	svc := physics_service()
 	if svc == nil || svc.recording_destroy == nil do return
 	svc.recording_destroy(recording)
+}
+
+// engine_physics_recording_validate replays a finished recording headlessly and
+// checks every embedded state hash with Box3D's ValidateReplay.
+engine_physics_recording_validate :: proc(
+	recording: Physics_Recording_Handle,
+	worker_count: u32 = 1,
+) -> bool {
+	svc := physics_service()
+	if svc == nil || svc.recording_validate == nil do return false
+	return svc.recording_validate(recording, worker_count)
 }
 
 engine_physics_replay_open :: proc(
@@ -1294,6 +1330,15 @@ engine_physics_replay_close :: proc(replay: Physics_Replay_Handle) {
 	svc := physics_service()
 	if svc == nil || svc.replay_close == nil do return
 	svc.replay_close(replay)
+}
+
+// engine_physics_replay_validate runs Box3D's ValidateReplay over recording
+// bytes without creating a persistent replay player.
+engine_physics_replay_validate :: proc(data: []u8, worker_count: u32 = 1) -> bool {
+	if len(data) == 0 do return false
+	svc := physics_service()
+	if svc == nil || svc.replay_validate == nil do return false
+	return svc.replay_validate(raw_data(data), i32(len(data)), worker_count)
 }
 
 // --- Stage 1 body, shape and joint surface ---------------------------------
