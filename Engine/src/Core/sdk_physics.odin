@@ -1,6 +1,7 @@
 // Engine/src/Core/sdk_physics.odin
 package Core
 
+import "core:strings"
 import mth "BF_Math"
 
 //* PHYSICS
@@ -10,7 +11,25 @@ import mth "BF_Math"
 // The host calls the engine_physics_* wrappers; a missing module is reported as
 // Physics_Service_Error.Service_Missing instead of crashing.
 
-PHYSICS_SERVICE_NAME :: "BF_Box3D_Physics.World"
+PHYSICS_SERVICE_NAME    :: "BF_Box3D_Physics.World"
+// Bumped whenever fields are appended to Physics_Service_ABI. The existing
+// field order is frozen; new entries always go at the end.
+PHYSICS_SERVICE_VERSION :: u32(2)
+
+// P0 data-layout and collision caps. These are shared with the cook and editor.
+PHYSICS_MAX_SHAPES_PER_BODY      :: 8
+PHYSICS_MAX_CONVEX_HULL_VERTICES :: 64
+PHYSICS_MAX_CONVEX_HULL_POINTS   :: 1024
+PHYSICS_MAX_BODIES               :: 65536
+PHYSICS_STATIC_GROUP_CELL_SIZE   :: f32(32)
+PHYSICS_COMMAND_RING_CAPACITY    :: 1024
+PHYSICS_EVENT_RING_CAPACITY      :: 1024
+
+Physics_Static_Collision_Policy :: enum u8 {
+	Per_Entity = 0,
+	Grouped_Chunks = 1,
+	Grouped_Chunks_Foliage = 2,
+}
 
 Physics_Service_Error :: enum i32 {
 	None             = 0,
@@ -30,10 +49,23 @@ Physics_Service_Result :: struct {
 Physics_Heightfield_Handle :: distinct u32
 PHYSICS_HEIGHTFIELD_HANDLE_INVALID :: Physics_Heightfield_Handle(0)
 
-// Physics_Body_Handle identifies a rigid body owned by the physics module. It is
-// the Box3D body id encoded as a u64, so it survives crossing the module ABI.
+// Handles encode {index: u32, generation: u32}. The module owns the
+// slot-to-Box3D-id tables; stale handles are rejected with Invalid_Argument.
 Physics_Body_Handle :: distinct u64
+Physics_Shape_Handle :: distinct u64
+Physics_Joint_Handle :: distinct u64
+Physics_Vehicle_Handle :: distinct u64
+Physics_Flight_Handle :: distinct u64
+Physics_Recording_Handle :: distinct u64
+Physics_Replay_Handle :: distinct u64
+
 PHYSICS_BODY_HANDLE_INVALID :: Physics_Body_Handle(0)
+PHYSICS_SHAPE_HANDLE_INVALID :: Physics_Shape_Handle(0)
+PHYSICS_JOINT_HANDLE_INVALID :: Physics_Joint_Handle(0)
+PHYSICS_VEHICLE_HANDLE_INVALID :: Physics_Vehicle_Handle(0)
+PHYSICS_FLIGHT_HANDLE_INVALID :: Physics_Flight_Handle(0)
+PHYSICS_RECORDING_HANDLE_INVALID :: Physics_Recording_Handle(0)
+PHYSICS_REPLAY_HANDLE_INVALID :: Physics_Replay_Handle(0)
 
 // Physics_Snapshot_Handle identifies a module-owned rewind snapshot of the
 // physics world. Restore then destroy it; handles are invalid after destroy.
@@ -126,6 +158,116 @@ Physics_Ray_Hit :: struct {
 	entity:   Entity_Handle,
 }
 
+Physics_Ray_Query :: struct {
+	origin:      mth.Vec3,
+	translation: mth.Vec3,
+	filter:      Physics_Collision_Filter,
+}
+
+Physics_Transform :: struct {
+	position: mth.Vec3,
+	rotation: quaternion128,
+}
+
+Physics_World_Desc :: struct {
+	gravity:           mth.Vec3,
+	fixed_dt:          f32,
+	max_substeps:      u32,
+	worker_count:      u32,
+	enable_sleep:      bool,
+	enable_continuous: bool,
+}
+
+// Physics_World_Stats combines module counters with Box3D's profile/counters
+// and global byte count. Times are milliseconds from the last step.
+Physics_World_Stats :: struct {
+	body_count:    u32,
+	shape_count:   u32,
+	joint_count:   u32,
+	awake_count:   u32,
+	contact_count: u32,
+	island_count:  u32,
+	step_ms:       f32,
+	collide_ms:    f32,
+	solve_ms:      f32,
+	box3d_bytes:   u64,
+}
+
+Physics_Replay_Info :: struct {
+	frame_count:   i32,
+	body_count:    i32,
+	bounds:        mth.AABB,
+	fixed_dt:      f32,
+	gravity:       mth.Vec3,
+	worker_count:  u32,
+	diverged:      bool,
+	diverge_frame: i32,
+}
+
+Physics_Replay_Body_Info :: struct {
+	index:    u32,
+	position: mth.Vec3,
+	rotation: quaternion128,
+	alive:    bool,
+}
+
+Physics_Event_Kind :: enum u8 {
+	Contact_Begin = 0,
+	Contact_End   = 1,
+	Sensor_Begin  = 2,
+	Sensor_End    = 3,
+	Hit           = 4,
+}
+
+Physics_Event :: struct {
+	kind:    Physics_Event_Kind,
+	body_a:  Physics_Body_Handle,
+	body_b:  Physics_Body_Handle,
+	shape_a: Physics_Shape_Handle,
+	shape_b: Physics_Shape_Handle,
+	point:   mth.Vec3,
+	normal:  mth.Vec3,
+	impulse: f32,
+}
+
+Physics_Debug_Draw_Flag :: enum u8 {
+	Shapes       = 0,
+	Joints       = 1,
+	Contacts     = 2,
+	Bounds       = 3,
+	Normals      = 4,
+	Center_Of_Mass = 5,
+	Sensors      = 6,
+	Inactive     = 7,
+}
+Physics_Debug_Draw_Flags :: bit_set[Physics_Debug_Draw_Flag; u8]
+
+Physics_Debug_Primitive_Kind :: enum u8 {
+	Line      = 0,
+	Triangle  = 1,
+	Point     = 2,
+	Sphere    = 3,
+	Capsule   = 4,
+	Box       = 5,
+	Transform = 6,
+	Text      = 7,
+}
+
+Physics_Debug_Primitive :: struct {
+	kind:         Physics_Debug_Primitive_Kind,
+	color:        [4]f32,
+	a:            mth.Vec3,
+	b:            mth.Vec3,
+	c:            mth.Vec3,
+	radius:       f32,
+	half_extents: mth.Vec3,
+	rotation:     quaternion128,
+	alpha:        f32,
+	text:         cstring,
+}
+
+Physics_Debug_Emit_Proc :: proc(user: rawptr, primitive: ^Physics_Debug_Primitive)
+
 // Physics_Service_ABI mirrors BF_Box3D_Physics's Physics_Service. Field order,
 // types and sizes must stay in lockstep (the module asserts the layout).
 Physics_Service_ABI :: struct {
@@ -215,11 +357,73 @@ move_and_slide: proc(
 	dt: f32,
 	filter: Physics_Collision_Filter,
 ) -> Physics_Move_Result,
-world_raycast: proc(
-	origin: mth.Vec3,
-	translation: mth.Vec3,
-	filter: Physics_Collision_Filter,
-) -> Physics_Ray_Hit,
+	world_raycast: proc(
+		origin: mth.Vec3,
+		translation: mth.Vec3,
+		filter: Physics_Collision_Filter,
+	) -> Physics_Ray_Hit,
+
+	// Stage 0: single-world lifecycle, stats, batch hot paths, events and
+	// recording/replay handles. Appended so older offsets stay valid.
+	service_version: proc() -> u32,
+	world_reset: proc(desc: ^Physics_World_Desc) -> Physics_Service_Result,
+	world_clear: proc(),
+	world_set_gravity: proc(gravity: mth.Vec3),
+	world_set_paused: proc(paused: bool),
+	world_stats: proc(out: ^Physics_World_Stats),
+	body_transforms_read: proc(
+		bodies: [^]Physics_Body_Handle,
+		out: [^]Physics_Transform,
+		count: u32,
+	) -> u32,
+	body_transforms_write: proc(
+		bodies: [^]Physics_Body_Handle,
+		transforms: [^]Physics_Transform,
+		count: u32,
+	) -> u32,
+	body_velocities_write: proc(
+		bodies: [^]Physics_Body_Handle,
+		linear: [^]mth.Vec3,
+		angular: [^]mth.Vec3,
+		count: u32,
+	) -> u32,
+	world_raycast_batch: proc(
+		queries: [^]Physics_Ray_Query,
+		out: [^]Physics_Ray_Hit,
+		count: u32,
+	) -> u32,
+	poll_events: proc(out: [^]Physics_Event, capacity: u32) -> u32,
+
+	recording_start: proc(capacity_bytes: u32) -> (Physics_Recording_Handle, Physics_Service_Result),
+	recording_stop: proc(handle: Physics_Recording_Handle) -> bool,
+	recording_bytes: proc(handle: Physics_Recording_Handle) -> (data: [^]u8, size: u32),
+	recording_save: proc(handle: Physics_Recording_Handle, path: cstring) -> bool,
+	recording_destroy: proc(handle: Physics_Recording_Handle),
+
+	replay_open: proc(data: rawptr, size: i32, worker_count: u32) -> (Physics_Replay_Handle, Physics_Service_Result),
+	replay_open_file: proc(path: cstring, worker_count: u32) -> (Physics_Replay_Handle, Physics_Service_Result),
+	replay_step: proc(handle: Physics_Replay_Handle) -> bool,
+	replay_substep: proc(handle: Physics_Replay_Handle),
+	replay_seek: proc(handle: Physics_Replay_Handle, frame: i32),
+	replay_restart: proc(handle: Physics_Replay_Handle),
+	replay_frame: proc(handle: Physics_Replay_Handle) -> i32,
+	replay_frame_count: proc(handle: Physics_Replay_Handle) -> i32,
+	replay_at_end: proc(handle: Physics_Replay_Handle) -> bool,
+	replay_at_pre_step: proc(handle: Physics_Replay_Handle) -> bool,
+	replay_diverged: proc(handle: Physics_Replay_Handle) -> bool,
+	replay_diverge_frame: proc(handle: Physics_Replay_Handle) -> i32,
+	replay_info: proc(handle: Physics_Replay_Handle, out: ^Physics_Replay_Info) -> bool,
+	replay_set_keyframe_policy: proc(handle: Physics_Replay_Handle, budget_bytes: u64, min_interval_frames: i32),
+	replay_set_worker_count: proc(handle: Physics_Replay_Handle, count: u32),
+	replay_body_count: proc(handle: Physics_Replay_Handle) -> i32,
+	replay_body_info: proc(handle: Physics_Replay_Handle, index: i32, out: ^Physics_Replay_Body_Info) -> bool,
+	replay_draw: proc(
+		handle: Physics_Replay_Handle,
+		flags: Physics_Debug_Draw_Flags,
+		emit: Physics_Debug_Emit_Proc,
+		user: rawptr,
+	) -> u32,
+	replay_close: proc(handle: Physics_Replay_Handle),
 }
 
 @(private)
@@ -457,6 +661,285 @@ engine_physics_raycast :: proc(
 	svc := physics_service()
 	if svc == nil || svc.world_raycast == nil do return {}
 	return svc.world_raycast(origin, translation, filter)
+}
+
+// --- Stage 0 world lifecycle, stats and hot-path batches -------------------
+
+engine_physics_service_version :: proc() -> u32 {
+	svc := physics_service()
+	if svc == nil || svc.service_version == nil do return 0
+	return svc.service_version()
+}
+
+engine_physics_world_reset :: proc(desc: ^Physics_World_Desc = nil) -> Physics_Service_Result {
+	svc := physics_service()
+	if svc == nil || svc.world_reset == nil {
+		return Physics_Service_Result{error = .Service_Missing}
+	}
+	return svc.world_reset(desc)
+}
+
+engine_physics_world_clear :: proc() {
+	svc := physics_service()
+	if svc == nil || svc.world_clear == nil do return
+	svc.world_clear()
+}
+
+engine_physics_world_set_gravity :: proc(gravity: mth.Vec3) {
+	svc := physics_service()
+	if svc == nil || svc.world_set_gravity == nil do return
+	svc.world_set_gravity(gravity)
+}
+
+engine_physics_world_set_paused :: proc(paused: bool) {
+	svc := physics_service()
+	if svc == nil || svc.world_set_paused == nil do return
+	svc.world_set_paused(paused)
+}
+
+engine_physics_world_stats :: proc(out: ^Physics_World_Stats) {
+	if out == nil do return
+	out^ = {}
+	svc := physics_service()
+	if svc == nil || svc.world_stats == nil do return
+	svc.world_stats(out)
+}
+
+engine_physics_body_transforms_read :: proc(
+	bodies: [^]Physics_Body_Handle,
+	out: [^]Physics_Transform,
+	count: u32,
+) -> u32 {
+	svc := physics_service()
+	if svc == nil || svc.body_transforms_read == nil do return 0
+	return svc.body_transforms_read(bodies, out, count)
+}
+
+engine_physics_body_transforms_write :: proc(
+	bodies: [^]Physics_Body_Handle,
+	transforms: [^]Physics_Transform,
+	count: u32,
+) -> u32 {
+	svc := physics_service()
+	if svc == nil || svc.body_transforms_write == nil do return 0
+	return svc.body_transforms_write(bodies, transforms, count)
+}
+
+engine_physics_body_velocities_write :: proc(
+	bodies: [^]Physics_Body_Handle,
+	linear: [^]mth.Vec3,
+	angular: [^]mth.Vec3,
+	count: u32,
+) -> u32 {
+	svc := physics_service()
+	if svc == nil || svc.body_velocities_write == nil do return 0
+	return svc.body_velocities_write(bodies, linear, angular, count)
+}
+
+engine_physics_raycast_batch :: proc(
+	queries: [^]Physics_Ray_Query,
+	out: [^]Physics_Ray_Hit,
+	count: u32,
+) -> u32 {
+	svc := physics_service()
+	if svc == nil || svc.world_raycast_batch == nil do return 0
+	return svc.world_raycast_batch(queries, out, count)
+}
+
+engine_physics_poll_events :: proc(out: [^]Physics_Event, capacity: u32) -> u32 {
+	svc := physics_service()
+	if svc == nil || svc.poll_events == nil do return 0
+	return svc.poll_events(out, capacity)
+}
+
+// --- Recording and replay --------------------------------------------------
+
+engine_physics_recording_start :: proc(
+	capacity_bytes: u32 = 0,
+) -> (Physics_Recording_Handle, Physics_Service_Result) {
+	svc := physics_service()
+	if svc == nil || svc.recording_start == nil {
+		return PHYSICS_RECORDING_HANDLE_INVALID, Physics_Service_Result{error = .Service_Missing}
+	}
+	return svc.recording_start(capacity_bytes)
+}
+
+engine_physics_recording_stop :: proc(recording: Physics_Recording_Handle) -> bool {
+	svc := physics_service()
+	if svc == nil || svc.recording_stop == nil do return false
+	return svc.recording_stop(recording)
+}
+
+engine_physics_recording_bytes :: proc(recording: Physics_Recording_Handle) -> []u8 {
+	svc := physics_service()
+	if svc == nil || svc.recording_bytes == nil do return nil
+	data, size := svc.recording_bytes(recording)
+	if data == nil || size == 0 do return nil
+	return data[:size]
+}
+
+engine_physics_recording_save :: proc(recording: Physics_Recording_Handle, path: string) -> bool {
+	svc := physics_service()
+	if svc == nil || svc.recording_save == nil || len(path) == 0 do return false
+	cpath := strings.clone_to_cstring(path, context.temp_allocator)
+	defer delete(cpath, context.temp_allocator)
+	return svc.recording_save(recording, cpath)
+}
+
+engine_physics_recording_destroy :: proc(recording: Physics_Recording_Handle) {
+	svc := physics_service()
+	if svc == nil || svc.recording_destroy == nil do return
+	svc.recording_destroy(recording)
+}
+
+engine_physics_replay_open :: proc(
+	data: []u8,
+	worker_count: u32 = 1,
+) -> (Physics_Replay_Handle, Physics_Service_Result) {
+	svc := physics_service()
+	if svc == nil || svc.replay_open == nil {
+		return PHYSICS_REPLAY_HANDLE_INVALID, Physics_Service_Result{error = .Service_Missing}
+	}
+	if len(data) == 0 {
+		return PHYSICS_REPLAY_HANDLE_INVALID, Physics_Service_Result{error = .Invalid_Argument}
+	}
+	return svc.replay_open(raw_data(data), i32(len(data)), worker_count)
+}
+
+engine_physics_replay_open_file :: proc(
+	path: string,
+	worker_count: u32 = 1,
+) -> (Physics_Replay_Handle, Physics_Service_Result) {
+	svc := physics_service()
+	if svc == nil || svc.replay_open_file == nil {
+		return PHYSICS_REPLAY_HANDLE_INVALID, Physics_Service_Result{error = .Service_Missing}
+	}
+	if len(path) == 0 {
+		return PHYSICS_REPLAY_HANDLE_INVALID, Physics_Service_Result{error = .Invalid_Argument}
+	}
+	cpath := strings.clone_to_cstring(path, context.temp_allocator)
+	defer delete(cpath, context.temp_allocator)
+	return svc.replay_open_file(cpath, worker_count)
+}
+
+engine_physics_replay_step :: proc(replay: Physics_Replay_Handle) -> bool {
+	svc := physics_service()
+	if svc == nil || svc.replay_step == nil do return false
+	return svc.replay_step(replay)
+}
+
+engine_physics_replay_substep :: proc(replay: Physics_Replay_Handle) {
+	svc := physics_service()
+	if svc == nil || svc.replay_substep == nil do return
+	svc.replay_substep(replay)
+}
+
+engine_physics_replay_seek :: proc(replay: Physics_Replay_Handle, frame: i32) {
+	svc := physics_service()
+	if svc == nil || svc.replay_seek == nil do return
+	svc.replay_seek(replay, frame)
+}
+
+engine_physics_replay_restart :: proc(replay: Physics_Replay_Handle) {
+	svc := physics_service()
+	if svc == nil || svc.replay_restart == nil do return
+	svc.replay_restart(replay)
+}
+
+engine_physics_replay_frame :: proc(replay: Physics_Replay_Handle) -> i32 {
+	svc := physics_service()
+	if svc == nil || svc.replay_frame == nil do return 0
+	return svc.replay_frame(replay)
+}
+
+engine_physics_replay_frame_count :: proc(replay: Physics_Replay_Handle) -> i32 {
+	svc := physics_service()
+	if svc == nil || svc.replay_frame_count == nil do return 0
+	return svc.replay_frame_count(replay)
+}
+
+engine_physics_replay_at_end :: proc(replay: Physics_Replay_Handle) -> bool {
+	svc := physics_service()
+	if svc == nil || svc.replay_at_end == nil do return false
+	return svc.replay_at_end(replay)
+}
+
+engine_physics_replay_at_pre_step :: proc(replay: Physics_Replay_Handle) -> bool {
+	svc := physics_service()
+	if svc == nil || svc.replay_at_pre_step == nil do return false
+	return svc.replay_at_pre_step(replay)
+}
+
+engine_physics_replay_diverged :: proc(replay: Physics_Replay_Handle) -> bool {
+	svc := physics_service()
+	if svc == nil || svc.replay_diverged == nil do return false
+	return svc.replay_diverged(replay)
+}
+
+engine_physics_replay_diverge_frame :: proc(replay: Physics_Replay_Handle) -> i32 {
+	svc := physics_service()
+	if svc == nil || svc.replay_diverge_frame == nil do return 0
+	return svc.replay_diverge_frame(replay)
+}
+
+engine_physics_replay_info :: proc(replay: Physics_Replay_Handle, out: ^Physics_Replay_Info) -> bool {
+	if out == nil do return false
+	out^ = {}
+	svc := physics_service()
+	if svc == nil || svc.replay_info == nil do return false
+	return svc.replay_info(replay, out)
+}
+
+engine_physics_replay_set_keyframe_policy :: proc(
+	replay: Physics_Replay_Handle,
+	budget_bytes: u64,
+	min_interval_frames: i32,
+) {
+	svc := physics_service()
+	if svc == nil || svc.replay_set_keyframe_policy == nil do return
+	svc.replay_set_keyframe_policy(replay, budget_bytes, min_interval_frames)
+}
+
+engine_physics_replay_set_worker_count :: proc(replay: Physics_Replay_Handle, count: u32) {
+	svc := physics_service()
+	if svc == nil || svc.replay_set_worker_count == nil do return
+	svc.replay_set_worker_count(replay, count)
+}
+
+engine_physics_replay_body_count :: proc(replay: Physics_Replay_Handle) -> i32 {
+	svc := physics_service()
+	if svc == nil || svc.replay_body_count == nil do return 0
+	return svc.replay_body_count(replay)
+}
+
+engine_physics_replay_body_info :: proc(
+	replay: Physics_Replay_Handle,
+	index: i32,
+	out: ^Physics_Replay_Body_Info,
+) -> bool {
+	if out == nil do return false
+	out^ = {}
+	svc := physics_service()
+	if svc == nil || svc.replay_body_info == nil do return false
+	return svc.replay_body_info(replay, index, out)
+}
+
+engine_physics_replay_draw :: proc(
+	replay: Physics_Replay_Handle,
+	flags: Physics_Debug_Draw_Flags,
+	emit: Physics_Debug_Emit_Proc,
+	user: rawptr,
+) -> u32 {
+	if emit == nil do return 0
+	svc := physics_service()
+	if svc == nil || svc.replay_draw == nil do return 0
+	return svc.replay_draw(replay, flags, emit, user)
+}
+
+engine_physics_replay_close :: proc(replay: Physics_Replay_Handle) {
+	svc := physics_service()
+	if svc == nil || svc.replay_close == nil do return
+	svc.replay_close(replay)
 }
 
 

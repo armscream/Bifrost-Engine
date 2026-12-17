@@ -1,0 +1,590 @@
+# Box3D Physics — Implementation Stages
+
+**Status:** proposed, grounded against the repository as of 2026-12-11.
+**Architecture reference:** `Plans/box3d-physics-architecture-outline.md` (Part I
+design, Part II performance/memory assessment).
+**Vendor:** `vendor:box3d`.
+**Related:** `Plans/plan2.md` (BF_REP), `Plans/level-editor-plan.md`,
+`Plans/editorplan.md`.
+
+This is the executable plan. Each stage is independently shippable and carries
+a target state, scope, definition of done and validation. The architecture
+document owns the detailed design; this file owns ordering and acceptance.
+
+---
+
+## 1. Stage status
+
+| Stage | Scope | Status |
+| ---: | --- | --- |
+| 0 | Foundations, P0 gates, build/module wiring, recording/replay handles | Landed |
+| 1 | SDK v2 runtime core: bodies, shapes, joints, queries, events, debug draw | Planned |
+| 2 | Asset collision cooking: settings, `.bmesh`/`.bSKM` collision, hulls | Planned |
+| 3 | ECS/MapDB: compact components, side arrays, active sync, streaming, `.bmap` | Planned |
+| 4 | Editor v1: physics tab, overlays, pick/gizmo, collider editing, undo | Planned |
+| 5 | Constraints, `.bphys` physics assets, Physics Asset Editor | Planned |
+| 6 | Vehicles (`.bvehicle`) and unified flight models (`.bflight`) | Planned |
+| 7 | GPU rig graph/IK/FBIK, physical animation and ragdolls | Planned |
+| 8 | Networking (BF_REP, 100–250 players), replay tab/timeline | Planned |
+| 9 | `BF_Ballistics` plugin: profiles, spread groups, penetration/ricochet | Planned |
+| 10 | Hardening, benchmarks, SIMD glue loops, docs | Planned |
+
+Stage 0 is landed (2026-12-17). Update this table and the stage checkboxes as
+later stages land.
+
+## 2. Dependency graph
+
+```mermaid
+flowchart TD
+    S0[0 Foundations + P0 gates] --> S1[1 Runtime core]
+    S1 --> S2[2 Asset collision cook]
+    S1 --> S3[3 ECS and MapDB]
+    S2 --> S3
+    S3 --> S4[4 Editor v1]
+    S3 --> S5[5 Constraints and bphys]
+    S4 --> S5
+    S5 --> S6[6 Vehicles and flight]
+    S4 --> S7[7 Rig graph and ragdolls]
+    S1 --> S7
+    S3 --> S8[8 Networking and replay]
+    S4 --> S8
+    S1 --> S9[9 Ballistics plugin]
+    S8 --> S9
+    S6 --> S10[10 Hardening and benchmarks]
+    S7 --> S10
+    S9 --> S10
+    S8 --> S10
+```
+
+## 3. Cross-cutting invariants
+
+These apply to every stage. Do not defer them to "later".
+
+1. **Core is the only user-facing API.** No `b3.*` type, id or pointer crosses
+   the module boundary. Append-only ABI with layout asserts.
+2. **P0 data layout gates from the architecture assessment:**
+   - small POD ECS components with no inline shape arrays or pointers;
+   - flat document side arrays with per-entity `{offset, count}`;
+   - compact runtime shape records; fat descriptors are creation-only;
+   - active/dirty body sync; no full-entity scans;
+   - fixed-capacity command/event rings and pools; no steady-state allocation;
+   - cached physics service pointer plus batch query/transform APIs for hot
+     paths;
+   - collision LOD, caps, quantized/shared hulls and grouped static/foliage
+     collision;
+   - ragdoll/physical-animation caps and distance LOD.
+3. **One default world per process.** `world_reset`/`world_clear` bracket editor
+   preview and level changes. A replay player owns an isolated world.
+4. **Physics runs on a fixed tick.** Creation/destruction/edits are queued and
+   drained at the step boundary; the registry lock is never held across
+   `World_Step`.
+5. **No full-world Box3D rewind.** Predict/reconcile owned bodies and use
+   historical transforms/hitboxes for lag compensation. `RecPlayer` is for
+   validation, killcams and spectators.
+6. **Network budgets are design inputs.** Chunk/interest-scoped replicated
+   physics, quantized state, delta-vs-acked, 64–96 KB/s per client at 10–20 Hz.
+7. **SIMD is for our SoA glue, not the solver.** Profile first; keep scalar
+   fallbacks.
+8. **Every stage has a headless validation path.** Editor UI comes after the
+   runtime surface it uses is stable.
+
+---
+
+## Stage 0 — Foundations and P0 gates
+
+**Target state:** the module builds, loads and steps an empty world with the
+single-world lifecycle, handle registry, command ring and recording/replay
+handles in place. The P0 data-layout decisions are encoded before feature work.
+
+### Scope
+
+- Enable `BF_Box3D_Physics` in `Project/config/project.toml`.
+- Add `BF_ECS` dependency to the manifest and `IDENTITY`; set
+  `.Provides_Systems`; keep only the physics module linking `vendor:box3d`.
+- Add `PHYSICS_SERVICE_VERSION` and the append-only SDK type skeleton.
+- Implement the generation handle registry, single world, `world_reset` /
+  `world_clear`, fixed-step accumulator, command ring and event ring.
+- Add `Physics_Recording_Handle` / `Physics_Replay_Handle` and the replay
+  capture/open/step/seek/info/draw service entries (stubs until Stage 8/10).
+- Encode the P0 contracts in types and tests:
+  - POD ECS component size budgets;
+  - flat authoring shape array layout;
+  - compact runtime shape record layout;
+  - active/dirty sync skeleton;
+  - batch transform/query entry points;
+  - collision caps and static-grouping policy.
+- Hook `b3.SetAllocator` to the engine allocator; expose `GetByteCount`,
+  `World_GetProfile` and `World_GetCounters` in stats.
+
+### Definition of done
+
+- [x] Module builds as a DLL, loads, resets and steps an empty world.
+- [x] Existing height-field, AABB and service-ABI tests still pass.
+- [x] Handle generation, stale-handle rejection and slot reuse are tested.
+- [x] `world_reset` leaves no stale handles; `world_clear` destroys all runtime
+      objects.
+- [x] No allocation during a steady-state empty-world step (assertion).
+- [x] Recording/replay handles exist and open/close a trivial recording.
+- [x] Size/layout asserts for P0 records are in place.
+
+### Validation
+
+```sh
+odin check Engine/src/Modules/BF_Box3D_Physics -no-entry-point
+odin test  Engine/src/Modules/BF_Box3D_Physics -define:ODIN_TEST_THREADS=1
+odin check Project -no-entry-point
+```
+
+### Landed notes
+
+- Landed files: `Registry.odin` (generation handles + freelists),
+  `Rings.odin` (fixed command/event rings), `Contracts.odin` (P0 ECS/flat-shape/
+  runtime-shape budgets and active/dirty sync skeleton), `Stats.odin`
+  (`b3.SetAllocator` hook, `GetByteCount` / profile / counters),
+  `Replay.odin` (recording + `RecPlayer` handles; draw bridge stub),
+  `World_Service.odin` (world lifecycle, stats, batch transforms/raycasts,
+  event drain), plus `Box3D.odin`, `Move_Slide.odin`, `Runtime.odin`,
+  `mod.odin`, `BF_Box3D_Physics.toml` and tests.
+- Core SDK additions are append-only: `PHYSICS_SERVICE_VERSION = 2`, new handle
+  types, world/replay/event/debug types and matching `Physics_Service_ABI`
+  entries with layout asserts in the module.
+- `Project/config/project.toml` already had `BF_Box3D_Physics` enabled; the
+  module now also declares `BF_ECS` and `.Provides_Systems`.
+- Validation run 2026-12-17: `odin check` on Core, module and `Project`; module
+  tests (18 tests) and `BF_ECS` tests (28 tests) pass; DLL build succeeds with
+  `-define:BUILDING_BF_BOX3D_PHYSICS_DLL=true`.
+- Deferred by design: collision event producers (Stage 1 will feed the event
+  ring), replay debug-shape drawing (Stage 8/10), and command queuing of all
+  mutators (the ring exists and drains at the step boundary).
+
+---
+
+## Stage 1 — SDK v2 runtime core
+
+**Target state:** Core exposes the full body/shape/joint/query/event/debug-draw
+surface; the module implements it over Box3D. Game code can create, simulate,
+query and destroy rigid bodies without touching vendor types.
+
+### Scope
+
+- Body descriptors: static/kinematic/dynamic, mass, damping, gravity scale,
+  motion locks, sleep, user pointer, compound shapes.
+- Shape descriptors: sphere, capsule, box, convex, mesh, heightfield, compound;
+  local TRS; surface; filters; sensors; event flags; shape user pointer.
+- Joints: fixed/weld, distance, hinge/revolute, slider/prismatic, ball/spherical,
+  wheel, motor, parallel, filter; frames, limits, motors, springs, break
+  thresholds.
+- Queries: closest/all raycast, spherecast, shapecast/sweep, overlap AABB/shape,
+  closest point, contacts.
+- Events: contact begin/end, sensor begin/end, hit; fixed double-buffered ring.
+- Debug draw: module-owned `b3.World_Draw` bridge emitting
+  `Physics_Debug_Primitive`.
+- Convex hull creation/caching, validation and caps.
+- Batched hot paths: transform read/write, velocity write, raycast batch.
+- Stats: body/shape/joint/awake counts, step ms, Box3D bytes.
+
+### Definition of done
+
+- [ ] Box falls onto a static plane and settles; friction and restitution work.
+- [ ] Sphere, capsule and convex hull bodies simulate correctly.
+- [ ] Kinematic target following works.
+- [ ] Hinge/slider/ball/wheel joints behave and break at thresholds.
+- [ ] Raycast, spherecast, shapecast, sweep, overlap and closest-point tests pass.
+- [ ] Contact/sensor/hit events are polled without allocation.
+- [ ] Debug draw emits non-zero primitives and is culled by flags.
+- [ ] ABI layout asserts pass; missing module returns `Service_Missing`.
+- [ ] Steady-state step allocates nothing.
+
+### Validation
+
+```sh
+odin test Engine/src/Modules/BF_Box3D_Physics -define:ODIN_TEST_THREADS=1
+odin check Engine/src/Core -no-entry-point
+odin check Project -no-entry-point
+```
+
+---
+
+## Stage 2 — Asset collision cooking
+
+**Target state:** every imported static/skeletal mesh produces at least one
+simple collider; optional convex hull/decomposition and complex static mesh
+collision are cooked and stored. Runtime never derives collision from a render
+mesh.
+
+### Scope
+
+- Collision settings in `Asset_Pipeline_Settings` plus TOML/validation:
+  mode, max hulls/vertices, merge, min hull volume, simplify, hitboxes.
+- Public glTF-independent collision cook function.
+- Additive collision section to `.bmesh` and `.bSKM`; runtime reader.
+- Bounds box/sphere/capsule generation for every submesh.
+- Convex hull via `b3.CreateHull`; decomposition with merge/caps.
+- Quantize hull points (i16) and share cooked hulls by content hash.
+- Complex mesh collision only for static level geometry.
+- Cook report lines/warnings; no collision on a mesh is a reportable warning.
+
+### Definition of done
+
+- [ ] Reference meshes always produce at least one simple collider.
+- [ ] Bounds/convex/decomposition outputs match expected counts and bounds.
+- [ ] Hull points are quantized and deterministic for identical input.
+- [ ] Oversized hulls/shapes hit caps with a clear cook error/warning.
+- [ ] Runtime loader exposes collision without GPU upload.
+- [ ] Collision is never baked per render LOD.
+
+### Validation
+
+```sh
+odin test Engine/src/Tools/asset_cook
+odin test Engine/src/Shared/Asset_Formats
+odin check Project -no-entry-point
+```
+
+---
+
+## Stage 3 — ECS and MapDB integration
+
+**Target state:** physics bodies are authored in `.blevel`, baked into `.bmap`,
+streamed into ECS and simulated. The sync system uses active/dirty lists, and
+static/foliage collision is grouped per chunk.
+
+### Scope
+
+- Replace ECS stubs with small POD components:
+  `Physics_Body` (≤56 B), `Physics_Collider` (≤24 B), `Physics_State`,
+  `Physics_Constraint` (≤32 B), `Vehicle_Controller`, `Flight_Controller`.
+- Flat `Map_Physics_Shape[]` / `Map_Physics_Constraint[]` side arrays with
+  per-entity `{offset, count}`.
+- Add `.bmap` runtime physics section (`shape_offset`, `shape_count`, packed
+  records); `.blevel` remains the authoring source.
+- Implement the active/dirty sync system: component add/remove hooks, dynamic
+  body batch, static/kinematic dirty-only updates, budgeted create/destroy.
+- Chunk streaming creates/destroys bodies; streamed bodies start asleep.
+- Group static level geometry and foliage into chunk-level static bodies where
+  entity-level collision is unnecessary.
+- Preserve physics through prefab unpack, duplicate, PCG commit and captured
+  undo/restore.
+- Add access masks (`PHYSICS_ACCESS_WORLD`) and fixed-step runtime integration.
+
+### Definition of done
+
+- [ ] A physics-enabled level streams in and simulates.
+- [ ] Dynamic transforms reach ECS/render; static bodies sync only when dirty.
+- [ ] 65k entities with sparse physics do not scan every entity per frame.
+- [ ] `.blevel` save/load preserves authoring; Save bakes the `.bmap` runtime
+      records; `.bmap` round-trips.
+- [ ] Chunk unload destroys bodies and handles; no stale handles.
+- [ ] Prefab/duplicate/undo preserve physics data.
+- [ ] Component size assertions and allocation assertions pass.
+
+### Validation
+
+```sh
+odin test Engine/src/Modules/BF_ECS
+odin test Engine/src/Modules/BF_MapDB
+odin test Engine/src/Modules/BF_Box3D_Physics
+odin check Project -no-entry-point
+```
+
+---
+
+## Stage 4 — Editor v1
+
+**Target state:** a `BF_Editor_Physics` extension lets a user select an entity,
+add/edit/remove colliders, preview physics, see it in the viewport and undo every
+edit.
+
+### Scope
+
+- New extension manifest targeting `BF_Editor`; dependencies on `BF_Editor`,
+  `BF_UI`, `BF_GPU`, `BF_MapDB`, `BF_ECS`, `BF_Box3D_Physics`.
+- Physics tool tab: play/pause/step/reset, fixed dt, gravity, visualization
+  toggles, stats.
+- Viewport overlay: shapes, joints, contacts, bounds, center of mass, sensors;
+  cull by frustum/distance; physics layer vertex budget.
+- `Editor_Pick_Provider` mapping physics hits to entities; shared gizmo for the
+  selected body/shape.
+- Physics inspector (panel fallback first; optional inspector ABI v13 hook).
+- Body add/remove; collider add/remove/edit (box/sphere/capsule/convex); bake
+  from mesh.
+- Undo via external commands; authoring persists in `.blevel`, Save bakes
+  `.bmap`.
+- Preview lifecycle: only step while previewing; `world_reset`/`world_clear` on
+  enter/exit.
+
+### Definition of done
+
+- [ ] Select an entity, add a box/capsule/convex collider, see it in the viewport.
+- [ ] Step a preview world and inspect contacts/joints.
+- [ ] Undo/redo covers body and collider edits.
+- [ ] Save/reload preserves `.blevel` authoring; Play receives `.bmap` records.
+- [ ] Physics overlay does not exceed its vertex budget or run when hidden.
+- [ ] Preview reset leaves no stale handles.
+
+### Validation
+
+```sh
+odin test Engine/src/Extensions/BF_Editor_Physics
+odin check Engine/src/Modules/BF_Editor -no-entry-point
+odin check Project -no-entry-point
+```
+
+---
+
+## Stage 5 — Constraints, physics assets and the Physics Asset Editor
+
+**Target state:** reusable `.bphys` rigs define per-bone bodies, shapes,
+constraints and hitboxes; the editor authors and assigns them to `.bSKM` meshes.
+
+### Scope
+
+- Joint authoring between two entities: type, frames, limits, motors, springs,
+  break thresholds.
+- `.bphys` format/loader: `.bSK` content hash, bodies, shapes, points,
+  constraints, profiles, hitboxes.
+- Import generation for skeletal meshes: body per joint, capsule fit,
+  hierarchy constraints, hitbox marks.
+- Physics Asset Editor tab: skeleton tree, body/shape list, auto-fit, copy
+  opposite, constraint editor, test simulation, hitbox flags.
+- Assign/unassign `.bphys` on `.bSKM` entities; link by content hash.
+
+### Definition of done
+
+- [ ] Build a ragdoll rig, save it and assign it to a `.bSKM` entity.
+- [ ] Runtime spawns the rig from `.bphys`.
+- [ ] Constraint limits/motors/springs/break thresholds round-trip.
+- [ ] Hitboxes are query-only and do not affect mass/simulation.
+- [ ] Wrong-skeleton binding is rejected by content hash.
+
+### Validation
+
+```sh
+odin test Engine/src/Shared/Asset_Formats
+odin test Engine/src/Extensions/BF_Editor_Physics
+odin test Engine/src/Modules/BF_Box3D_Physics
+```
+
+---
+
+## Stage 6 — Vehicles and flight
+
+**Target state:** `.bvehicle` and `.bflight` are reusable, data-efficient assets
+with runtime controllers and editor tooling.
+
+### Scope
+
+- `.bvehicle`: chassis, wheels, suspension, engine/gearbox, brakes, tire model,
+  aero, authored mass/COM/inertia/weight distribution.
+- Wheel-surface interaction: query terrain/material softness for friction,
+  rolling resistance, sinkage and drag.
+- `.bflight`: one format covering fixed wing, helicopter, VTOL, spacecraft and
+  hybrid via a flat force-source list; shared curve tables; optional sections.
+- Vehicle/Flight editor tabs: layouts, mass/COM, curve editors, telemetry,
+  test-drive/test-flight, force visualization.
+- Telemetry sampled at 5–10 Hz; LOD distant vehicles/aircraft.
+
+### Definition of done
+
+- [ ] A wheeled vehicle drives/steers on a test track; surface material changes
+      handling via the terrain softness system.
+- [ ] A fixed-wing, helicopter, VTOL and spacecraft setup all load from
+      `.bflight` and produce expected force sources.
+- [ ] Mass/COM/inertia and wheel loads are visible and correct.
+- [ ] Asset round-trip and controller stability tests pass.
+- [ ] Telemetry and curve editing work in the editor.
+
+### Validation
+
+```sh
+odin test Engine/src/Modules/BF_Box3D_Physics
+odin test Engine/src/Extensions/BF_Editor_Physics
+odin check Project -no-entry-point
+```
+
+---
+
+## Stage 7 — GPU rig graph, IK/FBIK, physical animation and ragdolls
+
+**Target state:** procedural animation and IK run in a Rig Graph after the
+animation graph and before skinning, mostly on the GPU. Physical animation and
+ragdolls feed the GPU pose pass without full-pose readbacks.
+
+### Scope
+
+- Rig Graph asset and command list; separate from the 16-node animation graph.
+- GPU node library: two-bone IK, aim/look-at, twist, stretch, FABRIK, spring;
+  batched dispatch per node stage across instances.
+- CPU VM fallback for FBIK/collision-aware nodes; `cpu_required` marking.
+- Query-result buffer for GPU foot/hand placement; CPU fallback.
+- `Bone_Pose` / `Physics_Pose` buffers: body TRS, bone map, per-bone weights.
+- GPU pass: body TRS → bone transforms, blend with animated pose.
+- CPU partial target sampling for physics bones; optional GPU target ring.
+- Dynamic PD target-follow physical animation; kinematic variant.
+- Ragdoll create/release/blend/get-up; hitbox queries; caps and distance LOD.
+- Editor Rig Graph, ragdoll and physical-animation previews.
+
+### Definition of done
+
+- [ ] Two-bone IK, aim and a FABRIK chain run on the GPU.
+- [ ] FBIK/collision-aware graph takes the CPU VM path.
+- [ ] A `.bSKM` entity blends animation → ragdoll → animation.
+- [ ] Physical animation follows a target pose with tunable strength.
+- [ ] Skinning stays on the GPU; no full-pose readback.
+- [ ] Caps and LOD keep active ragdolls/characters within budget.
+- [ ] Hitboxes return the expected bone.
+
+### Validation
+
+```sh
+odin test Engine/src/Modules/BF_Box3D_Physics
+odin test Engine/src/Modules/BF_GPU
+odin test Engine/src/Extensions/BF_Editor_Physics
+odin check Project -no-entry-point
+```
+
+---
+
+## Stage 8 — Networking (BF_REP, 100–250 players) and replay editor
+
+**Target state:** physics state replicates through BF_REP with chunk/interest
+scoping, quantization, delta-vs-acked and owned-body prediction. The editor can
+record, open, scrub and draw `.brec` replays.
+
+### Scope
+
+- Physics-aware replication payload: chunk-local position, smallest-three
+  quaternion, i16 velocities, sleep/body type, optional kinematic target.
+- `Physics_Net_State` component/bridge snapshot written after the step; BF_REP
+  Static/Dormant/Continuous policies; ECS revision gather.
+- Chunk subscriptions (plan2 Stage 6) as the interest cell; per-client byte
+  budget and priority (distance/visibility/ownership/importance).
+- 10–20 Hz snapshots, interpolation, delta-vs-acked, reliable physics events.
+- Owned-body prediction/reconciliation with per-body snapshot/restore and
+  replay; historical transform/hitbox lag compensation. No full-world rewind.
+- 100–250 player scale validation: per-client 64–96 KB/s, aggregate egress,
+  O(changed) gather/delta CPU.
+- `.brec` capture/save/open; Replay tab/timeline; `engine_physics_replay_draw`
+  debug-shape bridge; keyframe policy, divergence marker, body list, query draw.
+- Replay world stays isolated; never merged into the preview world.
+
+### Definition of done
+
+- [ ] 100/175/250 simulated clients stay within per-client and aggregate byte
+      budgets.
+- [ ] Static sent once, dormant on change, continuous delta-vs-acked.
+- [ ] Interest-scoped physics records are complete; release/epoch changes
+      resync without ghosts.
+- [ ] Owned-body correction converges; non-owned bodies are never predicted.
+- [ ] Lag compensation queries historical poses, not a full-world rewind.
+- [ ] Replay opens, steps/substeps/seeks, shows divergence and draws the world.
+- [ ] Preview recording produces a valid `.brec`.
+
+### Validation
+
+```sh
+odin test Engine/src/Modules/BF_REP
+odin test Engine/src/Modules/BF_Box3D_Physics
+odin test Engine/src/Extensions/BF_Editor_Physics
+odin check Project -no-entry-point
+```
+
+---
+
+## Stage 9 — BF_Ballistics plugin
+
+**Target state:** an optional plugin provides profiles, armor materials,
+multi-shot spread groups, penetration/ricochet and explosions on top of the
+physics service.
+
+### Scope
+
+- `Engine/src/Plugins/BF_Ballistics` manifest; depends on `BF_Box3D_Physics`,
+  `BF_ECS`, optional BF_REP bridge; never links Box3D.
+- `.bballistic` profile and `.barmor` material formats/loaders.
+- Core ABI: trace, spawn, spread groups, explode, cancel, wind, budget, events.
+- Granular per-type feature flags/limits: gravity, drag, BC, wind, penetration,
+  ricochet, speed degradation, substeps, sweep, max ricochets/layers.
+- Performance presets + overrides: Hitscan, Cheap, Standard, Full, Custom;
+  SoA buckets, pools, per-tick trace budget.
+- Spread patterns: Single, Cone, Circular/Ring, Hemisphere, Sphere, Grid, Star,
+  Custom; deterministic seeds and group handles.
+- Explosions with LoS falloff and optional fragmented projectiles.
+- Armor/RHA approximation, effective thickness, overmatch, speed loss.
+- Server-authoritative events and BF_REP payloads; cache the physics vtable.
+- `BF_Editor_Ballistics` extension: profile/material editors, spread preview,
+  test range, path/ricochet/explosion visualization, telemetry.
+
+### Definition of done
+
+- [ ] Shotgun cone, circular volley, frontal 180° burst and omni fragmentation
+      explode all spawn from one API.
+- [ ] Each projectile honours its own feature flags and limits.
+- [ ] Penetration/ricochet/speed-loss results honour `.barmor` data.
+- [ ] Multi-shot groups stay within per-group/global budgets.
+- [ ] Server events replicate seeds, group ids and impacts, not rays.
+- [ ] Editor previews and tunes profiles/materials/patterns.
+
+### Validation
+
+```sh
+odin test Engine/src/Plugins/BF_Ballistics
+odin test Engine/src/Extensions/BF_Editor_Ballistics
+odin check Project -no-entry-point
+```
+
+---
+
+## Stage 10 — Hardening, benchmarks, SIMD and docs
+
+**Target state:** budgets are enforced by benchmarks and diagnostics; SIMD is
+applied where it pays; documentation and samples are complete.
+
+### Scope
+
+- Benchmark matrix from the architecture assessment: bodies, shapes, joints,
+  ragdolls, rig graph, vehicles, flight, ballistics, replay, 250-client network,
+  editor overlays.
+- SIMD glue loops: projectile integration, snapshot quantization/packing, wheel
+  and flight forces; scalar fallback; before/after data.
+- Memory caps/high-water marks; budget warnings; Box3D allocator/bytes stats.
+- Determinism/replay validation (`ValidateReplay`) in CI on target platforms.
+- Fuzz malformed network/recording input; soak tests.
+- Documentation: subsystem overview, authoring guides, budgets, migration from
+  stubs.
+
+### Definition of done
+
+- [ ] Every benchmark has pass/fail budgets on reference hardware.
+- [ ] No steady-state allocation in physics, sync, ballistics or replication.
+- [ ] 250-client simulation and egress stay within budget.
+- [ ] SIMD loops show a measured gain and keep a scalar fallback.
+- [ ] Replay/network fuzz and soak tests pass.
+- [ ] Docs and samples are complete.
+
+### Validation
+
+```sh
+odin test Engine/src/Modules/BF_Box3D_Physics
+odin test Engine/src/Modules/BF_ECS
+odin test Engine/src/Modules/BF_REP
+odin test Engine/src/Plugins/BF_Ballistics
+odin test Engine/src/Extensions/BF_Editor_Physics
+odin check Project -no-entry-point
+```
+
+---
+
+## Stage checklist summary
+
+- [ ] Stage 0 — Foundations and P0 gates
+- [ ] Stage 1 — SDK v2 runtime core
+- [ ] Stage 2 — Asset collision cooking
+- [ ] Stage 3 — ECS and MapDB integration
+- [ ] Stage 4 — Editor v1
+- [ ] Stage 5 — Constraints and physics assets
+- [ ] Stage 6 — Vehicles and flight
+- [ ] Stage 7 — Rig graph, IK/FBIK, physical animation and ragdolls
+- [ ] Stage 8 — Networking, 100–250 players, replay editor
+- [ ] Stage 9 — BF_Ballistics plugin
+- [ ] Stage 10 — Hardening, benchmarks, SIMD, docs
