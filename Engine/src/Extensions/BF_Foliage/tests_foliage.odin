@@ -2108,3 +2108,251 @@ test_foliage_skeletal_bake_writes_joint_constraints :: proc(t: ^testing.T) {
 		}
 	}
 }
+
+@(test)
+test_foliage_schema_v5_growth_controls_roundtrip :: proc(t: ^testing.T) {
+	species := foliage_species_default(.Tree, context.allocator)
+	defer foliage_species_free(&species, context.allocator)
+	species.branches.split_probability = 0.42
+	species.branches.min_separation = 0.65
+	species.branches.collision_avoidance = 0.55
+	species.branches.light_bias = 0.75
+	species.foliage.terminal_density = 1.8
+
+	path := foliage_test_temp_path(t, "bf_foliage_v5.bspecies")
+	defer {
+		_ = os.remove(path)
+		delete(path, context.allocator)
+	}
+	testing.expect(t, foliage_species_save(path, &species, context.allocator))
+	loaded, ok := foliage_species_load(path, context.allocator)
+	testing.expect(t, ok, "v5 species loads")
+	if !ok do return
+	defer foliage_species_free(&loaded, context.allocator)
+	testing.expect_value(t, loaded.schema_version, FOLIAGE_SPECIES_SCHEMA_VERSION)
+	testing.expect_value(t, loaded.branches.split_probability, species.branches.split_probability)
+	testing.expect_value(t, loaded.branches.min_separation, species.branches.min_separation)
+	testing.expect_value(t, loaded.branches.collision_avoidance, species.branches.collision_avoidance)
+	testing.expect_value(t, loaded.branches.light_bias, species.branches.light_bias)
+	testing.expect_value(t, loaded.foliage.terminal_density, species.foliage.terminal_density)
+
+	// Rewrite the v5 file as schema v4 and confirm the loader migrates the new
+	// controls to neutral defaults without disturbing v4 fields.
+	saved_data, read_err := os.read_entire_file(path, context.allocator)
+	testing.expect(t, read_err == nil)
+	if read_err != nil do return
+	defer delete(saved_data, context.allocator)
+	container, parsed := formats.container_parse(saved_data, FOLIAGE_FILE_MAGIC, context.allocator)
+	testing.expect(t, parsed)
+	if !parsed do return
+	defer formats.container_destroy(&container, context.allocator)
+
+	doc := formats.container_section(&container, FOLIAGE_SECTION_DOC)
+	testing.expect(t, len(doc) >= 4)
+	if len(doc) < 4 do return
+	doc_v4 := make([]u8, len(doc), context.allocator)
+	defer delete(doc_v4, context.allocator)
+	copy(doc_v4, doc)
+	doc_v4[0] = 4
+	doc_v4[1] = 0
+	doc_v4[2] = 0
+	doc_v4[3] = 0
+
+	sections: [dynamic]formats.Container_Section_Data
+	defer delete(sections)
+	for section in container.sections {
+		if section.id == FOLIAGE_SECTION_DOC {
+			append(&sections, formats.Container_Section_Data{id = section.id, data = doc_v4})
+		} else {
+			append(&sections, formats.Container_Section_Data{id = section.id, data = section.data})
+		}
+	}
+	v4_path := foliage_test_temp_path(t, "bf_foliage_migrate_v4.bspecies")
+	defer {
+		_ = os.remove(v4_path)
+		delete(v4_path, context.allocator)
+	}
+	written := formats.container_write_file(
+		v4_path, FOLIAGE_FILE_MAGIC, FOLIAGE_FILE_VERSION, 0, sections[:], context.allocator,
+	)
+	testing.expect(t, written)
+	if !written do return
+	migrated, migrated_ok := foliage_species_load(v4_path, context.allocator)
+	testing.expect(t, migrated_ok, "v4 species migrates")
+	if !migrated_ok do return
+	defer foliage_species_free(&migrated, context.allocator)
+	testing.expect_value(t, migrated.schema_version, FOLIAGE_SPECIES_SCHEMA_VERSION)
+	testing.expect_value(t, migrated.branches.split_probability, f32(1))
+	testing.expect_value(t, migrated.branches.min_separation, f32(0))
+	testing.expect_value(t, migrated.branches.collision_avoidance, f32(0))
+	testing.expect_value(t, migrated.branches.light_bias, f32(0))
+	testing.expect_value(t, migrated.foliage.terminal_density, f32(1))
+	testing.expect_value(t, migrated.branches.droop, species.branches.droop)
+}
+
+@(test)
+test_foliage_growth_controls_change_generation :: proc(t: ^testing.T) {
+	base := foliage_species_default(.Tree, context.allocator)
+	defer foliage_species_free(&base, context.allocator)
+	base_gen := foliage_generate(&base, context.allocator)
+	defer foliage_generation_free(&base_gen, context.allocator)
+	testing.expect(t, base_gen.ok)
+	if !base_gen.ok do return
+	base_hash, _ := foliage_test_silhouette(&base_gen, 0)
+
+	has_split := false
+	for seg in base_gen.skeleton.segments {
+		if seg.split {
+			has_split = true
+			break
+		}
+	}
+	testing.expect(t, has_split, "attachment segments carry the split flag")
+
+	no_split := foliage_species_clone(&base, context.allocator)
+	defer foliage_species_free(&no_split, context.allocator)
+	no_split.branches.split_probability = 0
+	no_split_gen := foliage_generate(&no_split, context.allocator)
+	defer foliage_generation_free(&no_split_gen, context.allocator)
+	testing.expect(t, no_split_gen.ok)
+	if no_split_gen.ok {
+		testing.expect(
+			t, no_split_gen.skeleton.branch_count < base_gen.skeleton.branch_count,
+			"split probability 0 suppresses child branches",
+		)
+		max_depth := u32(0)
+		for seg in no_split_gen.skeleton.segments {
+			if seg.kind == .Branch do max_depth = max(max_depth, seg.depth)
+		}
+		testing.expect_value(t, max_depth, u32(1))
+	}
+
+	separated := foliage_species_clone(&base, context.allocator)
+	defer foliage_species_free(&separated, context.allocator)
+	separated.branches.min_separation = 2.0
+	separated_gen := foliage_generate(&separated, context.allocator)
+	defer foliage_generation_free(&separated_gen, context.allocator)
+	testing.expect(t, separated_gen.ok)
+	if separated_gen.ok {
+		testing.expect(
+			t, separated_gen.skeleton.branch_count < base_gen.skeleton.branch_count,
+			"minimum separation removes close same-depth branch bases",
+		)
+	}
+
+	collision := foliage_species_clone(&base, context.allocator)
+	defer foliage_species_free(&collision, context.allocator)
+	collision.branches.collision_avoidance = 1
+	collision_gen := foliage_generate(&collision, context.allocator)
+	defer foliage_generation_free(&collision_gen, context.allocator)
+	testing.expect(t, collision_gen.ok)
+	if collision_gen.ok {
+		collision_hash, _ := foliage_test_silhouette(&collision_gen, 0)
+		testing.expect(t, collision_hash != base_hash, "collision avoidance steers branch geometry")
+		testing.expect(t, !foliage_test_segment_lists_equal(&collision_gen.skeleton, &base_gen.skeleton))
+	}
+
+	lit := foliage_species_clone(&base, context.allocator)
+	defer foliage_species_free(&lit, context.allocator)
+	lit.branches.light_bias = 1.5
+	lit_gen := foliage_generate(&lit, context.allocator)
+	defer foliage_generation_free(&lit_gen, context.allocator)
+	testing.expect(t, lit_gen.ok)
+	if lit_gen.ok {
+		base_y := f32(0)
+		base_count := 0
+		for seg in base_gen.skeleton.segments {
+			if seg.kind == .Branch do base_y += seg.end[1]; base_count += 1
+		}
+		lit_y := f32(0)
+		lit_count := 0
+		for seg in lit_gen.skeleton.segments {
+			if seg.kind == .Branch do lit_y += seg.end[1]; lit_count += 1
+		}
+		testing.expect(
+			t, base_count > 0 && lit_count > 0 && lit_y / f32(lit_count) > base_y / f32(base_count) + 0.01,
+			"positive light bias lifts branch tips",
+		)
+	}
+
+	sparse := foliage_species_clone(&base, context.allocator)
+	defer foliage_species_free(&sparse, context.allocator)
+	sparse.foliage.terminal_density = 0
+	sparse_gen := foliage_generate(&sparse, context.allocator)
+	defer foliage_generation_free(&sparse_gen, context.allocator)
+	testing.expect(t, sparse_gen.ok)
+	if sparse_gen.ok {
+		testing.expect(
+			t, len(sparse_gen.skeleton.anchors) < len(base_gen.skeleton.anchors),
+			"terminal density 0 removes terminal leaves",
+		)
+	}
+
+	dense := foliage_species_clone(&base, context.allocator)
+	defer foliage_species_free(&dense, context.allocator)
+	dense.foliage.terminal_density = 2.0
+	dense_gen := foliage_generate(&dense, context.allocator)
+	defer foliage_generation_free(&dense_gen, context.allocator)
+	testing.expect(t, dense_gen.ok)
+	if dense_gen.ok {
+		testing.expect(
+			t, len(dense_gen.skeleton.anchors) > len(base_gen.skeleton.anchors),
+			"terminal density above 1 adds terminal leaves",
+		)
+	}
+}
+
+@(test)
+test_foliage_growth_controls_vary_and_lock :: proc(t: ^testing.T) {
+	base := foliage_species_default(.Tree, context.allocator)
+	defer foliage_species_free(&base, context.allocator)
+	base.variation.spread = 0.8
+	base.branches.split_probability = 0.5
+	base.branches.min_separation = 0.5
+	base.branches.collision_avoidance = 0.3
+	base.branches.light_bias = 0.2
+	base.foliage.terminal_density = 1.2
+	v1 := foliage_variant_species(&base, 1, context.allocator)
+	defer foliage_species_free(&v1, context.allocator)
+	testing.expect(t, v1.branches.split_probability != base.branches.split_probability)
+	testing.expect(t, v1.branches.min_separation != base.branches.min_separation)
+	testing.expect(t, v1.branches.collision_avoidance != base.branches.collision_avoidance)
+	testing.expect(t, v1.branches.light_bias != base.branches.light_bias)
+	testing.expect(t, v1.foliage.terminal_density != base.foliage.terminal_density)
+
+	locked := foliage_species_clone(&base, context.allocator)
+	defer foliage_species_free(&locked, context.allocator)
+	raw := transmute(u64)locked.variation.locks
+	for param in ([5]Foliage_Parameter{
+		.Branch_Split, .Branch_Separation, .Branch_Collision, .Branch_Light, .Leaf_Terminal_Density,
+	}) {
+		raw |= u64(1) << u64(param)
+	}
+	locked.variation.locks = transmute(Foliage_Parameter_Locks)raw
+	lv1 := foliage_variant_species(&locked, 1, context.allocator)
+	defer foliage_species_free(&lv1, context.allocator)
+	testing.expect_value(t, lv1.branches.split_probability, base.branches.split_probability)
+	testing.expect_value(t, lv1.branches.min_separation, base.branches.min_separation)
+	testing.expect_value(t, lv1.branches.collision_avoidance, base.branches.collision_avoidance)
+	testing.expect_value(t, lv1.branches.light_bias, base.branches.light_bias)
+	testing.expect_value(t, lv1.foliage.terminal_density, base.foliage.terminal_density)
+}
+
+@(test)
+test_foliage_growth_controls_validate_ranges :: proc(t: ^testing.T) {
+	species := foliage_species_default(.Tree, context.allocator)
+	defer foliage_species_free(&species, context.allocator)
+	species.branches.split_probability = 1.5
+	species.branches.min_separation = -1
+	species.branches.collision_avoidance = 2
+	species.branches.light_bias = 3
+	species.foliage.terminal_density = -1
+	validation := foliage_species_validate(&species, context.allocator)
+	defer foliage_validation_free(&validation, context.allocator)
+	warnings := 0
+	for diag in validation.diagnostics {
+		if diag.severity == .Warning do warnings += 1
+	}
+	testing.expect(t, validation.ok, "clampable growth controls remain warnings")
+	testing.expect(t, warnings >= 5, "out-of-range growth controls are reported")
+}

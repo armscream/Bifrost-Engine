@@ -9,7 +9,7 @@ import "core:strings"
 import Core "../../Core"
 import CoreEditor "../../Core/Editor"
 
-FOLIAGE_SPECIES_SCHEMA_VERSION :: u32(4)
+FOLIAGE_SPECIES_SCHEMA_VERSION :: u32(5)
 FOLIAGE_GENERATOR_VERSION :: u32(1)
 FOLIAGE_CURVE_POINTS :: 8
 FOLIAGE_MAX_VARIANTS :: 8
@@ -165,6 +165,10 @@ Foliage_Branches :: struct {
 	start_radius_ratio: f32,
 	child_radius_ratio: f32,
 	prune_interior:     f32,
+	split_probability:   f32, // chance a branch spawns children (0..1)
+	min_separation:      f32, // minimum distance between same-depth branch bases in metres
+	collision_avoidance: f32, // 0..1 steering strength away from nearby segments
+	light_bias:          f32, // upward light-seeking bend along branch length
 }
 
 Foliage_Leaves :: struct {
@@ -185,6 +189,7 @@ Foliage_Leaves :: struct {
 	card_aspect:     f32,
 	card_tilt:       f32,
 	rotation_jitter: f32,
+	terminal_density: f32, // density multiplier on terminal segments
 }
 
 Foliage_Asset_Ref :: struct {
@@ -225,9 +230,14 @@ Foliage_Parameter :: enum u8 {
 	Leaf_Width,
 	Leaf_Variation,
 	Constraint_Stiffness,
+	Branch_Split,
+	Branch_Separation,
+	Branch_Collision,
+	Branch_Light,
+	Leaf_Terminal_Density,
 }
 
-FOLIAGE_PARAMETER_COUNT :: 26
+FOLIAGE_PARAMETER_COUNT :: 31
 FOLIAGE_PARAMETER_NAMES := [FOLIAGE_PARAMETER_COUNT]string {
 	"Trunk height",
 	"Trunk radius",
@@ -255,6 +265,11 @@ FOLIAGE_PARAMETER_NAMES := [FOLIAGE_PARAMETER_COUNT]string {
 	"Leaf width",
 	"Leaf variation",
 	"Constraint stiffness",
+	"Branch split probability",
+	"Branch minimum separation",
+	"Branch collision avoidance",
+	"Branch light bias",
+	"Terminal density",
 }
 
 Foliage_Parameter_Locks :: bit_set[Foliage_Parameter; u64]
@@ -305,6 +320,13 @@ foliage_species_migrate :: proc(species: ^Foliage_Species, from_version: u32) ->
 		species.foliage.card_aspect = 1
 		species.foliage.card_tilt = 0
 		species.foliage.rotation_jitter = 0.5
+	}
+	if from_version < 5 {
+		species.branches.split_probability = 1
+		species.branches.min_separation = 0
+		species.branches.collision_avoidance = 0
+		species.branches.light_bias = 0
+		species.foliage.terminal_density = 1
 	}
 	species.schema_version = FOLIAGE_SPECIES_SCHEMA_VERSION
 	return true
@@ -524,6 +546,10 @@ foliage_species_default :: proc(
 			start_radius_ratio = 0.55,
 			child_radius_ratio = 0.5,
 			prune_interior     = 0,
+			split_probability   = 1,
+			min_separation      = 0,
+			collision_avoidance = 0,
+			light_bias          = 0,
 		},
 		foliage = Foliage_Leaves {
 			representation    = .Cards,
@@ -543,6 +569,7 @@ foliage_species_default :: proc(
 			card_aspect      = 1.0,
 			card_tilt        = 0,
 			rotation_jitter  = 0.5,
+			terminal_density = 1.0,
 		},
 		parts = Foliage_Parts {
 			separate_trunk_branches = false,
@@ -853,6 +880,31 @@ foliage_species_validate :: proc(
 	if species.branches.start_height < 0 || species.branches.start_height > 1 {
 		foliage_validation_add(
 			&validation, .Error, "branch start height must be between 0 and 1", allocator,
+		)
+	}
+	if !(species.branches.split_probability >= 0 && species.branches.split_probability <= 1) {
+		foliage_validation_add(
+			&validation, .Warning, "branch split probability will be clamped to 0..1", allocator,
+		)
+	}
+	if species.branches.min_separation < 0 {
+		foliage_validation_add(
+			&validation, .Warning, "branch minimum separation cannot be negative and will be clamped to 0", allocator,
+		)
+	}
+	if !(species.branches.collision_avoidance >= 0 && species.branches.collision_avoidance <= 1) {
+		foliage_validation_add(
+			&validation, .Warning, "branch collision avoidance will be clamped to 0..1", allocator,
+		)
+	}
+	if !(species.branches.light_bias >= -2 && species.branches.light_bias <= 2) {
+		foliage_validation_add(
+			&validation, .Warning, "branch light bias will be clamped to -2..2", allocator,
+		)
+	}
+	if species.foliage.terminal_density < 0 {
+		foliage_validation_add(
+			&validation, .Warning, "terminal density cannot be negative and will be clamped to 0", allocator,
 		)
 	}
 	if species.foliage.density < 0 {

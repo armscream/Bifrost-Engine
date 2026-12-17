@@ -199,6 +199,31 @@ foliage_variant_species :: proc(
 			out.constraints.stiffness, foliage_variant_signed(base, index, .Constraint_Stiffness), spread, 0.3, 0, 1,
 		)
 	}
+	if .Branch_Split not_in locks {
+		out.branches.split_probability = foliage_variant_add(
+			out.branches.split_probability, foliage_variant_signed(base, index, .Branch_Split), spread, 0.3, 0, 1,
+		)
+	}
+	if .Branch_Separation not_in locks {
+		out.branches.min_separation = foliage_variant_add(
+			out.branches.min_separation, foliage_variant_signed(base, index, .Branch_Separation), spread, 0.5, 0, 4,
+		)
+	}
+	if .Branch_Collision not_in locks {
+		out.branches.collision_avoidance = foliage_variant_add(
+			out.branches.collision_avoidance, foliage_variant_signed(base, index, .Branch_Collision), spread, 0.25, 0, 1,
+		)
+	}
+	if .Branch_Light not_in locks {
+		out.branches.light_bias = foliage_variant_add(
+			out.branches.light_bias, foliage_variant_signed(base, index, .Branch_Light), spread, 0.35, -2, 2,
+		)
+	}
+	if .Leaf_Terminal_Density not_in locks {
+		out.foliage.terminal_density = foliage_variant_add(
+			out.foliage.terminal_density, foliage_variant_signed(base, index, .Leaf_Terminal_Density), spread, 0.3, 0, 4,
+		)
+	}
 	return out
 }
 

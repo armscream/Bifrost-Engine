@@ -13,6 +13,21 @@ catalog with socket-driven modular attachment and procedural fallback. No implem
 phases remain open.
 **Revised (2026-12-16):** SpeedTree Modeler-style UX: a dedicated foliage editor viewport mode (close-up framing, ground plane, restores the previous level view on exit) and a toggle for separate trunk/branch meshes that variations can reuse.
 **Revised (2026-12-17):** `Foliage Inspector` is now a tab of the built-in Inspector (`add_tool_tab`, extension API v25) instead of a standalone right-hand tool; exiting the dedicated preview invalidates the renderer extraction cache so the level view reloads. `.bspecies` schema v4 adds SpeedTree-style curves/values/variance/droopiness controls (8-point `Foliage_Curve` profiles, branch gravity/twist/up-bias/radius ratios/pruning, leaf width/card aspect/tilt/jitter) with neutral defaults that preserve existing silhouettes. Skeletal tree rigs carry per-joint constraints in additive `.bSK` section 9 (`BSK_SECTION_CONSTRAINTS`).
+**Landed (2026-12-17):** remaining §6 growth controls in `BF_Foliage`.
+- `.bspecies` schema v5 appends branch split probability, minimum separation between
+  same-depth branch bases, segment collision-avoidance steering and light-seeking upward
+  bias to the branch section, plus a terminal leaf density multiplier to the foliage
+  section. v1–v4 presets migrate with neutral defaults that keep existing silhouettes and
+  generated output bit-identical.
+- `Foliage_Segment` carries `split`, `pruned` and `dead` flags; the generator marks
+  attachment segments as split when child branches spawn.
+- The Foliage Inspector exposes sliders for the new controls, variant comparison derives
+  independent streams and lock bits for them (`Branch_Split`, `Branch_Separation`,
+  `Branch_Collision`, `Branch_Light`, `Leaf_Terminal_Density`), provenance hashes cover
+  them and validation warns on clampable out-of-range values.
+- Headless tests cover v5 roundtrip, v4 migration, split/suppression, minimum separation,
+  collision steering, light bias, terminal density, split flags, variant locks and range
+  warnings.
 **Landed (2026-12-16):** foliage socket catalog, socket-driven modular attachment with procedural fallback, and baked `.bmodel` socket nodes in `BF_Foliage`.
 - `Sockets.odin` derives a deterministic foliage-facing socket catalog from the skeleton and leaf anchors: `trunk_top`, `branch_base`, `branch_tip`, `root_tip` and `leaf_cluster`, with stable `<kind>_<owner id>` names, stable IDs and local +Y growth frames. `Foliage_Generation.sockets` exposes the catalog (capped at 1024), and the preview can draw socket axes via the `Show socket frames` toggle.
 - `Foliage_Modular` (`.bspecies` additive section 14, schema v3, with v1/v2 migration defaults) binds asset-root-relative `.bmodel` assets to a socket kind and optional exact socket name. `Modular.odin` decodes each model's cooked `.bmesh` slots and instances them at matching sockets, skinned through the socket's owner segment. Leaf cluster assets can replace procedural leaves while branch/trunk/root attachments are additive; a missing or malformed asset is counted as `stats.modular_fallback` and leaves procedural geometry in place, so species validation and bakes never fail from a missing modular asset. The Output panel exposes leaf, branch-tip and trunk-top asset fields plus the leaf replacement toggle, and the resolved-parameter provenance hash includes modular bindings.
@@ -267,13 +282,14 @@ Skeletal reuse assumes the referenced asset shares the current species skeleton 
 warns when the rig may have changed).
 
 `Foliage_Variation` stores the variant comparison count, variation spread and per-parameter
-locks. It is additive `.bspecies` section 13 (added in schema version 2; current schema is 3).
+locks. It is additive `.bspecies` section 13 (added in schema version 2; current schema is 5).
 Schema v1 presets migrate to default variation settings on load.
 
 `Foliage_Modular` stores modular asset bindings (`Foliage_Modular_Attachment`): an enabled
 toggle, socket kind, optional exact socket name filter, asset-root-relative `.bmodel`
 reference, leaf procedural-replacement toggle and uniform scale. It is additive section 14;
-schema v1/v2 presets migrate to no modular bindings on load.
+schema v1/v2 presets migrate to no modular bindings, and pre-v5 presets add neutral growth
+control defaults on load.
 
 Keep profiles as data + algorithm selection. Do not add species inheritance in v1.
 
@@ -358,6 +374,11 @@ Expose profile-specific controls:
 - pruning and collision avoidance,
 - terminal density,
 - depth/segment/vertex limits.
+
+Landed (2026-12-17): branch split probability, same-depth minimum separation, segment
+collision avoidance, light-seeking bias, terminal density and skeleton `split`/`pruned`/`dead`
+flags are stored in `.bspecies` schema v5, exposed in the Foliage Inspector, varied/locked and
+covered by provenance and headless tests.
 
 Enforce hard limits and return diagnostics instead of hanging or allocating without
 bound.

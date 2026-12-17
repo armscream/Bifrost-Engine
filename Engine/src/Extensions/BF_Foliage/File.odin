@@ -249,6 +249,10 @@ foliage_species_save :: proc(
 		foliage_writer_f32(&w, species.branches.start_radius_ratio)
 		foliage_writer_f32(&w, species.branches.child_radius_ratio)
 		foliage_writer_f32(&w, species.branches.prune_interior)
+		foliage_writer_f32(&w, species.branches.split_probability)
+		foliage_writer_f32(&w, species.branches.min_separation)
+		foliage_writer_f32(&w, species.branches.collision_avoidance)
+		foliage_writer_f32(&w, species.branches.light_bias)
 		foliage_writer_section(&sections, FOLIAGE_SECTION_BRANCHES, &w)
 	}
 	{
@@ -272,6 +276,7 @@ foliage_species_save :: proc(
 		foliage_writer_f32(&w, species.foliage.card_aspect)
 		foliage_writer_f32(&w, species.foliage.card_tilt)
 		foliage_writer_f32(&w, species.foliage.rotation_jitter)
+		foliage_writer_f32(&w, species.foliage.terminal_density)
 		foliage_writer_section(&sections, FOLIAGE_SECTION_FOLIAGE, &w)
 	}
 	{
@@ -492,6 +497,13 @@ foliage_species_load :: proc(
 			species.branches.prune_interior = foliage_reader_f32(&r)
 			if !r.ok do parse_failed = true
 		}
+		if !parse_failed && schema_version >= 5 {
+			species.branches.split_probability = foliage_reader_f32(&r)
+			species.branches.min_separation = foliage_reader_f32(&r)
+			species.branches.collision_avoidance = foliage_reader_f32(&r)
+			species.branches.light_bias = foliage_reader_f32(&r)
+			if !r.ok do parse_failed = true
+		}
 	}
 	if r := foliage_reader_section(&container, FOLIAGE_SECTION_FOLIAGE); r.ok {
 		rep := foliage_reader_u8(&r)
@@ -517,6 +529,10 @@ foliage_species_load :: proc(
 			species.foliage.card_aspect = foliage_reader_f32(&r)
 			species.foliage.card_tilt = foliage_reader_f32(&r)
 			species.foliage.rotation_jitter = foliage_reader_f32(&r)
+			if !r.ok do parse_failed = true
+		}
+		if !parse_failed && schema_version >= 5 {
+			species.foliage.terminal_density = foliage_reader_f32(&r)
 			if !r.ok do parse_failed = true
 		}
 	}

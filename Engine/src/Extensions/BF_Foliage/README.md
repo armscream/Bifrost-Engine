@@ -33,8 +33,12 @@ Generation controls follow SpeedTree Modeler's value + curve + variance model:
 - Branch shape adds droop, gravity, twist, up-bias, start/child radius ratios, interior
   pruning and independent length/angle variation. Leaves add width, size variation, card
   aspect/tilt and rotation jitter. Roots expose length variation, curl and droop.
-- `.bspecies` schema v4 appends these fields to the existing sections and adds section 15
-  `FOLIAGE_SECTION_CONSTRAINTS`. v1/v2/v3 presets migrate with the neutral defaults.
+- `.bspecies` schema v5 appends these fields to the existing sections and adds section 15
+  `FOLIAGE_SECTION_CONSTRAINTS`. v1/v2/v3/v4 presets migrate with the neutral defaults.
+- Growth controls add branch split probability, minimum separation between same-depth branch
+  bases, segment collision avoidance steering, upward light-seeking bias and a terminal leaf
+  density multiplier. The skeleton carries `split`, `pruned` and `dead` segment flags; the
+  generator marks attachment segments as split.
 - Skeletal tree rigs write per-bone constraints into the additive `.bSK` section 9
   `BSK_SECTION_CONSTRAINTS` (`BSK_Constraint`): bone style, stiffness, damping, bend/twist
   limits, radial/length scalars, density and breakable chance. `Cook_Skeleton.constraints`
@@ -51,7 +55,7 @@ use a frame whose local +Y axis is the growth/forward direction. The preview pan
 draw these frames with the `Show socket frames` toggle.
 
 `Foliage_Modular_Attachment` entries (`.bspecies` section 14, introduced in schema v3;
-current schema is v4) bind an
+current schema is v5) bind an
 asset-root-relative `.bmodel` to a socket kind (optionally filtered by exact socket name).
 At generation/bake time the model's cooked `.bmesh` slots are decoded and instanced at
 every matching socket; modular leaf geometry can replace procedural leaves (`replace_procedural`),

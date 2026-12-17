@@ -95,6 +95,10 @@ foliage_species_parameters_hash :: proc(species: ^Foliage_Species) -> u64 {
 	h = foliage_provenance_mix_f32(h, species.branches.start_radius_ratio)
 	h = foliage_provenance_mix_f32(h, species.branches.child_radius_ratio)
 	h = foliage_provenance_mix_f32(h, species.branches.prune_interior)
+	h = foliage_provenance_mix_f32(h, species.branches.split_probability)
+	h = foliage_provenance_mix_f32(h, species.branches.min_separation)
+	h = foliage_provenance_mix_f32(h, species.branches.collision_avoidance)
+	h = foliage_provenance_mix_f32(h, species.branches.light_bias)
 
 	h = foliage_provenance_mix_u32(h, u32(species.foliage.representation))
 	h = foliage_provenance_mix_f32(h, species.foliage.density)
@@ -115,6 +119,7 @@ foliage_species_parameters_hash :: proc(species: ^Foliage_Species) -> u64 {
 	h = foliage_provenance_mix_f32(h, species.foliage.card_aspect)
 	h = foliage_provenance_mix_f32(h, species.foliage.card_tilt)
 	h = foliage_provenance_mix_f32(h, species.foliage.rotation_jitter)
+	h = foliage_provenance_mix_f32(h, species.foliage.terminal_density)
 
 	h = foliage_provenance_mix_u32(h, u32(species.output.kind))
 	h = foliage_provenance_mix_bool(h, species.output.write_lods)

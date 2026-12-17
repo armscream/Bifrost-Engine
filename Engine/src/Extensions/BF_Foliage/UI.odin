@@ -2103,6 +2103,10 @@ foliage_build_inspector_panel :: proc "c" (
 	foliage_centered_slider_row(column, "branch_start_radius", "Start radius ratio", CoreUI.UI_Slider_Opts{min = 0.1, max = 1, value = FOLIAGE_EDITOR.species.branches.start_radius_ratio, step = 0.01}, "%.2f", &FOLIAGE_EDITOR.species.branches.start_radius_ratio)
 	foliage_centered_slider_row(column, "branch_child_radius", "Child radius ratio", CoreUI.UI_Slider_Opts{min = 0.1, max = 1, value = FOLIAGE_EDITOR.species.branches.child_radius_ratio, step = 0.01}, "%.2f", &FOLIAGE_EDITOR.species.branches.child_radius_ratio)
 	foliage_centered_slider_row(column, "branch_prune", "Prune interior", CoreUI.UI_Slider_Opts{min = 0, max = 1, value = FOLIAGE_EDITOR.species.branches.prune_interior, step = 0.01}, "%.2f", &FOLIAGE_EDITOR.species.branches.prune_interior)
+	foliage_centered_slider_row(column, "branch_split", "Split probability", CoreUI.UI_Slider_Opts{min = 0, max = 1, value = FOLIAGE_EDITOR.species.branches.split_probability, step = 0.01}, "%.2f", &FOLIAGE_EDITOR.species.branches.split_probability)
+	foliage_centered_slider_row(column, "branch_separation", "Min separation", CoreUI.UI_Slider_Opts{min = 0, max = 5, value = FOLIAGE_EDITOR.species.branches.min_separation, step = 0.05}, "%.2f m", &FOLIAGE_EDITOR.species.branches.min_separation)
+	foliage_centered_slider_row(column, "branch_collision", "Collision avoidance", CoreUI.UI_Slider_Opts{min = 0, max = 1, value = FOLIAGE_EDITOR.species.branches.collision_avoidance, step = 0.01}, "%.2f", &FOLIAGE_EDITOR.species.branches.collision_avoidance)
+	foliage_centered_slider_row(column, "branch_light", "Light bias", CoreUI.UI_Slider_Opts{min = -2, max = 2, value = FOLIAGE_EDITOR.species.branches.light_bias, step = 0.01}, "%.2f", &FOLIAGE_EDITOR.species.branches.light_bias)
 	foliage_uint_slider_row(column, "branch_segments", "Segments", CoreUI.UI_Slider_Opts{min = 1, max = 8, value = f32(FOLIAGE_EDITOR.species.branches.segments), step = 1}, "%.0f", &FOLIAGE_EDITOR.species.branches.segments)
 	foliage_curve_editor(column, "branch_length_curve", "Branch length curve", &FOLIAGE_EDITOR.species.branches.length_curve)
 	foliage_curve_editor(column, "branch_angle_curve", "Branch angle curve", &FOLIAGE_EDITOR.species.branches.angle_curve)
@@ -2112,6 +2116,7 @@ foliage_build_inspector_panel :: proc "c" (
 
 	foliage_group_label(column, "Foliage")
 	foliage_centered_slider_row(column, "leaf_density", "Density", CoreUI.UI_Slider_Opts{min = 0, max = 12, value = FOLIAGE_EDITOR.species.foliage.density, step = 0.05}, "%.2f / m", &FOLIAGE_EDITOR.species.foliage.density)
+	foliage_centered_slider_row(column, "leaf_terminal_density", "Terminal density", CoreUI.UI_Slider_Opts{min = 0, max = 4, value = FOLIAGE_EDITOR.species.foliage.terminal_density, step = 0.01}, "%.2f x", &FOLIAGE_EDITOR.species.foliage.terminal_density)
 	foliage_uint_slider_row(column, "leaf_cluster", "Cluster size", CoreUI.UI_Slider_Opts{min = 1, max = 10, value = f32(FOLIAGE_EDITOR.species.foliage.cluster_size), step = 1}, "%.0f", &FOLIAGE_EDITOR.species.foliage.cluster_size)
 	foliage_centered_slider_row(column, "leaf_size", "Leaf size", CoreUI.UI_Slider_Opts{min = 0.01, max = 1, value = FOLIAGE_EDITOR.species.foliage.leaf_size, step = 0.005}, "%.3f m", &FOLIAGE_EDITOR.species.foliage.leaf_size)
 	foliage_centered_slider_row(column, "card_size", "Card size", CoreUI.UI_Slider_Opts{min = 0.05, max = 2, value = FOLIAGE_EDITOR.species.foliage.card_size, step = 0.01}, "%.2f m", &FOLIAGE_EDITOR.species.foliage.card_size)

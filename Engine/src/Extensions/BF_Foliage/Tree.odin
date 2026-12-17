@@ -41,6 +41,9 @@ Foliage_Segment :: struct {
 	t_start:     f32,
 	t_end:       f32,
 	terminal:    bool,
+	split:       bool,
+	pruned:      bool,
+	dead:        bool,
 }
 
 Foliage_Leaf_Anchor :: struct {
@@ -74,6 +77,12 @@ foliage_skeleton_free :: proc(skeleton: ^Foliage_Skeleton, allocator: mem.Alloca
 }
 
 @(private)
+Foliage_Branch_Base :: struct {
+	position: [3]f32,
+	depth:    u32,
+}
+
+@(private)
 Foliage_Build_State :: struct {
 	species:           ^Foliage_Species,
 	cancel:            ^b32,
@@ -84,6 +93,7 @@ Foliage_Build_State :: struct {
 	max_branches:      u32,
 	max_leaves:        u32,
 	branch_started:    u32,
+	branch_bases:      [dynamic]Foliage_Branch_Base,
 	segment_overflow:  bool,
 	branch_overflow:   bool,
 	leaf_overflow:     bool,
@@ -107,6 +117,47 @@ foliage_skeleton_push :: proc(
 	}
 	append(&state.skeleton.segments, segment)
 	return len(state.skeleton.segments) - 1, true
+}
+
+@(private)
+foliage_branch_base_allowed :: proc(
+	state: ^Foliage_Build_State,
+	position: [3]f32,
+	depth: u32,
+) -> bool {
+	separation := clamp(state.species.branches.min_separation, 0, 100)
+	if separation <= 0 do return true
+	separation_sq := separation * separation
+	for base in state.branch_bases {
+		if base.depth != depth do continue
+		delta := foliage_vec_sub(position, base.position)
+		if foliage_vec_dot(delta, delta) < separation_sq do return false
+	}
+	return true
+}
+
+@(private)
+foliage_segment_closest_point :: proc(p, a, b: [3]f32) -> (closest: [3]f32, distance_sq: f32) {
+	ab := foliage_vec_sub(b, a)
+	len_sq := foliage_vec_dot(ab, ab)
+	t := f32(0)
+	if len_sq > 1e-12 {
+		t = clamp(foliage_vec_dot(foliage_vec_sub(p, a), ab) / len_sq, 0, 1)
+	}
+	closest = foliage_vec_add(a, foliage_vec_scale(ab, t))
+	delta := foliage_vec_sub(p, closest)
+	return closest, foliage_vec_dot(delta, delta)
+}
+
+@(private)
+foliage_segment_spawned_split :: proc(skeleton: ^Foliage_Skeleton, parent_id: u64) {
+	if parent_id == 0 do return
+	for &seg in skeleton.segments {
+		if seg.id == parent_id {
+			seg.split = true
+			return
+		}
+	}
 }
 
 @(private)
@@ -159,6 +210,7 @@ foliage_build_segment_chain :: proc(
 	}
 	seg_count := clamp(segments, 1, FOLIAGE_MAX_BRANCH_SEGMENTS)
 	seg_len := length / f32(seg_count)
+	chain_start_index := len(state.skeleton.segments)
 	pos := start
 	parent := parent_id
 	added := false
@@ -189,7 +241,33 @@ foliage_build_segment_chain :: proc(
 				dir = foliage_vec_add(dir, {0, -droop_use * t0, 0})
 			}
 			if kind == .Branch && state.species.branches.gravity != 0 {
-				dir = foliage_vec_add(dir, {0, -state.species.branches.gravity * t0 * t0, 0})
+			dir = foliage_vec_add(dir, {0, -state.species.branches.gravity * t0 * t0, 0})
+		}
+			if kind == .Branch && state.species.branches.light_bias != 0 {
+				bias := clamp(state.species.branches.light_bias, -2, 2)
+				dir = foliage_vec_add(dir, {0, bias * (0.35 + 0.65 * t0), 0})
+			}
+			if kind == .Branch && state.species.branches.collision_avoidance > 0 {
+				strength := clamp(state.species.branches.collision_avoidance, 0, 1)
+				push := [3]f32{}
+				seg_radius := max(base_radius, 0.005)
+				for j in 0 ..< chain_start_index {
+					other := &state.skeleton.segments[j]
+					closest, distance_sq := foliage_segment_closest_point(pos, other.start, other.end)
+					clearance := (seg_radius + other.tip_radius) * 3.0
+					if distance_sq >= clearance * clearance do continue
+					distance := math.sqrt(distance_sq)
+					away: [3]f32
+					if distance > 1e-5 {
+						away = foliage_vec_scale(foliage_vec_sub(pos, closest), 1.0 / distance)
+					} else {
+						away = foliage_vec_perp(other.direction)
+					}
+					push = foliage_vec_add(push, foliage_vec_scale(away, 1.0 - distance / clearance))
+				}
+				if foliage_vec_len(push) > 1e-5 {
+					dir = foliage_vec_add(dir, foliage_vec_scale(push, strength))
+				}
 			}
 			dir = foliage_vec_norm(dir)
 		}
@@ -324,6 +402,7 @@ foliage_spawn_branches :: proc(
 			)
 			if f32(prune_hash & 0xFFFF) / 65535.0 < species.branches.prune_interior do continue
 		}
+		if !foliage_branch_base_allowed(state, start, depth) do continue
 		angle_scale := foliage_curve_sample(&species.branches.angle_curve, t_base)
 		length_scale := foliage_curve_sample(&species.branches.length_curve, t_base)
 
@@ -383,16 +462,29 @@ foliage_spawn_branches :: proc(
 		}
 		state.branch_started += 1
 		state.skeleton.branch_count += 1
+		append(&state.branch_bases, Foliage_Branch_Base{position = start, depth = depth})
+		foliage_segment_spawned_split(state.skeleton, parent_id)
 
 		if depth < state.max_depth {
-			sub_count := max(spawn_count / 2, u32(1))
-			if depth >= 2 do sub_count = max(sub_count / 2, u32(1))
-			foliage_spawn_branches(
-				state, ids[:], points[:], length, depth + 1,
-				parent_stream_base + u64(branch_index) * 0x20, order + 1,
-				sub_count, 0.3,
-			)
-			if state.segment_overflow || state.branch_overflow do return
+			allow_children := true
+			split_probability := clamp(species.branches.split_probability, 0, 1)
+			if split_probability < 1 {
+				child_id := ids[len(ids) - 1]
+				split_rng := foliage_rng_init(
+					branch_seed, species.generator_version, 0x4900 + u64(depth), child_id,
+				)
+				if foliage_rng_unit(&split_rng) >= split_probability do allow_children = false
+			}
+			if allow_children {
+				sub_count := max(spawn_count / 2, u32(1))
+				if depth >= 2 do sub_count = max(sub_count / 2, u32(1))
+				foliage_spawn_branches(
+					state, ids[:], points[:], length, depth + 1,
+					parent_stream_base + u64(branch_index) * 0x20, order + 1,
+					sub_count, 0.3,
+				)
+				if state.segment_overflow || state.branch_overflow do return
+			}
 		}
 	}
 }
@@ -411,7 +503,9 @@ foliage_build_leaves :: proc(state: ^Foliage_Build_State) {
 		if foliage_generation_cancelled(state.cancel) do return
 		if segment.kind == .Root do continue
 		if segment.depth < species.foliage.start_depth do continue
-		expected := segment.length * species.foliage.density
+		density := species.foliage.density
+		if segment.terminal do density *= max(species.foliage.terminal_density, 0)
+		expected := segment.length * density
 		anchor_seed := foliage_part_seed(species, segment.kind)
 		rng := foliage_rng_init(
 			anchor_seed, species.generator_version, 0x5000 + u64(segment.depth), segment.id,
@@ -419,7 +513,7 @@ foliage_build_leaves :: proc(state: ^Foliage_Build_State) {
 		count := int(expected)
 		frac := expected - f32(count)
 		if foliage_rng_unit(&rng) < frac do count += 1
-		if count < 1 && segment.terminal && species.foliage.start_depth == 0 {
+		if count < 1 && segment.terminal && species.foliage.start_depth == 0 && density > 0 {
 			count = 1
 		}
 		for j in 0 ..< count {
@@ -489,6 +583,8 @@ foliage_build_skeleton :: proc(
 	}
 	skeleton.segments = make([dynamic]Foliage_Segment, 0, 64, allocator)
 	skeleton.anchors = make([dynamic]Foliage_Leaf_Anchor, 0, 128, allocator)
+	state.branch_bases = make([dynamic]Foliage_Branch_Base, 0, 16, allocator)
+	defer delete(state.branch_bases)
 
 	stem_count := clamp(species.trunk.stem_count, 1, min(FOLIAGE_MAX_STEMS, state.max_segments))
 	if stem_count != species.trunk.stem_count {
