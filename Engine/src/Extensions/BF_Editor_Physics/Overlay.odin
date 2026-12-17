@@ -442,9 +442,18 @@ physics_overlay_build_preview :: proc(builder: ^Physics_Overlay_Builder) {
 }
 
 @(private)
+physics_replay_overlay_draw :: proc(builder: ^Physics_Overlay_Builder) {
+	if builder == nil || EXT.replay_handle == Core.PHYSICS_REPLAY_HANDLE_INVALID do return
+	if EXT.replay_flags == {} do return
+	_ = Core.engine_physics_replay_draw(
+		EXT.replay_handle, EXT.replay_flags, physics_overlay_emit, rawptr(builder),
+	)
+}
+
+@(private)
 physics_overlay_sync :: proc() {
 	visible := (EXT.built && physics_ui_panel_shown()) || physics_asset_panel_shown() ||
-		physics_vehicle_ui_shown() || physics_flight_ui_shown()
+		physics_vehicle_ui_shown() || physics_flight_ui_shown() || physics_replay_ui_shown()
 	if visible && EXT.ep != nil && EXT.ep.viewport_active != nil {
 		visible = EXT.ep.viewport_active(EXT.ep.instance)
 	}
@@ -464,7 +473,9 @@ physics_overlay_sync :: proc() {
 			builder.max_distance_sq = PHYSICS_EDITOR_OVERLAY_MAX_DISTANCE * PHYSICS_EDITOR_OVERLAY_MAX_DISTANCE
 		}
 	}
-	if EXT.preview_active || EXT.asset_test_active {
+	if EXT.replay_handle != Core.PHYSICS_REPLAY_HANDLE_INVALID {
+		physics_replay_overlay_draw(&builder)
+	} else if EXT.preview_active || EXT.asset_test_active {
 		physics_overlay_build_preview(&builder)
 	} else if !EXT.vehicle_test_active && !EXT.flight_test_active {
 		physics_overlay_build_authored(

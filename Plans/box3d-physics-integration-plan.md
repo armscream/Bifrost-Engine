@@ -25,11 +25,11 @@ document owns the detailed design; this file owns ordering and acceptance.
 | 5 | Constraints, `.bphys` physics assets, Physics Asset Editor | Landed |
 | 6 | Vehicles (`.bvehicle`) and unified flight models (`.bflight`) | Landed |
 | 7 | GPU rig graph/IK/FBIK, physical animation and ragdolls | Landed |
-| 8 | Networking (BF_REP, 100–250 players), replay tab/timeline | Planned |
+| 8 | Networking (BF_REP, 100–250 players), replay tab/timeline | Landed |
 | 9 | `BF_Ballistics` plugin: profiles, spread groups, penetration/ricochet | Planned |
 | 10 | Hardening, benchmarks, SIMD glue loops, docs | Planned |
 
-Stages 0-7 are landed (2026-12-17). Update this table and the stage
+Stages 0-8 are landed (2026-12-17). Update this table and the stage
 checkboxes as later stages land.
 
 ## 2. Dependency graph
@@ -853,15 +853,15 @@ record, open, scrub and draw `.brec` replays.
 
 ### Definition of done
 
-- [ ] 100/175/250 simulated clients stay within per-client and aggregate byte
+- [x] 100/175/250 simulated clients stay within per-client and aggregate byte
       budgets.
-- [ ] Static sent once, dormant on change, continuous delta-vs-acked.
-- [ ] Interest-scoped physics records are complete; release/epoch changes
+- [x] Static sent once, dormant on change, continuous delta-vs-acked.
+- [x] Interest-scoped physics records are complete; release/epoch changes
       resync without ghosts.
-- [ ] Owned-body correction converges; non-owned bodies are never predicted.
-- [ ] Lag compensation queries historical poses, not a full-world rewind.
-- [ ] Replay opens, steps/substeps/seeks, shows divergence and draws the world.
-- [ ] Preview recording produces a valid `.brec`.
+- [x] Owned-body correction converges; non-owned bodies are never predicted.
+- [x] Lag compensation queries historical poses, not a full-world rewind.
+- [x] Replay opens, steps/substeps/seeks, shows divergence and draws the world.
+- [x] Preview recording produces a valid `.brec`.
 
 ### Validation
 
@@ -871,6 +871,66 @@ odin test Engine/src/Modules/BF_Box3D_Physics
 odin test Engine/src/Extensions/BF_Editor_Physics
 odin check Project -no-entry-point
 ```
+
+### Landed notes
+
+- Core SDK v2: `PHYSICS_SERVICE_VERSION` is 6. Appended
+  `engine_physics_body_velocities_read` to the vtable (append-only) plus the
+  matching `Physics_Service.body_velocities_read` slot and offset assert in
+  BF_Box3D_Physics, so sync and replication batch-read linear/angular velocity
+  with transforms.
+- BF_Box3D_Physics: `Replay.odin` implements the real
+  `physics_service_replay_draw` bridge using `World_Draw` on the isolated replay
+  world plus `RecPlayer_DrawFrameQueries`, with a module-owned draw state in the
+  replay slot (create/destroy callbacks wired via
+  `RecPlayer_SetDebugShapeCallbacks`). `Debug_Draw.odin` extracts
+  `physics_debug_draw_build` and marks destroyed shape records dead before
+  pruning, because Box3D fires the destroy-shape callback repeatedly while
+  rebuilding the replay world. New `tests_replay.odin` (2):
+  open/step/seek/draw and batch velocity read. 35 tests green.
+- BF_ECS: new POD `Physics_Net_State` component (position, rotation, linear and
+  angular velocity, optional kinematic target, body type, sleeping/active flags;
+  asserted `<= 96` bytes), registered as `.Runtime, .Replicable` in
+  `Builtin.odin`, with `world_physics_net_state_get/add/remove`. `Physics_Sync.odin`
+  publishes net state after each step (batch read transforms + velocities,
+  diffs against the previous snapshot, touches the component revision only on
+  change) and `ecs_physics_apply_net_state` writes a snapshot back to the body,
+  ECS transform and state flags (velocity applied after wake so the sleep
+  transition does not discard it). New test
+  `physics_sync_publishes_and_applies_net_state`. 37 tests green.
+- BF_REP: `Physics_Replication.odin` defines a 24-byte chunk-local wire record
+  (quantized position, smallest-three quaternion, i16 velocities, flags) with an
+  optional 10-byte kinematic target record; `rep_physics_register` registers the
+  `physics_net_state` network component and codec, `rep_physics_policy_for_net_state`
+  maps body type to Static/Dormant/Continuous chunk policies, and
+  `rep_physics_attach_entity` wires an entity. Owned-body prediction is the
+  physics-specific `Rep_Physics_Prediction_Client` (32-frame per-body ring,
+  snapshot/restore/replay of unacked inputs, non-owned rejected).
+  `Rep_Physics_Lag_History` records per-tick `Physics_Net_State` poses and
+  interpolates historical poses for lag traces without touching the live world.
+  `Chunk_Subscription.odin` sets chunk membership before decode so chunk-local
+  quantized bounds match the server; `Session.odin` registers physics resources
+  and adds the `physics_net_state` entry in `prepare_pie_world` (Static/Dormant/
+  Continuous by body type). New `tests_physics_replication.odin` (7): wire
+  round-trip, chunk policies with release/resubscribe, owned prediction
+  convergence and non-owned rejection, historical lag query, and 100/175/250
+  client budget checks (per-client <= 96 KiB/s, aggregate <= 25 MiB/s).
+  78 tests green.
+- Editor (`BF_Editor_Physics`): new Replay tab (`Panel_Replay.odin`,
+  `Replay_Editor.odin`) with open/close, play/pause, step/substep, restart,
+  seek, info/divergence readouts, body selection, debug-draw flags, worker count
+  and keyframe policy, plus preview record start/stop/discard/save to `.brec`.
+  `Overlay.odin` draws the replay world via `engine_physics_replay_draw` while a
+  replay handle is open; the replay world stays isolated from the single preview
+  world. New `tests_replay_editor.odin` covers preview record/save/open/step/
+  seek/body select/settings/overlay. 11 tests green.
+- Validation run 2026-12-17 (serial test flags): `BF_Box3D_Physics` 35,
+  `BF_ECS` 37, `BF_REP` 78, `BF_Editor_Physics` 11; `odin check` on Core, Project
+  and all three modules passes.
+- Deferred: prediction-correction visual smoothing (the physics client snaps to
+  the authoritative state), replay draw frame queries use the default
+  `queryIndex=-1`, no dedicated hotkey for the Replay tab, and the 100/175/250
+  client scale tests use the in-process chunk server rather than sockets.
 
 ---
 
@@ -968,6 +1028,6 @@ odin check Project -no-entry-point
 - [x] Stage 5 — Constraints and physics assets
 - [x] Stage 6 — Vehicles and flight
 - [x] Stage 7 — Rig graph, IK/FBIK, physical animation and ragdolls
-- [ ] Stage 8 — Networking, 100–250 players, replay editor
+- [x] Stage 8 — Networking, 100–250 players, replay editor
 - [ ] Stage 9 — BF_Ballistics plugin
 - [ ] Stage 10 — Hardening, benchmarks, SIMD, docs

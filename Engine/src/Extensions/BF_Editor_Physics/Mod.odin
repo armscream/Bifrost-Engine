@@ -220,6 +220,24 @@ EXT_STATE :: struct {
 	flight_handle:         Core.Physics_Flight_Handle,
 	flight_test_input:     Core.Physics_Flight_Input,
 	flight_telemetry:      Core.Physics_Flight_Telemetry,
+
+	// Stage 8 replay editor state.
+	replay_panel:            u64,
+	replay_built:            bool,
+	replay_ui:               Physics_Replay_UI,
+	replay_handle:           Core.Physics_Replay_Handle,
+	replay_path:             string,
+	replay_status:           string,
+	replay_playing:          bool,
+	replay_worker_count:     u32,
+	replay_selected_body:    i32,
+	replay_flags:            Core.Physics_Debug_Draw_Flags,
+	replay_info:             Core.Physics_Replay_Info,
+	replay_body_info:        Core.Physics_Replay_Body_Info,
+	replay_recording:        Core.Physics_Recording_Handle,
+	replay_recording_active: bool,
+	replay_recording_path:   string,
+	replay_recording_status: string,
 }
 
 EXT := EXT_STATE{}
@@ -258,6 +276,12 @@ physics_editor_reset_defaults :: proc() {
 	EXT.flight_selected_source = -1
 	EXT.flight_selected_curve = -1
 	EXT.flight_handle = Core.PHYSICS_FLIGHT_HANDLE_INVALID
+	EXT.replay_handle = Core.PHYSICS_REPLAY_HANDLE_INVALID
+	EXT.replay_selected_body = -1
+	EXT.replay_worker_count = 1
+	EXT.replay_flags = {.Shapes, .Bounds}
+	EXT.replay_recording = Core.PHYSICS_RECORDING_HANDLE_INVALID
+	EXT.replay_recording_active = false
 }
 
 module_register :: proc(ctx: ^Core.Lib_Context) -> bool {
@@ -361,6 +385,19 @@ module_activate :: proc(ctx: ^Core.Lib_Context) -> bool {
 	EXT.flight_panel = EXT.ep.add_tool(EXT.ep, &flight_desc)
 	if EXT.flight_panel == 0 do log.warn("[BF_Editor_Physics] failed to register the Flight panel")
 
+	replay_desc := CoreEditor.Editor_Tool_Desc {
+		key        = editor_string(PHYSICS_REPLAY_EDITOR_TOOL_KEY),
+		title      = editor_string("Replay"),
+		menu_label = editor_string("Replay"),
+		dock       = .Center,
+		default_on = false,
+		min_width  = 0,
+		build      = physics_replay_ui_build,
+		user       = rawptr(&EXT),
+	}
+	EXT.replay_panel = EXT.ep.add_tool(EXT.ep, &replay_desc)
+	if EXT.replay_panel == 0 do log.warn("[BF_Editor_Physics] failed to register the Replay panel")
+
 	if EXT.ep.api_version >= 29 && EXT.ep.add_pick_provider != nil {
 		if !EXT.ep.add_pick_provider(
 			EXT.ep.instance, rawptr(&EXT), physics_editor_pick_entity,
@@ -398,6 +435,7 @@ physics_editor_deactivate :: proc() {
 	physics_asset_test_stop()
 	physics_vehicle_deactivate()
 	physics_flight_deactivate()
+	physics_replay_deactivate()
 	physics_asset_deactivate()
 	physics_overlay_clear()
 	physics_asset_ragdoll_stop()
@@ -406,10 +444,12 @@ physics_editor_deactivate :: proc() {
 	EXT.asset_built = false
 	EXT.vehicle_built = false
 	EXT.flight_built = false
+	EXT.replay_built = false
 	EXT.panel = 0
 	EXT.asset_panel = 0
 	EXT.vehicle_panel = 0
 	EXT.flight_panel = 0
+	EXT.replay_panel = 0
 	physics_ui_free()
 	EXT.ui = {}
 	EXT.selected_shape = -1
@@ -448,10 +488,14 @@ physics_editor_step :: proc(raw_ctx: rawptr) {
 		!EXT.asset_ragdoll_active && !EXT.vehicle_test_active && !EXT.flight_test_active {
 		EXT.preview_accum = 0
 	}
+	if EXT.replay_playing && EXT.replay_handle != Core.PHYSICS_REPLAY_HANDLE_INVALID {
+		physics_replay_step_once()
+	}
 	physics_ui_step()
 	physics_asset_ui_step()
 	physics_vehicle_ui_step()
 	physics_flight_ui_step()
+	physics_replay_ui_step()
 	physics_overlay_sync()
 }
 

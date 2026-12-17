@@ -69,7 +69,7 @@ TEST_STATE :: struct {
 	ep:       CoreEditor.Editor_Extension_Point,
 }
 
-@(private = "file")
+@(private)
 TEST_STATE_VALUE: TEST_STATE
 
 @(private)
@@ -90,7 +90,7 @@ fake_entity_find :: proc(index: u32) -> ^Fake_Entity {
 	return nil
 }
 
-@(private = "file")
+@(private)
 fake_entity_add :: proc(index: u32, position: mth.Vec3) -> ^Fake_Entity {
 	state := &TEST_STATE_VALUE
 	for i in 0 ..< TEST_ENTITY_MAX {
@@ -114,7 +114,7 @@ fake_entity_add :: proc(index: u32, position: mth.Vec3) -> ^Fake_Entity {
 	return nil
 }
 
-@(private = "file")
+@(private)
 fake_entity_set_physics :: proc(
 	ent: ^Fake_Entity,
 	body_type: u8,
@@ -560,6 +560,7 @@ test_teardown :: proc() {
 		if cmd.drop != nil do cmd.drop(cmd.user)
 	}
 	clear(&state.commands)
+	physics_replay_deactivate()
 	physics_editor_preview_exit()
 	physics_overlay_clear()
 	if EXT.body_map != nil do delete(EXT.body_map)
@@ -589,7 +590,7 @@ test_teardown :: proc() {
 	EXT = {}
 }
 
-@(private = "file")
+@(private)
 test_box_shape :: proc(half_x, half_y, half_z: f32) -> Core.Map_DB_Physics_Shape {
 	shape := physics_authoring_default_shape(.Box)
 	shape.params[0] = half_x

@@ -14,7 +14,7 @@ import mth "BF_Math"
 PHYSICS_SERVICE_NAME    :: "BF_Box3D_Physics.World"
 // Bumped whenever fields are appended to Physics_Service_ABI. The existing
 // field order is frozen; new entries always go at the end.
-PHYSICS_SERVICE_VERSION :: u32(5)
+PHYSICS_SERVICE_VERSION :: u32(6)
 
 // P0 data-layout and collision caps. These are shared with the cook and editor.
 PHYSICS_MAX_SHAPES_PER_BODY      :: 8
@@ -743,6 +743,14 @@ move_and_slide: proc(
 		damping: f32,
 		kinematic: bool,
 	) -> Physics_Service_Result,
+
+	// Stage 8 physics replication (append-only).
+	body_velocities_read: proc(
+		bodies: [^]Physics_Body_Handle,
+		out_linear: [^]mth.Vec3,
+		out_angular: [^]mth.Vec3,
+		count: u32,
+	) -> u32,
 }
 
 @(private)
@@ -1053,6 +1061,17 @@ engine_physics_body_velocities_write :: proc(
 	svc := physics_service()
 	if svc == nil || svc.body_velocities_write == nil do return 0
 	return svc.body_velocities_write(bodies, linear, angular, count)
+}
+
+engine_physics_body_velocities_read :: proc(
+	bodies: [^]Physics_Body_Handle,
+	out_linear: [^]mth.Vec3,
+	out_angular: [^]mth.Vec3,
+	count: u32,
+) -> u32 {
+	svc := physics_service()
+	if svc == nil || svc.body_velocities_read == nil do return 0
+	return svc.body_velocities_read(bodies, out_linear, out_angular, count)
 }
 
 engine_physics_raycast_batch :: proc(
