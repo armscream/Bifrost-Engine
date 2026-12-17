@@ -18,7 +18,7 @@ document owns the detailed design; this file owns ordering and acceptance.
 | Stage | Scope | Status |
 | ---: | --- | --- |
 | 0 | Foundations, P0 gates, build/module wiring, recording/replay handles | Landed |
-| 1 | SDK v2 runtime core: bodies, shapes, joints, queries, events, debug draw | Planned |
+| 1 | SDK v2 runtime core: bodies, shapes, joints, queries, events, debug draw | Landed |
 | 2 | Asset collision cooking: settings, `.bmesh`/`.bSKM` collision, hulls | Planned |
 | 3 | ECS/MapDB: compact components, side arrays, active sync, streaming, `.bmap` | Planned |
 | 4 | Editor v1: physics tab, overlays, pick/gizmo, collider editing, undo | Planned |
@@ -29,8 +29,8 @@ document owns the detailed design; this file owns ordering and acceptance.
 | 9 | `BF_Ballistics` plugin: profiles, spread groups, penetration/ricochet | Planned |
 | 10 | Hardening, benchmarks, SIMD glue loops, docs | Planned |
 
-Stage 0 is landed (2026-12-17). Update this table and the stage checkboxes as
-later stages land.
+Stages 0-1 are landed (2026-12-17). Update this table and the stage
+checkboxes as later stages land.
 
 ## 2. Dependency graph
 
@@ -185,15 +185,15 @@ query and destroy rigid bodies without touching vendor types.
 
 ### Definition of done
 
-- [ ] Box falls onto a static plane and settles; friction and restitution work.
-- [ ] Sphere, capsule and convex hull bodies simulate correctly.
-- [ ] Kinematic target following works.
-- [ ] Hinge/slider/ball/wheel joints behave and break at thresholds.
-- [ ] Raycast, spherecast, shapecast, sweep, overlap and closest-point tests pass.
-- [ ] Contact/sensor/hit events are polled without allocation.
-- [ ] Debug draw emits non-zero primitives and is culled by flags.
-- [ ] ABI layout asserts pass; missing module returns `Service_Missing`.
-- [ ] Steady-state step allocates nothing.
+- [x] Box falls onto a static plane and settles; friction and restitution work.
+- [x] Sphere, capsule and convex hull bodies simulate correctly.
+- [x] Kinematic target following works.
+- [x] Hinge/slider/ball/wheel joints behave and break at thresholds.
+- [x] Raycast, spherecast, shapecast, sweep, overlap and closest-point tests pass.
+- [x] Contact/sensor/hit events are polled without allocation.
+- [x] Debug draw emits non-zero primitives and is culled by flags.
+- [x] ABI layout asserts pass; missing module returns `Service_Missing`.
+- [x] Steady-state step allocates nothing.
 
 ### Validation
 
@@ -202,6 +202,28 @@ odin test Engine/src/Modules/BF_Box3D_Physics -define:ODIN_TEST_THREADS=1
 odin check Engine/src/Core -no-entry-point
 odin check Project -no-entry-point
 ```
+
+### Landed notes
+
+- Core additions are append-only on `Physics_Service_ABI`: body target/velocity/
+  force/impulse/type/mass/shapes/contacts, shape CRUD/surface/filter/flags/AABB/
+  closest point, all joint types and mutators, raycast-all/spherecast/shapecast/
+  sweep/overlap queries, and `engine_physics_world_draw`. `Physics_Shape_Desc`
+  gained convex points, scale, flags, surface, user pointer, mesh asset and
+  heightfield handle; `Physics_Body_Desc` gained mass, bullet and allow-sleep.
+- Module additions: `Shapes.odin` (hull cache/validation, body/shape surface),
+  `Joints.odin` (joint creation, mutators, reaction and break thresholds),
+  `Queries.odin` (query callbacks and shape proxies), `Events.odin` (contact/
+  sensor/hit drain into a double-buffered fixed event ring), `Debug_Draw.odin`
+  (`World_Draw` bridge emitting `Physics_Debug_Primitive` with flag culling).
+- Body destruction now invalidates shape and joint handles and removes all
+  reverse-lookup entries. Shape creation registers handles for generic bodies and
+  `box_body_create`; mesh/compound assets remain deferred to Stage 2 (runtime
+  compounds are multiple shapes on one body).
+- Debug draw uses Box3D's debug-shape callbacks with module-owned user records;
+  `replay_draw` remains a stub until Stage 8/10.
+- Validation run 2026-12-17: module tests (26 tests) pass; `odin check` on Core
+  and `Project` pass.
 
 ---
 

@@ -82,9 +82,41 @@ Physics_Body_Type :: enum u32 {
 }
 
 Physics_Shape_Type :: enum u32 {
-	Sphere  = 0,
-	Capsule = 1,
-	Box     = 2,
+	Sphere      = 0,
+	Capsule     = 1,
+	Box         = 2,
+	Convex      = 3,
+	Mesh        = 4,
+	Heightfield = 5,
+	Compound    = 6,
+}
+
+Physics_Shape_Flag :: enum u8 {
+	Sensor          = 0,
+	Contact_Events  = 1,
+	Hit_Events      = 2,
+	PreSolve_Events = 3,
+	Query_Only      = 4,
+}
+Physics_Shape_Flags :: bit_set[Physics_Shape_Flag; u8]
+
+Physics_Surface :: struct {
+	friction:         f32,
+	restitution:      f32,
+	rolling_friction: f32,
+	density:          f32,
+}
+
+Physics_Joint_Type :: enum u8 {
+	Fixed    = 0,
+	Distance = 1,
+	Hinge    = 2,
+	Slider   = 3,
+	Ball     = 4,
+	Wheel    = 5,
+	Motor    = 6,
+	Parallel = 7,
+	Filter   = 8,
 }
 
 Physics_Collision_Filter :: struct {
@@ -109,6 +141,15 @@ Physics_Shape_Desc :: struct {
 	filter:         Physics_Collision_Filter,
 	use_filter:     bool,
 	is_sensor:      bool,
+	// Stage 1 additions (append-only).
+	local_scale:         mth.Vec3,
+	convex_points:       [^][3]f32,
+	convex_point_count:  u32,
+	flags:               Physics_Shape_Flags,
+	user:                rawptr,
+	surface:             Physics_Surface,
+	mesh_asset:          Asset_ID,
+	heightfield_handle:  Physics_Heightfield_Handle,
 }
 
 Physics_Motion_Lock :: enum u8 {
@@ -137,6 +178,48 @@ Physics_Body_Desc :: struct {
 	gravity_scale:    f32,
 	motion_locks:     Physics_Motion_Locks,
 	user_data:        rawptr,
+	// Stage 1 additions (append-only).
+	mass:             f32,
+	bullet:           bool,
+	allow_sleep:      bool,
+}
+
+Physics_Joint_Desc :: struct {
+	type:                 Physics_Joint_Type,
+	body_a:               Physics_Body_Handle,
+	body_b:               Physics_Body_Handle,
+	local_frame_a:        Physics_Transform,
+	local_frame_b:        Physics_Transform,
+	collide_connected:    bool,
+	enable_limit:         bool,
+	lower_limit:          f32,
+	upper_limit:          f32,
+	enable_motor:         bool,
+	motor_speed:          f32,
+	max_motor_force:      f32,
+	enable_spring:        bool,
+	spring_hertz:         f32,
+	spring_damping_ratio: f32,
+	target_angle:         f32,
+	length:               f32,
+	min_length:           f32,
+	max_length:           f32,
+	break_force:          f32,
+	break_torque:         f32,
+	user:                 rawptr,
+}
+
+Physics_Contact :: struct {
+	body:    Physics_Body_Handle,
+	shape:   Physics_Shape_Handle,
+	point:   mth.Vec3,
+	normal:  mth.Vec3,
+	impulse: f32,
+}
+
+Physics_Query_Filter :: struct {
+	filter:      Physics_Collision_Filter,
+	ignore_body: Physics_Body_Handle,
 }
 
 // Physics_Move_Result is the resolved state after a swept capsule slide.
@@ -156,6 +239,12 @@ Physics_Ray_Hit :: struct {
 	normal:   mth.Vec3,
 	fraction: f32,
 	entity:   Entity_Handle,
+	// Stage 1 additions (append-only).
+	position:    mth.Vec3,
+	body:        Physics_Body_Handle,
+	shape:       Physics_Shape_Handle,
+	start_solid: bool,
+	user:        rawptr,
 }
 
 Physics_Ray_Query :: struct {
@@ -424,6 +513,113 @@ move_and_slide: proc(
 		user: rawptr,
 	) -> u32,
 	replay_close: proc(handle: Physics_Replay_Handle),
+
+	// Stage 1: bodies, shapes, joints, queries, events and debug draw.
+	body_set_target_transform: proc(
+		handle: Physics_Body_Handle,
+		position: mth.Vec3,
+		rotation: quaternion128,
+		dt: f32,
+		wake: bool,
+	) -> Physics_Service_Result,
+	body_get_angular_velocity: proc(handle: Physics_Body_Handle) -> mth.Vec3,
+	body_set_angular_velocity: proc(
+		handle: Physics_Body_Handle,
+		angular: mth.Vec3,
+	) -> Physics_Service_Result,
+	body_apply_force: proc(
+		handle: Physics_Body_Handle,
+		force: mth.Vec3,
+		point: mth.Vec3,
+		wake: bool,
+	) -> Physics_Service_Result,
+	body_apply_impulse: proc(
+		handle: Physics_Body_Handle,
+		impulse: mth.Vec3,
+		point: mth.Vec3,
+		wake: bool,
+	) -> Physics_Service_Result,
+	body_set_type: proc(handle: Physics_Body_Handle, body_type: Physics_Body_Type) -> Physics_Service_Result,
+	body_mass: proc(handle: Physics_Body_Handle) -> f32,
+	body_shapes: proc(handle: Physics_Body_Handle, out: [^]Physics_Shape_Handle, capacity: u32) -> u32,
+	body_contacts: proc(handle: Physics_Body_Handle, out: [^]Physics_Contact, capacity: u32) -> u32,
+
+	shape_create: proc(body: Physics_Body_Handle, desc: Physics_Shape_Desc) -> (Physics_Shape_Handle, Physics_Service_Result),
+	shape_destroy: proc(shape: Physics_Shape_Handle) -> Physics_Service_Result,
+	shape_set_surface: proc(shape: Physics_Shape_Handle, surface: Physics_Surface) -> Physics_Service_Result,
+	shape_set_filter: proc(
+		shape: Physics_Shape_Handle,
+		filter: Physics_Collision_Filter,
+		invoke_contacts: bool,
+	) -> Physics_Service_Result,
+	shape_set_flags: proc(shape: Physics_Shape_Handle, flags: Physics_Shape_Flags) -> Physics_Service_Result,
+	shape_aabb: proc(shape: Physics_Shape_Handle) -> (aabb: mth.AABB, ok: bool),
+	shape_closest_point: proc(shape: Physics_Shape_Handle, target: mth.Vec3) -> mth.Vec3,
+
+	joint_create: proc(desc: Physics_Joint_Desc) -> (Physics_Joint_Handle, Physics_Service_Result),
+	joint_destroy: proc(joint: Physics_Joint_Handle, wake_bodies: bool) -> Physics_Service_Result,
+	joint_frames: proc(joint: Physics_Joint_Handle, out_a: ^Physics_Transform, out_b: ^Physics_Transform) -> bool,
+	joint_set_frames: proc(joint: Physics_Joint_Handle, a: Physics_Transform, b: Physics_Transform) -> Physics_Service_Result,
+	joint_set_limits: proc(joint: Physics_Joint_Handle, lower: f32, upper: f32) -> Physics_Service_Result,
+	joint_enable_motor: proc(
+		joint: Physics_Joint_Handle,
+		enabled: bool,
+		speed: f32,
+		max_force: f32,
+	) -> Physics_Service_Result,
+	joint_set_spring: proc(joint: Physics_Joint_Handle, hertz: f32, damping_ratio: f32) -> Physics_Service_Result,
+	joint_reaction: proc(
+		joint: Physics_Joint_Handle,
+		out_force: ^mth.Vec3,
+		out_torque: ^mth.Vec3,
+	) -> bool,
+	joint_set_break_threshold: proc(joint: Physics_Joint_Handle, force: f32, torque: f32) -> Physics_Service_Result,
+
+	raycast_all: proc(
+		origin: mth.Vec3,
+		translation: mth.Vec3,
+		filter: Physics_Query_Filter,
+		out: [^]Physics_Ray_Hit,
+		capacity: u32,
+	) -> u32,
+	spherecast: proc(
+		origin: mth.Vec3,
+		translation: mth.Vec3,
+		radius: f32,
+		filter: Physics_Query_Filter,
+	) -> Physics_Ray_Hit,
+	shapecast: proc(
+		origin: mth.Vec3,
+		translation: mth.Vec3,
+		proxy: Physics_Shape_Desc,
+		filter: Physics_Query_Filter,
+	) -> Physics_Ray_Hit,
+	sweep: proc(
+		origin: mth.Vec3,
+		translation: mth.Vec3,
+		proxy: Physics_Shape_Desc,
+		filter: Physics_Query_Filter,
+		out: [^]Physics_Ray_Hit,
+		capacity: u32,
+	) -> u32,
+	overlap_aabb: proc(
+		aabb: mth.AABB,
+		filter: Physics_Query_Filter,
+		out: [^]Physics_Body_Handle,
+		capacity: u32,
+	) -> u32,
+	overlap_shape: proc(
+		origin: mth.Vec3,
+		proxy: Physics_Shape_Desc,
+		filter: Physics_Query_Filter,
+		out: [^]Physics_Body_Handle,
+		capacity: u32,
+	) -> u32,
+	world_draw: proc(
+		flags: Physics_Debug_Draw_Flags,
+		emit: Physics_Debug_Emit_Proc,
+		user: rawptr,
+	) -> u32,
 }
 
 @(private)
@@ -940,6 +1136,363 @@ engine_physics_replay_close :: proc(replay: Physics_Replay_Handle) {
 	svc := physics_service()
 	if svc == nil || svc.replay_close == nil do return
 	svc.replay_close(replay)
+}
+
+// --- Stage 1 body, shape and joint surface ---------------------------------
+
+engine_physics_body_set_target_transform :: proc(
+	handle: Physics_Body_Handle,
+	position: mth.Vec3,
+	rotation: quaternion128,
+	dt: f32,
+	wake: bool = true,
+) -> Physics_Service_Result {
+	svc := physics_service()
+	if svc == nil || svc.body_set_target_transform == nil {
+		return Physics_Service_Result{error = .Service_Missing}
+	}
+	return svc.body_set_target_transform(handle, position, rotation, dt, wake)
+}
+
+engine_physics_body_get_angular_velocity :: proc(handle: Physics_Body_Handle) -> mth.Vec3 {
+	svc := physics_service()
+	if svc == nil || svc.body_get_angular_velocity == nil do return {}
+	return svc.body_get_angular_velocity(handle)
+}
+
+engine_physics_body_set_angular_velocity :: proc(
+	handle: Physics_Body_Handle,
+	angular: mth.Vec3,
+) -> Physics_Service_Result {
+	svc := physics_service()
+	if svc == nil || svc.body_set_angular_velocity == nil {
+		return Physics_Service_Result{error = .Service_Missing}
+	}
+	return svc.body_set_angular_velocity(handle, angular)
+}
+
+engine_physics_body_velocity :: proc(
+	handle: Physics_Body_Handle,
+	out_linear: ^mth.Vec3,
+	out_angular: ^mth.Vec3,
+) {
+	if out_linear != nil do out_linear^ = engine_physics_body_get_velocity(handle)
+	if out_angular != nil do out_angular^ = engine_physics_body_get_angular_velocity(handle)
+}
+
+engine_physics_body_apply_force :: proc(
+	handle: Physics_Body_Handle,
+	force: mth.Vec3,
+	point: mth.Vec3,
+	wake: bool = true,
+) -> Physics_Service_Result {
+	svc := physics_service()
+	if svc == nil || svc.body_apply_force == nil {
+		return Physics_Service_Result{error = .Service_Missing}
+	}
+	return svc.body_apply_force(handle, force, point, wake)
+}
+
+engine_physics_body_apply_impulse :: proc(
+	handle: Physics_Body_Handle,
+	impulse: mth.Vec3,
+	point: mth.Vec3,
+	wake: bool = true,
+) -> Physics_Service_Result {
+	svc := physics_service()
+	if svc == nil || svc.body_apply_impulse == nil {
+		return Physics_Service_Result{error = .Service_Missing}
+	}
+	return svc.body_apply_impulse(handle, impulse, point, wake)
+}
+
+engine_physics_body_set_type :: proc(
+	handle: Physics_Body_Handle,
+	body_type: Physics_Body_Type,
+) -> Physics_Service_Result {
+	svc := physics_service()
+	if svc == nil || svc.body_set_type == nil {
+		return Physics_Service_Result{error = .Service_Missing}
+	}
+	return svc.body_set_type(handle, body_type)
+}
+
+engine_physics_body_mass :: proc(handle: Physics_Body_Handle) -> f32 {
+	svc := physics_service()
+	if svc == nil || svc.body_mass == nil do return 0
+	return svc.body_mass(handle)
+}
+
+engine_physics_body_shapes :: proc(
+	handle: Physics_Body_Handle,
+	out: [^]Physics_Shape_Handle,
+	capacity: u32,
+) -> u32 {
+	svc := physics_service()
+	if svc == nil || svc.body_shapes == nil do return 0
+	return svc.body_shapes(handle, out, capacity)
+}
+
+engine_physics_body_contacts :: proc(
+	handle: Physics_Body_Handle,
+	out: [^]Physics_Contact,
+	capacity: u32,
+) -> u32 {
+	svc := physics_service()
+	if svc == nil || svc.body_contacts == nil do return 0
+	return svc.body_contacts(handle, out, capacity)
+}
+
+engine_physics_shape_create :: proc(
+	body: Physics_Body_Handle,
+	desc: Physics_Shape_Desc,
+) -> (Physics_Shape_Handle, Physics_Service_Result) {
+	svc := physics_service()
+	if svc == nil || svc.shape_create == nil {
+		return PHYSICS_SHAPE_HANDLE_INVALID, Physics_Service_Result{error = .Service_Missing}
+	}
+	return svc.shape_create(body, desc)
+}
+
+engine_physics_shape_destroy :: proc(shape: Physics_Shape_Handle) -> Physics_Service_Result {
+	svc := physics_service()
+	if svc == nil || svc.shape_destroy == nil {
+		return Physics_Service_Result{error = .Service_Missing}
+	}
+	return svc.shape_destroy(shape)
+}
+
+engine_physics_shape_set_surface :: proc(
+	shape: Physics_Shape_Handle,
+	surface: Physics_Surface,
+) -> Physics_Service_Result {
+	svc := physics_service()
+	if svc == nil || svc.shape_set_surface == nil {
+		return Physics_Service_Result{error = .Service_Missing}
+	}
+	return svc.shape_set_surface(shape, surface)
+}
+
+engine_physics_shape_set_filter :: proc(
+	shape: Physics_Shape_Handle,
+	filter: Physics_Collision_Filter,
+	invoke_contacts: bool = true,
+) -> Physics_Service_Result {
+	svc := physics_service()
+	if svc == nil || svc.shape_set_filter == nil {
+		return Physics_Service_Result{error = .Service_Missing}
+	}
+	return svc.shape_set_filter(shape, filter, invoke_contacts)
+}
+
+engine_physics_shape_set_flags :: proc(
+	shape: Physics_Shape_Handle,
+	flags: Physics_Shape_Flags,
+) -> Physics_Service_Result {
+	svc := physics_service()
+	if svc == nil || svc.shape_set_flags == nil {
+		return Physics_Service_Result{error = .Service_Missing}
+	}
+	return svc.shape_set_flags(shape, flags)
+}
+
+engine_physics_shape_aabb :: proc(shape: Physics_Shape_Handle) -> (aabb: mth.AABB, ok: bool) {
+	svc := physics_service()
+	if svc == nil || svc.shape_aabb == nil do return {}, false
+	return svc.shape_aabb(shape)
+}
+
+engine_physics_shape_closest_point :: proc(shape: Physics_Shape_Handle, target: mth.Vec3) -> mth.Vec3 {
+	svc := physics_service()
+	if svc == nil || svc.shape_closest_point == nil do return {}
+	return svc.shape_closest_point(shape, target)
+}
+
+engine_physics_joint_create :: proc(
+	desc: Physics_Joint_Desc,
+) -> (Physics_Joint_Handle, Physics_Service_Result) {
+	svc := physics_service()
+	if svc == nil || svc.joint_create == nil {
+		return PHYSICS_JOINT_HANDLE_INVALID, Physics_Service_Result{error = .Service_Missing}
+	}
+	return svc.joint_create(desc)
+}
+
+engine_physics_joint_destroy :: proc(
+	joint: Physics_Joint_Handle,
+	wake_bodies: bool = true,
+) -> Physics_Service_Result {
+	svc := physics_service()
+	if svc == nil || svc.joint_destroy == nil {
+		return Physics_Service_Result{error = .Service_Missing}
+	}
+	return svc.joint_destroy(joint, wake_bodies)
+}
+
+engine_physics_joint_frames :: proc(
+	joint: Physics_Joint_Handle,
+	out_a: ^Physics_Transform,
+	out_b: ^Physics_Transform,
+) -> bool {
+	svc := physics_service()
+	if svc == nil || svc.joint_frames == nil do return false
+	return svc.joint_frames(joint, out_a, out_b)
+}
+
+engine_physics_joint_set_frames :: proc(
+	joint: Physics_Joint_Handle,
+	a: Physics_Transform,
+	b: Physics_Transform,
+) -> Physics_Service_Result {
+	svc := physics_service()
+	if svc == nil || svc.joint_set_frames == nil {
+		return Physics_Service_Result{error = .Service_Missing}
+	}
+	return svc.joint_set_frames(joint, a, b)
+}
+
+engine_physics_joint_set_limits :: proc(
+	joint: Physics_Joint_Handle,
+	lower: f32,
+	upper: f32,
+) -> Physics_Service_Result {
+	svc := physics_service()
+	if svc == nil || svc.joint_set_limits == nil {
+		return Physics_Service_Result{error = .Service_Missing}
+	}
+	return svc.joint_set_limits(joint, lower, upper)
+}
+
+engine_physics_joint_enable_motor :: proc(
+	joint: Physics_Joint_Handle,
+	enabled: bool,
+	speed: f32,
+	max_force: f32,
+) -> Physics_Service_Result {
+	svc := physics_service()
+	if svc == nil || svc.joint_enable_motor == nil {
+		return Physics_Service_Result{error = .Service_Missing}
+	}
+	return svc.joint_enable_motor(joint, enabled, speed, max_force)
+}
+
+engine_physics_joint_set_spring :: proc(
+	joint: Physics_Joint_Handle,
+	hertz: f32,
+	damping_ratio: f32,
+) -> Physics_Service_Result {
+	svc := physics_service()
+	if svc == nil || svc.joint_set_spring == nil {
+		return Physics_Service_Result{error = .Service_Missing}
+	}
+	return svc.joint_set_spring(joint, hertz, damping_ratio)
+}
+
+engine_physics_joint_reaction :: proc(
+	joint: Physics_Joint_Handle,
+	out_force: ^mth.Vec3,
+	out_torque: ^mth.Vec3,
+) -> bool {
+	svc := physics_service()
+	if svc == nil || svc.joint_reaction == nil do return false
+	return svc.joint_reaction(joint, out_force, out_torque)
+}
+
+engine_physics_joint_set_break_threshold :: proc(
+	joint: Physics_Joint_Handle,
+	force: f32,
+	torque: f32,
+) -> Physics_Service_Result {
+	svc := physics_service()
+	if svc == nil || svc.joint_set_break_threshold == nil {
+		return Physics_Service_Result{error = .Service_Missing}
+	}
+	return svc.joint_set_break_threshold(joint, force, torque)
+}
+
+// --- Stage 1 queries -------------------------------------------------------
+
+engine_physics_raycast_all :: proc(
+	origin: mth.Vec3,
+	translation: mth.Vec3,
+	filter: Physics_Query_Filter = {},
+	out: [^]Physics_Ray_Hit = nil,
+	capacity: u32 = 0,
+) -> u32 {
+	svc := physics_service()
+	if svc == nil || svc.raycast_all == nil do return 0
+	return svc.raycast_all(origin, translation, filter, out, capacity)
+}
+
+engine_physics_spherecast :: proc(
+	origin: mth.Vec3,
+	translation: mth.Vec3,
+	radius: f32,
+	filter: Physics_Query_Filter = {},
+) -> Physics_Ray_Hit {
+	svc := physics_service()
+	if svc == nil || svc.spherecast == nil do return {}
+	return svc.spherecast(origin, translation, radius, filter)
+}
+
+engine_physics_shapecast :: proc(
+	origin: mth.Vec3,
+	translation: mth.Vec3,
+	proxy: Physics_Shape_Desc,
+	filter: Physics_Query_Filter = {},
+) -> Physics_Ray_Hit {
+	svc := physics_service()
+	if svc == nil || svc.shapecast == nil do return {}
+	return svc.shapecast(origin, translation, proxy, filter)
+}
+
+engine_physics_sweep :: proc(
+	origin: mth.Vec3,
+	translation: mth.Vec3,
+	proxy: Physics_Shape_Desc,
+	filter: Physics_Query_Filter = {},
+	out: [^]Physics_Ray_Hit = nil,
+	capacity: u32 = 0,
+) -> u32 {
+	svc := physics_service()
+	if svc == nil || svc.sweep == nil do return 0
+	return svc.sweep(origin, translation, proxy, filter, out, capacity)
+}
+
+engine_physics_overlap_aabb :: proc(
+	aabb: mth.AABB,
+	filter: Physics_Query_Filter = {},
+	out: [^]Physics_Body_Handle = nil,
+	capacity: u32 = 0,
+) -> u32 {
+	svc := physics_service()
+	if svc == nil || svc.overlap_aabb == nil do return 0
+	return svc.overlap_aabb(aabb, filter, out, capacity)
+}
+
+engine_physics_overlap_shape :: proc(
+	origin: mth.Vec3,
+	proxy: Physics_Shape_Desc,
+	filter: Physics_Query_Filter = {},
+	out: [^]Physics_Body_Handle = nil,
+	capacity: u32 = 0,
+) -> u32 {
+	svc := physics_service()
+	if svc == nil || svc.overlap_shape == nil do return 0
+	return svc.overlap_shape(origin, proxy, filter, out, capacity)
+}
+
+// --- Stage 1 debug draw ----------------------------------------------------
+
+engine_physics_world_draw :: proc(
+	flags: Physics_Debug_Draw_Flags,
+	emit: Physics_Debug_Emit_Proc,
+	user: rawptr = nil,
+) -> u32 {
+	if emit == nil do return 0
+	svc := physics_service()
+	if svc == nil || svc.world_draw == nil do return 0
+	return svc.world_draw(flags, emit, user)
 }
 
 
