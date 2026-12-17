@@ -62,13 +62,15 @@ and parameter hashes drive re-evaluation of all referencing bounds on graph chan
 and migration, placement/duplication/undo, graph-change re-evaluation, metadata/subgraph/
 dependency/cycle handling, asset registration, browser kind/filter/thumbnail.
 
-Remaining relative to this plan: the wider node catalog; the debug density heatmap, a
-richer attribute inspector UI and an alpha-blended renderer ghost path remain; bounds multi-select is limited
-to the selected record; some bounds shapes derive extent from existing spline/terrain
-inputs rather than dedicated editing handles; cooked foliage variant-set manifests are not
-emitted yet (PCG uses manual variant lists plus cooked model socket/provenance metadata);
-full socket compatibility/occupancy/modular assembly is deferred; and there is no batched
-runtime instance source.
+Remaining relative to this plan: the debug density heatmap and alpha-blended renderer
+ghost path remain; bounds multi-select is limited to the selected record; some bounds
+shapes derive extent from existing spline/terrain inputs rather than dedicated editing
+handles; cooked foliage variant-set manifests are not emitted yet (PCG uses manual
+variant lists plus cooked model socket/provenance metadata); full socket compatibility/
+occupancy/modular assembly is deferred; and there is no batched runtime instance source.
+The wider node catalog gaps (layer/texture masks, commit/bake outputs, spline/cluster
+placement variants), the attribute inspector UI and end-to-end tests/benchmarks landed in
+Phase 14.
 
 **Landed (2026-12-17, Phase 14 mesh sampling):** `PCG_Mesh_Sampling.odin`
 adds `Surface Sampler` and `Mesh to Points` nodes over cooked `.bmodel`/
@@ -103,6 +105,21 @@ selected, and tooltips on graph panel and parameter controls. `PCG_Validation.od
 legacy state/reports are cleared on graph new/open. Tests (`tests_pcg_graph_editing.odin`)
 cover metadata write/read/save-parse round-trip, alias updates, invalid version/oversize
 name rejection, summary/docs/live preview text and validation issue labels.
+
+**Landed (2026-12-17, Phase 14 catalog gaps, attribute inspector and E2E):**
+`PCG_Node_Library.odin` adds `Layer Mask` (terrain splat multi-layer mask with inside/
+outside density scaling and optional drop) and `Texture Mask` (cooked `.btex` channel
+sampling through the worker asset root with threshold/invert, density scaling and drop).
+`PCG.odin`/`PCG_Validation.odin` add `Commit Output`/`Bake Output` sinks with unified
+output detection, required `Points` validation, policy-driven cap and name override
+transport through previews into commit and bake budgets. `PCG_Asset_Pipelines.odin` adds
+`Place on Terrain` `Spline` and `Clusters` distribution methods with deterministic
+variation, bounds clipping and validation. Previews now own a cloned attribute store
+(`level_pcg_attribute_store_clone`), and the bounds Inspector exposes an attribute picker
+and per-column `min/avg/max/sample` readout (`level_pcg_attribute_store_inspector_text`).
+Tests (`tests_pcg_catalog_gaps.odin`, `tests_pcg_e2e.odin`) cover the new nodes,
+output caps/labels, attribute text/preview persistence, full graph asset -> bounds ->
+terrain/splat -> variation -> ghost -> commit/bake workflow and evaluator/ghost timing.
 
 **Landed (2026-12-17, Phase 14 control flow):** `PCG_Control_Flow.odin` adds `Branch`,
 `Switch` and bounded `For Loop` nodes. `Branch` reads a `Condition` bool config and lazily
@@ -268,7 +285,7 @@ not yet exist.
 | Graph assets | `Core.Asset_Type.PCG_Graph` and `UI_Asset_Kind.PCG_Graph` exist; `.bgraph` `kind="PCG"` files parse shared metadata (version, name, description, source hash, node count, subgraphs, dependencies), register in the asset DB with combined hash/refs and cycle rejection, and are classified/thumbnailed/filtered by `BF_Editor`. Generators persist `graph_asset` plus path fallback; graph-panel parameter authoring/exposure UI and the graph metadata editor landed. | Keep using the shared metadata keys; graph info editing stays on the panel, not the asset DB. |
 | PCG kernel | Landed in `PCG.odin` and `PCG_Asset_Pipelines.odin`: deterministic point evaluation, point-set registry, typed heavy pins, per-node stats/diagnostics, Terrain Grid, Spline Points, Height/Slope/Splat filters, Random Transform, Scatter, Spacing/Probability filters, Asset Selection, Asset Type input, Place on Terrain, Splat Layer Route and PCG Output, bounded point counts and commit caps. | Extend this kernel; do not restart it. Add user parameters, subgraphs/control flow and the wider UE5-style node catalog. |
 | PCG authoring records | Landed in `.blevel` sections 11/12/17/23: bounds records with `graph_asset`/`graph_path`, shapes (Box/Sphere/Capsule/Spline/Terrain Region), local bounds + transform, seed, parameters, output policy, overrides and stable-ID/entity mappings. Legacy flat generator records migrate on load; bounds parameter override editing and graph-panel parameter authoring have landed. | Keep the persistence and reconciliation machinery; add dedicated spline/terrain-region handles. |
-| PCG preview | Phase 11 ghosts build bounds, spacing (grid/discs/spline ticks) and applied-output (pipeline/layer-tinted markers, clipped/rejected marks) buffers per bounds on overlay layers 2/2 with budgets, toggles, stale handling and cleanup; node/preview debug text includes compact attribute schema/sample summaries, but there is no density heatmap, richer attribute inspector UI or textured renderer ghost yet. | Add density heatmap/richer attribute views and an optional renderer ghost path; keep all previews non-destructive and bounded. |
+| PCG preview | Phase 11 ghosts build bounds, spacing (grid/discs/spline ticks) and applied-output (pipeline/layer-tinted markers, clipped/rejected marks) buffers per bounds on overlay layers 2/2 with budgets, toggles, stale handling and cleanup; previews own the attribute store for the bounds Inspector's per-column stats/sample picker. Density heatmap and textured renderer ghost paths remain. | Add the density heatmap and optional renderer ghost path; keep all previews non-destructive and bounded. |
 | Level document | `BF_MapDB` `.bmap` plus editor-only `.blevel` sidecar (terrain, regions, splat, brushes, splines, PCG, prefabs, decals). `Map_DB_Service_ABI` exposes entity transforms and component/system records. | PCG bounds/instances and graph overrides persist in `.blevel`; commit spawns MapDB entities with `asset_id`/`asset_source`. |
 | Terrain | Multi-region heightfields, tiled/paged generation, deformation deltas, splat-layer-id map with names and reserved base layer `0`, physics collider. `Core.Level_Service_ABI` exposes height/normal/splat queries. | Sample terrain directly inside `BF_Editor_Level`. Splat routing reads layer ids and layer names from the same snapshot; base layer means unpainted/any. |
 | Splines | Landed `Spline.odin` model and `.blevel` section 10; PCG has a Spline Points sampler and one spline input binding. | Expand spline sampling/frames/workflows; add spline bounds/volume routing after the existing model. |
@@ -1201,8 +1218,7 @@ Every node should report why it dropped or rejected input.
   conversion nodes, cooked mesh `Surface Sampler`/`Mesh to Points`, and the typed
   columnar attribute store with `Set Attribute` / `Attribute Filter` nodes plus
   node/preview attribute debug text.
-- Remaining: spatial index/tiling for spacing/cluster, richer attribute inspector
-  UI, remaining samplers/filters.
+- Remaining: spatial index/tiling for spacing/cluster, remaining samplers/filters.
 
 ### Phase 3 — Generator records and preview [landed v1, evolving to bounds]
 
@@ -1210,8 +1226,8 @@ Every node should report why it dropped or rejected input.
 - [done] Merged Hierarchy rows and PCG details panel basics.
 - [done] Parameter overrides/selection, line/mesh preview layers, `EDITOR_ACCESS_LEVEL_PCG`
   ordering and per-generator `Editor_Job` gating, status/source-hash tracking.
-- Remaining: debug density heatmap and richer attribute inspector UI (§7); multi-bounds
-  parameter copy/paste; dedicated spline/terrain-region bounds handles.
+- Remaining: debug density heatmap (§7); multi-bounds parameter copy/paste; dedicated
+  spline/terrain-region bounds handles.
 
 ### Phase 4 — Distribution and bounded commit [landed v1]
 
@@ -1225,8 +1241,9 @@ Every node should report why it dropped or rejected input.
 
 - [done] Spline model/persistence, spline input binding, Spline Points distance and count
   sampling with local frames/orientation, spline bounds/envelope.
-- Remaining: repeated mesh placement, spline distribution, spline output only after
-  stable output IDs.
+- Done in Phase 14: repeated object placement and spline distribution via
+  `Place on Terrain` `Spline` method (plus cluster placement method).
+- Remaining: spline output only after stable output IDs.
 
 ### Phase 6 — Foliage distribution [partial]
 
@@ -1293,10 +1310,10 @@ Every node should report why it dropped or rejected input.
 - [done] Ghosts stay separate from committed entities; tests cover ghost content, flags,
   bounds clipping, rejected marks, pipeline/layer tints, budgets/determinism, no mutation
   of committed/preview state, drag/debounce and cleanup.
+- Done in Phase 14: richer attribute inspector UI (bounds panel attribute picker with
+  per-column stats/sample) and preview-persisted attribute store.
 - Remaining: renderer ghost-preview path only if alpha-blended textured ghosts are
-  required (line/mesh overlay proxies are the landed fallback); density heatmap and
-  richer attribute inspector debug views (attribute schema/sample text is in the node
-  debug readout).
+  required (line/mesh overlay proxies are the landed fallback); density heatmap.
 
 ### Phase 12 — Splat layer routing [landed v1]
 
@@ -1339,7 +1356,7 @@ Every node should report why it dropped or rejected input.
   override authoring UI; full socket compatibility/occupancy and modular assembly; graph
   panel per-pipeline inspector beyond ghost stats.
 
-### Phase 14 — UE5 graph UX parity and node catalog expansion [in progress, parameters, subgraphs, inline expansion, node library, control flow, point attributes, second-wave catalog, parameter authoring UI, mesh sampling and graph editing landed]
+### Phase 14 — UE5 graph UX parity and node catalog expansion [landed]
 
 - [done] Graph/user parameters: `.bgraph` metadata declarations (`parameter:Name` default
   plus optional `.min`/`.max`/`.description`), `$Name`/`${Name}` node config binding during
@@ -1435,10 +1452,22 @@ Every node should report why it dropped or rejected input.
   `PCG_Validation.odin` adds `level_pcg_validation_issue_label`; tests
   (`tests_pcg_graph_editing.odin`) cover metadata round-trip/alias/errors, summary/docs/
   live preview text and validation issue labels.
-- Remaining: remaining node catalog gaps (texture/layer masks, commit/bake output
-  nodes, deeper spline/cluster distribution variants); richer attribute inspector UI
-  beyond the compact schema/sample debug text; end-to-end tests and benchmarks across
-  graph asset, bounds, ghost, splat route, variation and commit/bake workflows.
+- [done] Catalog gap nodes: `Layer Mask` (terrain splat multi-layer mask density
+  scaling/drop), `Texture Mask` (cooked `.btex` channel threshold sampling via the
+  worker asset root, density scaling/drop, config-ref dependency hashing), `Commit
+  Output`/`Bake Output` sinks (policy-driven caps and name overrides carried through
+  previews into commit/bake, unified output detection and required-input validation),
+  and `Place on Terrain` `Spline`/`Clusters` distribution methods.
+- [done] Richer attribute inspector: previews own a cloned attribute store; the bounds
+  Inspector adds an attribute picker and per-column `n/min/avg/max/sample` readout
+  (`level_pcg_attribute_store_inspector_text`).
+- [done] End-to-end tests and benchmarks (`tests_pcg_e2e.odin`): graph asset -> bounds ->
+  terrain/splat snapshot -> asset pipeline variation -> ghost -> commit -> bake and
+  evaluator/ghost timing checks.
+- Remaining: deferred post-v1 work in §15 (batched/streaming runtime output, cooked
+  foliage variation-set manifest, full socket compatibility/occupancy, bounds
+  multi-select/copy-paste and dedicated spline/terrain handles, per-sampler stable-ID
+  override rebasing, renderer alpha ghosts, manual override UI operations).
 
 ## 14. Acceptance criteria
 
