@@ -178,6 +178,36 @@ EXT_STATE :: struct {
 	asset_test_active:   bool,
 	asset_test_paused:   bool,
 	asset_rig:           Core.Physics_Rig_Handle,
+
+	// Stage 6 vehicle editor state.
+	vehicle_panel:         u64,
+	vehicle_built:         bool,
+	vehicle_ui:            Physics_Vehicle_UI,
+	vehicle_doc:           Physics_Vehicle_Doc,
+	vehicle_path:          string,
+	vehicle_status:        string,
+	vehicle_selected_wheel: i32,
+	vehicle_selected_curve: i32,
+	vehicle_test_active:   bool,
+	vehicle_test_paused:   bool,
+	vehicle_handle:        Core.Physics_Vehicle_Handle,
+	vehicle_test_input:    Core.Physics_Vehicle_Input,
+	vehicle_telemetry:     Core.Physics_Vehicle_Telemetry,
+
+	// Stage 6 flight editor state.
+	flight_panel:          u64,
+	flight_built:          bool,
+	flight_ui:             Physics_Flight_UI,
+	flight_doc:            Physics_Flight_Doc,
+	flight_path:           string,
+	flight_status:         string,
+	flight_selected_source: i32,
+	flight_selected_curve: i32,
+	flight_test_active:    bool,
+	flight_test_paused:    bool,
+	flight_handle:         Core.Physics_Flight_Handle,
+	flight_test_input:     Core.Physics_Flight_Input,
+	flight_telemetry:      Core.Physics_Flight_Telemetry,
 }
 
 EXT := EXT_STATE{}
@@ -202,6 +232,12 @@ physics_editor_reset_defaults :: proc() {
 	EXT.asset_selected_shape = -1
 	EXT.asset_selected_constraint = -1
 	EXT.asset_rig = Core.PHYSICS_RIG_HANDLE_INVALID
+	EXT.vehicle_selected_wheel = -1
+	EXT.vehicle_selected_curve = -1
+	EXT.vehicle_handle = Core.PHYSICS_VEHICLE_HANDLE_INVALID
+	EXT.flight_selected_source = -1
+	EXT.flight_selected_curve = -1
+	EXT.flight_handle = Core.PHYSICS_FLIGHT_HANDLE_INVALID
 }
 
 module_register :: proc(ctx: ^Core.Lib_Context) -> bool {
@@ -279,6 +315,32 @@ module_activate :: proc(ctx: ^Core.Lib_Context) -> bool {
 	EXT.asset_panel = EXT.ep.add_tool(EXT.ep, &asset_desc)
 	if EXT.asset_panel == 0 do log.warn("[BF_Editor_Physics] failed to register the Physics Asset panel")
 
+	vehicle_desc := CoreEditor.Editor_Tool_Desc {
+		key        = editor_string(PHYSICS_VEHICLE_EDITOR_TOOL_KEY),
+		title      = editor_string("Vehicle Editor"),
+		menu_label = editor_string("Vehicle"),
+		dock       = .Center,
+		default_on = false,
+		min_width  = 0,
+		build      = physics_vehicle_ui_build,
+		user       = rawptr(&EXT),
+	}
+	EXT.vehicle_panel = EXT.ep.add_tool(EXT.ep, &vehicle_desc)
+	if EXT.vehicle_panel == 0 do log.warn("[BF_Editor_Physics] failed to register the Vehicle panel")
+
+	flight_desc := CoreEditor.Editor_Tool_Desc {
+		key        = editor_string(PHYSICS_FLIGHT_EDITOR_TOOL_KEY),
+		title      = editor_string("Flight Editor"),
+		menu_label = editor_string("Flight"),
+		dock       = .Center,
+		default_on = false,
+		min_width  = 0,
+		build      = physics_flight_ui_build,
+		user       = rawptr(&EXT),
+	}
+	EXT.flight_panel = EXT.ep.add_tool(EXT.ep, &flight_desc)
+	if EXT.flight_panel == 0 do log.warn("[BF_Editor_Physics] failed to register the Flight panel")
+
 	if EXT.ep.api_version >= 29 && EXT.ep.add_pick_provider != nil {
 		if !EXT.ep.add_pick_provider(
 			EXT.ep.instance, rawptr(&EXT), physics_editor_pick_entity,
@@ -313,17 +375,27 @@ physics_editor_deactivate :: proc() {
 	}
 	physics_editor_preview_exit()
 	physics_asset_test_stop()
+	physics_vehicle_deactivate()
+	physics_flight_deactivate()
 	physics_asset_deactivate()
 	physics_overlay_clear()
 	physics_editor_clear_preview_maps()
 	EXT.built = false
 	EXT.asset_built = false
+	EXT.vehicle_built = false
+	EXT.flight_built = false
 	EXT.panel = 0
 	EXT.asset_panel = 0
+	EXT.vehicle_panel = 0
+	EXT.flight_panel = 0
 	physics_ui_free()
 	EXT.ui = {}
 	EXT.selected_shape = -1
 	EXT.selected_constraint = -1
+	EXT.vehicle_selected_wheel = -1
+	EXT.vehicle_selected_curve = -1
+	EXT.flight_selected_source = -1
+	EXT.flight_selected_curve = -1
 	EXT.selected_entity = 0
 	EXT.has_selected = false
 }
@@ -335,7 +407,9 @@ physics_editor_step :: proc(raw_ctx: rawptr) {
 		if ctx.frame.dt > 0 do dt = ctx.frame.dt
 	}
 	stepping := (EXT.preview_active && !EXT.preview_paused) ||
-		(EXT.asset_test_active && !EXT.asset_test_paused)
+		(EXT.asset_test_active && !EXT.asset_test_paused) ||
+		(EXT.vehicle_test_active && !EXT.vehicle_test_paused) ||
+		(EXT.flight_test_active && !EXT.flight_test_paused)
 	if stepping {
 		fixed := EXT.fixed_dt > 0 ? EXT.fixed_dt : 1.0 / 60.0
 		max_sub := int(EXT.max_substeps > 0 ? EXT.max_substeps : 4)
@@ -347,11 +421,14 @@ physics_editor_step :: proc(raw_ctx: rawptr) {
 			steps += 1
 		}
 		if EXT.preview_accum > fixed do EXT.preview_accum = 0
-	} else if !EXT.preview_active && !EXT.asset_test_active {
+	} else if !EXT.preview_active && !EXT.asset_test_active &&
+		!EXT.vehicle_test_active && !EXT.flight_test_active {
 		EXT.preview_accum = 0
 	}
 	physics_ui_step()
 	physics_asset_ui_step()
+	physics_vehicle_ui_step()
+	physics_flight_ui_step()
 	physics_overlay_sync()
 }
 

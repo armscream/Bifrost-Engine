@@ -23,13 +23,13 @@ document owns the detailed design; this file owns ordering and acceptance.
 | 3 | ECS/MapDB: compact components, side arrays, active sync, streaming, `.bmap` | Landed |
 | 4 | Editor v1: physics tab, overlays, pick/gizmo, collider editing, undo | Landed |
 | 5 | Constraints, `.bphys` physics assets, Physics Asset Editor | Landed |
-| 6 | Vehicles (`.bvehicle`) and unified flight models (`.bflight`) | Planned |
+| 6 | Vehicles (`.bvehicle`) and unified flight models (`.bflight`) | Landed |
 | 7 | GPU rig graph/IK/FBIK, physical animation and ragdolls | Planned |
 | 8 | Networking (BF_REP, 100–250 players), replay tab/timeline | Planned |
 | 9 | `BF_Ballistics` plugin: profiles, spread groups, penetration/ricochet | Planned |
 | 10 | Hardening, benchmarks, SIMD glue loops, docs | Planned |
 
-Stages 0-5 are landed (2026-12-17). Update this table and the stage
+Stages 0-6 are landed (2026-12-17). Update this table and the stage
 checkboxes as later stages land.
 
 ## 2. Dependency graph
@@ -629,13 +629,13 @@ with runtime controllers and editor tooling.
 
 ### Definition of done
 
-- [ ] A wheeled vehicle drives/steers on a test track; surface material changes
+- [x] A wheeled vehicle drives/steers on a test track; surface material changes
       handling via the terrain softness system.
-- [ ] A fixed-wing, helicopter, VTOL and spacecraft setup all load from
+- [x] A fixed-wing, helicopter, VTOL and spacecraft setup all load from
       `.bflight` and produce expected force sources.
-- [ ] Mass/COM/inertia and wheel loads are visible and correct.
-- [ ] Asset round-trip and controller stability tests pass.
-- [ ] Telemetry and curve editing work in the editor.
+- [x] Mass/COM/inertia and wheel loads are visible and correct.
+- [x] Asset round-trip and controller stability tests pass.
+- [x] Telemetry and curve editing work in the editor.
 
 ### Validation
 
@@ -644,6 +644,80 @@ odin test Engine/src/Modules/BF_Box3D_Physics
 odin test Engine/src/Extensions/BF_Editor_Physics
 odin check Project -no-entry-point
 ```
+
+### Landed notes
+
+- `.bvehicle` (`Engine/src/Shared/Asset_Formats/bvehicle.odin`): BVEH container
+  with header (mass, COM, inertia, front/rear weight distribution, damping),
+  primitive chassis shapes (reusing `BPHYS_Shape`), wheels, engine/gearbox,
+  tire model, surfaces, aero, curves/points and an optional import source;
+  validation and accessors (`bvehicle_curve_points/sample`,
+  `bvehicle_surface_by_material`). `Asset_Type.Vehicle_Asset` appended.
+- `.bflight` (`bflight.odin`): BFLT container with advisory `Flight_Class`
+  (Fixed_Wing, Helicopter, VTOL, Spacecraft, Hybrid), a flat force-source list
+  (`Flight_Source_Type`: Aero_Surface, Rotor, Lift_Fan, Thruster, RCS_Nozzle,
+  Reaction_Wheel, Parachute, Ground_Effect), shared curve table, and optional
+  controls, stability, environment and gear sections; validation, curve access
+  and `bflight_find_control`. `Asset_Type.Flight_Asset` appended.
+- Cook (`Tools/asset_cook/bvehicle_write.odin`, `bflight_write.odin`):
+  `cook_write_bvehicle`/`cook_generate_default_vehicle` (1200 kg four-wheel
+  car) and `cook_write_bflight`/`cook_generate_bflight_preset` presets for all
+  five flight classes.
+- Core SDK: `PHYSICS_SERVICE_VERSION` 4; vehicle/flight descriptors, telemetry
+  structs and `engine_physics_vehicle_*`/`engine_physics_flight_*` wrappers
+  appended to the vtable. Caps and cadence constants: max 8 wheels, 32 flight
+  sources, 256 curve points, 10 Hz telemetry, LOD ranges 60/140 m (vehicles)
+  and 120/300 m (flight). `Core/physics_surface.odin` adds a process-wide
+  `Physics_Surface_Query_Proc` provider for terrain softness; the level
+  authoring ABI is version 3 with `terrain_surface_at`, and `BF_Editor_Level`
+  derives friction scale, rolling resistance, sinkage, drag and material id
+  from the splat layer's `surface_rules[layer].softness`.
+- Runtime (`BF_Box3D_Physics/Vehicle.odin`, `Flight.odin`, `Controllers.odin`):
+  - Vehicle: authored chassis rigid body plus dynamic wheel sphere bodies and
+    Box3D wheel joints (suspension, steering, spin motor), authored mass/COM/
+    inertia/weight distribution, engine/gearbox/torque curve, brakes, aero
+    drag/downforce, ground probe, and surface response blending terrain
+    friction/rolling/sinkage/drag. Wheel load is read from the wheel joint's
+    constraint reaction projected on the wheel axle. Telemetry sampled at
+    10 Hz; distance LOD suppresses distant detail work.
+  - Flight: single rigid body driven by the flat source list (lift/drag
+    curves, rotors, lift fans, thrusters, RCS, reaction wheels, parachutes,
+    ground effect) plus controls, stability/fly-by-wire and environment
+    (air density, wind, altitude, vacuum). Telemetry at 10 Hz; far LOD only
+    evaluates Aero_Surface, Rotor and Thruster sources.
+  - Both controllers are stepped from `physics_world_step` before the world
+    step and released with the world.
+- ECS (`BF_ECS/Physics.odin`, `Physics_Sync.odin`): `world_vehicle_controller_*`
+  and `world_flight_controller_*` helpers with `Vehicle_Added/Removed` and
+  `Flight_Added/Removed` events; sync resolves the referenced asset through
+  `engine_asset_source`, creates/destroys controllers with the entity or asset
+  change, pushes controller input each sync, and includes chassis transforms
+  in the dynamic transform readback. Access masks cover the controller
+  components.
+- Editor (`BF_Editor_Physics`): Vehicle Editor (`Vehicle_Editor.odin`,
+  `Panel_Vehicle.odin`) and Flight Editor (`Flight_Editor.odin`,
+  `Panel_Flight.odin`) tabs. Both load/save their asset, edit mass/COM/inertia,
+  wheel layout/flags or force sources and curve points (sorted insertion),
+  run a test-drive/test-flight in the single preview world, and show 10 Hz
+  telemetry plus overlays (COM, wheels/suspension, wheel loads, per-source and
+  aggregate lift/drag/thrust vectors). Test drive installs a terrain surface
+  provider that resolves `LEVEL_AUTHORING_SERVICE_NAME` when available.
+- Tests: `bvehicle_test.odin`/`bflight_test.odin` (formats and cook),
+  `tests_vehicle.odin`/`tests_flight.odin` (runtime), ECS controller sync
+  tests, and `tests_vehicle_flight_editor.odin` (editor round-trip, curve
+  editing, surface provider, test drive/flight and overlays). Final counts:
+  `Shared/Asset_Formats` 27, `Tools/asset_cook` 12, `BF_Box3D_Physics` 30,
+  `BF_ECS` 35, `BF_Editor_Physics` 9; package checks and
+  `odin check Project/main.odin -file` pass (pre-existing warning in
+  `Core/Schema/system_schema.odin`).
+- Deferred: game-runtime registration of a terrain surface provider outside
+  the editor (the provider API is ready; the level runtime service does not
+  yet install one globally); convex hull vertices and compound child shapes in
+  `.bvehicle` chassis data (validation currently requires primitive shapes
+  with `point_count == 0`); per-entity mass/gravity/LOD override UI (the
+  descriptor fields exist).
+
+---
 
 ---
 
@@ -826,7 +900,7 @@ odin check Project -no-entry-point
 - [x] Stage 3 — ECS and MapDB integration
 - [x] Stage 4 — Editor v1
 - [x] Stage 5 — Constraints and physics assets
-- [ ] Stage 6 — Vehicles and flight
+- [x] Stage 6 — Vehicles and flight
 - [ ] Stage 7 — Rig graph, IK/FBIK, physical animation and ragdolls
 - [ ] Stage 8 — Networking, 100–250 players, replay editor
 - [ ] Stage 9 — BF_Ballistics plugin

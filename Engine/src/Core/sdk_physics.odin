@@ -14,7 +14,7 @@ import mth "BF_Math"
 PHYSICS_SERVICE_NAME    :: "BF_Box3D_Physics.World"
 // Bumped whenever fields are appended to Physics_Service_ABI. The existing
 // field order is frozen; new entries always go at the end.
-PHYSICS_SERVICE_VERSION :: u32(3)
+PHYSICS_SERVICE_VERSION :: u32(4)
 
 // P0 data-layout and collision caps. These are shared with the cook and editor.
 PHYSICS_MAX_SHAPES_PER_BODY      :: 8
@@ -24,6 +24,17 @@ PHYSICS_MAX_BODIES               :: 65536
 PHYSICS_STATIC_GROUP_CELL_SIZE   :: f32(32)
 PHYSICS_COMMAND_RING_CAPACITY    :: 1024
 PHYSICS_EVENT_RING_CAPACITY      :: 1024
+
+// Stage 6 controller caps and telemetry cadence.
+PHYSICS_MAX_VEHICLE_WHEELS     :: 8
+PHYSICS_MAX_FLIGHT_SOURCES     :: 32
+PHYSICS_MAX_FLIGHT_CURVE_POINTS :: 256
+PHYSICS_VEHICLE_TELEMETRY_HZ   :: f32(10)
+PHYSICS_FLIGHT_TELEMETRY_HZ    :: f32(10)
+PHYSICS_VEHICLE_LOD_NEAR       :: f32(60)
+PHYSICS_VEHICLE_LOD_FAR        :: f32(140)
+PHYSICS_FLIGHT_LOD_NEAR        :: f32(120)
+PHYSICS_FLIGHT_LOD_FAR         :: f32(300)
 
 Physics_Static_Collision_Policy :: enum u8 {
 	Per_Entity = 0,
@@ -675,6 +686,16 @@ move_and_slide: proc(
 	) -> Physics_Body_Handle,
 	rig_joint_at: proc(rig: Physics_Rig_Handle, index: u32) -> Physics_Joint_Handle,
 	rig_body_for_bone: proc(rig: Physics_Rig_Handle, bone_index: i32) -> Physics_Body_Handle,
+
+	// Stage 6 vehicles and flight (append-only).
+	vehicle_create: proc(desc: ^Physics_Vehicle_Desc) -> (Physics_Vehicle_Handle, Physics_Service_Result),
+	vehicle_destroy: proc(vehicle: Physics_Vehicle_Handle),
+	vehicle_set_input: proc(vehicle: Physics_Vehicle_Handle, input: Physics_Vehicle_Input),
+	vehicle_telemetry: proc(vehicle: Physics_Vehicle_Handle, out: ^Physics_Vehicle_Telemetry) -> bool,
+	flight_create: proc(desc: ^Physics_Flight_Desc) -> (Physics_Flight_Handle, Physics_Service_Result),
+	flight_destroy: proc(flight: Physics_Flight_Handle),
+	flight_set_input: proc(flight: Physics_Flight_Handle, input: Physics_Flight_Input),
+	flight_telemetry: proc(flight: Physics_Flight_Handle, out: ^Physics_Flight_Telemetry) -> bool,
 }
 
 @(private)
@@ -1626,4 +1647,177 @@ engine_physics_rig_body_for_bone :: proc(
 	svc := physics_service()
 	if svc == nil || svc.rig_body_for_bone == nil do return PHYSICS_BODY_HANDLE_INVALID
 	return svc.rig_body_for_bone(rig, bone_index)
+}
+
+// --- Stage 6 vehicles and flight -------------------------------------------
+
+// Physics_Vehicle_Desc spawns a vehicle from a `.bvehicle` asset. `mass_override`
+// and `gravity_scale` are optional per-instance overrides (0 = asset value).
+Physics_Vehicle_Desc :: struct {
+	asset_source:  string,
+	entity:        Entity_Handle,
+	position:      mth.Vec3,
+	rotation:      quaternion128,
+	user:          rawptr,
+	mass_override: f32,
+	gravity_scale: f32,
+	lod:           u32,
+}
+
+Physics_Vehicle_Wheel_Telemetry :: struct {
+	contact:           bool,
+	position:          mth.Vec3,
+	normal:            mth.Vec3,
+	load:              f32,
+	suspension_travel: f32,
+	slip_ratio:        f32,
+	slip_angle:        f32,
+	angular_speed:     f32,
+	friction_scale:    f32,
+	softness:          f32,
+	sinkage:           f32,
+	surface_material:  u32,
+}
+
+Physics_Vehicle_Telemetry :: struct {
+	body:            Physics_Body_Handle,
+	position:        mth.Vec3,
+	rotation:        quaternion128,
+	linear_velocity: mth.Vec3,
+	angular_velocity: mth.Vec3,
+	speed:           f32,
+	rpm:             f32,
+	gear:            i32,
+	gear_count:      u32,
+	throttle:        f32,
+	brake:           f32,
+	steering:        f32,
+	wheel_count:     u32,
+	wheels:          [PHYSICS_MAX_VEHICLE_WHEELS]Physics_Vehicle_Wheel_Telemetry,
+	mass:            f32,
+	center_of_mass:  mth.Vec3,
+	inertia:         [9]f32,
+	weight_front:    f32,
+	weight_rear:     f32,
+	lod:             u32,
+	sampled_tick:    u64,
+}
+
+// Physics_Flight_Desc spawns a flight model from a `.bflight` asset.
+Physics_Flight_Desc :: struct {
+	asset_source:  string,
+	entity:        Entity_Handle,
+	position:      mth.Vec3,
+	rotation:      quaternion128,
+	user:          rawptr,
+	mass_override: f32,
+	gravity_scale: f32,
+	lod:           u32,
+}
+
+Physics_Flight_Telemetry :: struct {
+	body:             Physics_Body_Handle,
+	position:         mth.Vec3,
+	rotation:         quaternion128,
+	linear_velocity:  mth.Vec3,
+	angular_velocity: mth.Vec3,
+	airspeed:         f32,
+	aoa:              f32,
+	sideslip:         f32,
+	stall_fraction:   f32,
+	lift:             mth.Vec3,
+	drag:             mth.Vec3,
+	thrust:           mth.Vec3,
+	rotor_rpm:        f32,
+	rotor_torque:     f32,
+	rcs_authority:    f32,
+	control_pitch:    f32,
+	control_roll:     f32,
+	control_yaw:      f32,
+	control_throttle: f32,
+	source_count:     u32,
+	source_forces:    [PHYSICS_MAX_FLIGHT_SOURCES]mth.Vec3,
+	flight_class:     u8,
+	mass:             f32,
+	inertia:          [9]f32,
+	lod:              u32,
+	sampled_tick:     u64,
+}
+
+engine_physics_vehicle_create :: proc(
+	desc: ^Physics_Vehicle_Desc,
+) -> (Physics_Vehicle_Handle, Physics_Service_Result) {
+	svc := physics_service()
+	if svc == nil || svc.vehicle_create == nil {
+		return PHYSICS_VEHICLE_HANDLE_INVALID, Physics_Service_Result {
+			error = .Service_Missing,
+			message = "BF_Box3D_Physics.World not registered",
+		}
+	}
+	if desc == nil || len(desc.asset_source) == 0 {
+		return PHYSICS_VEHICLE_HANDLE_INVALID, Physics_Service_Result{error = .Invalid_Argument}
+	}
+	return svc.vehicle_create(desc)
+}
+
+engine_physics_vehicle_destroy :: proc(vehicle: Physics_Vehicle_Handle) {
+	svc := physics_service()
+	if svc == nil || svc.vehicle_destroy == nil do return
+	svc.vehicle_destroy(vehicle)
+}
+
+engine_physics_vehicle_set_input :: proc(vehicle: Physics_Vehicle_Handle, input: Physics_Vehicle_Input) {
+	svc := physics_service()
+	if svc == nil || svc.vehicle_set_input == nil do return
+	svc.vehicle_set_input(vehicle, input)
+}
+
+engine_physics_vehicle_telemetry :: proc(
+	vehicle: Physics_Vehicle_Handle,
+	out: ^Physics_Vehicle_Telemetry,
+) -> bool {
+	if out == nil do return false
+	out^ = {}
+	svc := physics_service()
+	if svc == nil || svc.vehicle_telemetry == nil do return false
+	return svc.vehicle_telemetry(vehicle, out)
+}
+
+engine_physics_flight_create :: proc(
+	desc: ^Physics_Flight_Desc,
+) -> (Physics_Flight_Handle, Physics_Service_Result) {
+	svc := physics_service()
+	if svc == nil || svc.flight_create == nil {
+		return PHYSICS_FLIGHT_HANDLE_INVALID, Physics_Service_Result {
+			error = .Service_Missing,
+			message = "BF_Box3D_Physics.World not registered",
+		}
+	}
+	if desc == nil || len(desc.asset_source) == 0 {
+		return PHYSICS_FLIGHT_HANDLE_INVALID, Physics_Service_Result{error = .Invalid_Argument}
+	}
+	return svc.flight_create(desc)
+}
+
+engine_physics_flight_destroy :: proc(flight: Physics_Flight_Handle) {
+	svc := physics_service()
+	if svc == nil || svc.flight_destroy == nil do return
+	svc.flight_destroy(flight)
+}
+
+engine_physics_flight_set_input :: proc(flight: Physics_Flight_Handle, input: Physics_Flight_Input) {
+	svc := physics_service()
+	if svc == nil || svc.flight_set_input == nil do return
+	svc.flight_set_input(flight, input)
+}
+
+engine_physics_flight_telemetry :: proc(
+	flight: Physics_Flight_Handle,
+	out: ^Physics_Flight_Telemetry,
+) -> bool {
+	if out == nil do return false
+	out^ = {}
+	svc := physics_service()
+	if svc == nil || svc.flight_telemetry == nil do return false
+	return svc.flight_telemetry(flight, out)
 }

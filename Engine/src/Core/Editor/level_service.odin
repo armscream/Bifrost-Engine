@@ -1,7 +1,9 @@
 package Editor
 
+import Core ".."
+
 LEVEL_AUTHORING_SERVICE_NAME :: "BF_Editor_Level.Authoring"
-LEVEL_AUTHORING_SERVICE_VERSION :: u32(2)
+LEVEL_AUTHORING_SERVICE_VERSION :: u32(3)
 
 Level_Object_ID :: distinct u128
 
@@ -59,4 +61,8 @@ Level_Service_ABI :: struct {
 	shared_session_stop:     proc(instance: rawptr) -> bool,
 	shared_session_sync_now: proc(instance: rawptr) -> bool,
 	shared_session_status:   proc(instance: rawptr, out: ^Shared_Session_Status) -> bool,
+
+	// terrain_surface_at returns the physics surface response at world XZ from
+	// the authored splat layer and its terrain surface rule (v3, append-only).
+	terrain_surface_at: proc(instance: rawptr, x, z: f32, out: ^Core.Physics_Surface_Sample) -> bool,
 }

@@ -29,6 +29,8 @@ Asset_Type :: enum u8 {
 	World,
 	PCG_Graph,
 	Physics_Asset,
+	Vehicle_Asset,
+	Flight_Asset,
 }
 
 Model_Asset :: struct {

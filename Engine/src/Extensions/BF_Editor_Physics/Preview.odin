@@ -133,6 +133,8 @@ physics_editor_preview_build_bodies :: proc() {
 
 physics_editor_preview_enter :: proc() -> bool {
 	physics_asset_test_stop()
+	physics_vehicle_test_stop()
+	physics_flight_test_stop()
 	desc := physics_editor_preview_desc()
 	if Core.engine_physics_world_reset(&desc).error != .None {
 		physics_editor_log("[BF_Editor_Physics] preview: physics world reset failed\n", true)

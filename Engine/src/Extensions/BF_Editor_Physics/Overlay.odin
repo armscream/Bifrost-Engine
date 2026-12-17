@@ -443,7 +443,8 @@ physics_overlay_build_preview :: proc(builder: ^Physics_Overlay_Builder) {
 
 @(private)
 physics_overlay_sync :: proc() {
-	visible := (EXT.built && physics_ui_panel_shown()) || physics_asset_panel_shown()
+	visible := (EXT.built && physics_ui_panel_shown()) || physics_asset_panel_shown() ||
+		physics_vehicle_ui_shown() || physics_flight_ui_shown()
 	if visible && EXT.ep != nil && EXT.ep.viewport_active != nil {
 		visible = EXT.ep.viewport_active(EXT.ep.instance)
 	}
@@ -465,11 +466,13 @@ physics_overlay_sync :: proc() {
 	}
 	if EXT.preview_active || EXT.asset_test_active {
 		physics_overlay_build_preview(&builder)
-	} else {
+	} else if !EXT.vehicle_test_active && !EXT.flight_test_active {
 		physics_overlay_build_authored(
 			&builder, EXT.selected_entity, EXT.has_selected, EXT.selected_shape,
 		)
 	}
+	if EXT.vehicle_test_active do physics_vehicle_overlay_draw(&builder)
+	if EXT.flight_test_active do physics_flight_overlay_draw(&builder)
 	EXT.overlay_count = builder.count
 	if builder.count > 0 {
 		if r := EXT.renderer; r != nil && r.overlay_layer_lines_set != nil {

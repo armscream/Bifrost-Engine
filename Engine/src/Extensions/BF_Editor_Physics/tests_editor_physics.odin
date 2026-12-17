@@ -13,7 +13,7 @@ import mth "../../Core/BF_Math"
 import formats "../../Shared/Asset_Formats"
 import Physics "../../Modules/BF_Box3D_Physics"
 
-@(private = "file")
+@(private)
 PHYSICS_EDITOR_TEST_LOCK: sync.Mutex
 
 @(private = "file")
@@ -72,7 +72,7 @@ TEST_STATE :: struct {
 @(private = "file")
 TEST_STATE_VALUE: TEST_STATE
 
-@(private = "file")
+@(private)
 TEST_REGISTRY: Core.Service_Registry
 
 @(private = "file")
@@ -452,7 +452,7 @@ fake_log :: proc "c" (instance: rawptr, text: CoreEditor.Editor_String) {
 
 // --- Test lifecycle --------------------------------------------------------
 
-@(private = "file")
+@(private)
 test_setup :: proc(t: ^testing.T) -> bool {
 	state := &TEST_STATE_VALUE
 	// Release leftovers from any failed prior test.
@@ -548,7 +548,7 @@ test_setup :: proc(t: ^testing.T) -> bool {
 	return true
 }
 
-@(private = "file")
+@(private)
 test_teardown :: proc() {
 	state := &TEST_STATE_VALUE
 	if EXT.ep != nil && EXT.ep.drop_external_commands != nil {
