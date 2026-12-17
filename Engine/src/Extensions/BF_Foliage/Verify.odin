@@ -4,6 +4,7 @@
 package BF_Foliage
 
 import "core:fmt"
+import "core:math"
 import "core:mem"
 import "core:os"
 import "core:strings"
@@ -45,11 +46,17 @@ foliage_verify_failf :: proc(state: ^Foliage_Verify_State, format: string, args:
 }
 
 @(private)
+foliage_verify_finite :: proc(value: f32) -> bool {
+	return !math.is_nan(value) && abs(value) <= 1e30
+}
+
+@(private)
 foliage_verify_check_model :: proc(
 	state: ^Foliage_Verify_State,
 	species: ^Foliage_Species,
 	result: ^Foliage_Bake_Result,
 	model_path, mesh_path, expected_part, expected_mesh_source, expected_skeleton_source: string,
+	expected_nodes: int,
 ) -> bool {
 	if state.failed do return false
 	if len(model_path) == 0 || len(mesh_path) == 0 {
@@ -93,6 +100,57 @@ foliage_verify_check_model :: proc(
 	if formats.bmodel_provenance_part(&view) != expected_part {
 		foliage_verify_failf(state, "model %q has unexpected provenance part", model_path)
 		return false
+	}
+	if expected_nodes >= 0 && len(view.nodes) != expected_nodes {
+		foliage_verify_failf(
+			state, "model %q has %d socket nodes, expected %d",
+			model_path, len(view.nodes), expected_nodes,
+		)
+		return false
+	}
+	if int(result.socket_count) < len(view.nodes) {
+		foliage_verify_failf(
+			state, "model %q has %d socket nodes, bake generated only %d sockets",
+			model_path, len(view.nodes), result.socket_count,
+		)
+		return false
+	}
+	if len(view.nodes) > FOLIAGE_MAX_SOCKETS {
+		foliage_verify_failf(state, "model %q has too many socket nodes", model_path)
+		return false
+	}
+	if len(view.nodes) > 0 {
+		names := make(map[string]bool, len(view.nodes), state.allocator)
+		defer delete(names)
+		for node, node_index in view.nodes {
+			name := formats.bmodel_node_name(&view, node_index)
+			if len(name) == 0 {
+				foliage_verify_failf(state, "model %q socket node %d has no name", model_path, node_index)
+				return false
+			}
+			if _, exists := names[name]; exists {
+				foliage_verify_failf(state, "model %q has duplicate socket node %q", model_path, name)
+				return false
+			}
+			names[name] = true
+			if node.parent != formats.BMODEL_NODE_ROOT && int(node.parent) >= node_index {
+				foliage_verify_failf(state, "model %q socket node %d has an invalid parent", model_path, node_index)
+				return false
+			}
+			for axis in 0 ..< 3 {
+				if !foliage_verify_finite(node.position[axis]) ||
+				   !foliage_verify_finite(node.scale[axis]) || node.scale[axis] == 0 {
+					foliage_verify_failf(state, "model %q socket node %d has an invalid transform", model_path, node_index)
+					return false
+				}
+			}
+			root := node.rotation[0] * node.rotation[0] + node.rotation[1] * node.rotation[1] +
+				node.rotation[2] * node.rotation[2] + node.rotation[3] * node.rotation[3]
+			if !foliage_verify_finite(root) || !(root > 1e-6) {
+				foliage_verify_failf(state, "model %q socket node %d has an invalid rotation", model_path, node_index)
+				return false
+			}
+		}
 	}
 	if prov.generator_version != species.generator_version ||
 	   prov.schema_version != species.schema_version ||
@@ -334,7 +392,7 @@ foliage_verify_bake_outputs :: proc(
 		} else if !foliage_verify_check_model(
 			&state, species, result,
 			result.trunk_model_path, result.trunk_mesh_path,
-			"trunk", result.trunk_mesh_source, result.skeleton_source,
+			"trunk", result.trunk_mesh_source, result.skeleton_source, -1,
 		) {
 			// failure message recorded
 		}
@@ -347,7 +405,7 @@ foliage_verify_bake_outputs :: proc(
 				_ = foliage_verify_check_model(
 					&state, species, result,
 					result.branch_model_path, result.branch_mesh_path,
-					"branch", result.branch_mesh_source, result.skeleton_source,
+					"branch", result.branch_mesh_source, result.skeleton_source, -1,
 				)
 			}
 		}
@@ -355,7 +413,7 @@ foliage_verify_bake_outputs :: proc(
 		_ = foliage_verify_check_model(
 			&state, species, result,
 			result.model_path, result.mesh_path,
-			"combined", result.mesh_source, result.skeleton_source,
+			"combined", result.mesh_source, result.skeleton_source, result.socket_count,
 		)
 	}
 	if !state.failed {

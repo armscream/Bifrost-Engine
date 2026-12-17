@@ -27,6 +27,9 @@ Foliage_Bake_Result :: struct {
 	lod_count:        int,
 	material_count:   int,
 	joint_count:      int,
+	socket_count:     int,
+	modular_attached: int,
+	modular_fallback: int,
 
 	// Split trunk/branch output fields. Reused parts leave the path fields empty
 	// and record the referenced asset source in trunk_reuse_source/branch_reuse_source.
@@ -393,6 +396,48 @@ foliage_bake_fill_result_paths :: proc(
 	if len(skeleton_source) > 0 do result.skeleton_source = strings.clone(skeleton_source, allocator)
 }
 
+@(private)
+foliage_cook_model_nodes :: proc(
+	sockets: []Foliage_Socket,
+	skeleton: ^Foliage_Skeleton,
+	part: Foliage_Part,
+	allocator: mem.Allocator,
+) -> [dynamic]cook.Cook_Model_Node {
+	if len(sockets) == 0 do return nil
+	nodes := make([dynamic]cook.Cook_Model_Node, 0, len(sockets), allocator)
+	if part == .Combined {
+		for &socket in sockets {
+			append(&nodes, cook.Cook_Model_Node {
+				name     = socket.name,
+				parent   = cook.COOK_NODE_ROOT,
+				position = socket.position,
+				rotation = socket.rotation,
+				scale    = socket.scale,
+			})
+		}
+	} else if skeleton != nil {
+		kinds := make(map[u64]Foliage_Segment_Kind, len(skeleton.segments), allocator)
+		defer delete(kinds)
+		for &seg in skeleton.segments do kinds[seg.id] = seg.kind
+		for &socket in sockets {
+			kind, found := kinds[socket.owner_segment_id]
+			if !found || !foliage_part_includes_segment(part, kind) do continue
+			append(&nodes, cook.Cook_Model_Node {
+				name     = socket.name,
+				parent   = cook.COOK_NODE_ROOT,
+				position = socket.position,
+				rotation = socket.rotation,
+				scale    = socket.scale,
+			})
+		}
+	}
+	if len(nodes) == 0 {
+		delete(nodes)
+		return nil
+	}
+	return nodes
+}
+
 foliage_cook_bake :: proc(
 	species: ^Foliage_Species,
 	generation: ^Foliage_Generation,
@@ -508,6 +553,10 @@ foliage_cook_bake :: proc(
 		return result
 	}
 	provenance := foliage_model_provenance(species, "combined")
+	nodes := foliage_cook_model_nodes(
+		generation.sockets[:], &generation.skeleton, .Combined, allocator,
+	)
+	defer if nodes != nil do delete(nodes)
 	model_ok, model_msg := cook.cook_write_bmodel(
 		model_path,
 		model_name_effective,
@@ -516,7 +565,7 @@ foliage_cook_bake :: proc(
 		model_meshes[:],
 		skeleton_ref,
 		"",
-		nil,
+		nodes[:],
 		&provenance,
 	)
 	if !model_ok {
@@ -530,6 +579,9 @@ foliage_cook_bake :: proc(
 	result.lod_count = lod_limit
 	result.material_count = len(model_meshes)
 	result.joint_count = rig.joint_count
+	result.socket_count = len(generation.sockets)
+	result.modular_attached = generation.stats.modular_attached
+	result.modular_fallback = generation.stats.modular_fallback
 	result.message = strings.clone("ok", allocator)
 	foliage_bake_fill_result_paths(
 		&result, mesh_path, model_path, skeleton_path, animation_path,
@@ -558,6 +610,7 @@ foliage_part_cook_result_destroy :: proc(part: ^Foliage_Part_Cook_Result, alloca
 foliage_cook_write_part :: proc(
 	species: ^Foliage_Species,
 	generation: ^Foliage_Generation,
+	part: Foliage_Part,
 	skinned: bool,
 	rig: ^Foliage_Rig,
 	lod_limit: int,
@@ -605,6 +658,8 @@ foliage_cook_write_part :: proc(
 		result.message = strings.clone(write.message, allocator)
 		return result
 	}
+	nodes := foliage_cook_model_nodes(generation.sockets[:], &generation.skeleton, part, allocator)
+	defer if nodes != nil do delete(nodes)
 	model_ok, model_msg := cook.cook_write_bmodel(
 		model_path,
 		model_name,
@@ -613,7 +668,7 @@ foliage_cook_write_part :: proc(
 		model_meshes[:],
 		skeleton_ref,
 		"",
-		nil,
+		nodes[:],
 		provenance,
 	)
 	if !model_ok {
@@ -639,6 +694,7 @@ foliage_cook_bake_split :: proc(
 	model_name, trunk_mesh_source, branch_mesh_source, skeleton_source: string,
 	allocator: mem.Allocator = context.allocator,
 	cancel: ^b32 = nil,
+	asset_root: string = "",
 ) -> Foliage_Bake_Result {
 	result: Foliage_Bake_Result
 	old_allocator := context.allocator
@@ -726,7 +782,7 @@ foliage_cook_bake_split :: proc(
 			foliage_cook_set_error(&result, "cancelled", allocator)
 			return result
 		}
-		part_generation := foliage_generate_part(species, .Trunk, allocator, cancel)
+		part_generation := foliage_generate_part_with_root(species, .Trunk, asset_root, allocator, cancel)
 		defer foliage_generation_free(&part_generation, allocator)
 		if foliage_generation_cancelled(cancel) {
 			foliage_cook_set_error(&result, "cancelled", allocator)
@@ -736,7 +792,7 @@ foliage_cook_bake_split :: proc(
 		part_name := fmt.bprintf(name_buf[:], "%s_trunk", model_name_effective)
 		trunk_provenance := foliage_model_provenance(species, "trunk")
 		part := foliage_cook_write_part(
-			species, &part_generation, skinned, &rig, lod_limit,
+			species, &part_generation, .Trunk, skinned, &rig, lod_limit,
 			trunk_mesh_path, trunk_model_path, part_name, trunk_mesh_source, skeleton_ref,
 			&trunk_provenance, ap, allocator, cancel,
 		)
@@ -761,7 +817,7 @@ foliage_cook_bake_split :: proc(
 			foliage_cook_set_error(&result, "cancelled", allocator)
 			return result
 		}
-		part_generation := foliage_generate_part(species, .Branch, allocator, cancel)
+		part_generation := foliage_generate_part_with_root(species, .Branch, asset_root, allocator, cancel)
 		defer foliage_generation_free(&part_generation, allocator)
 		if foliage_generation_cancelled(cancel) {
 			foliage_cook_set_error(&result, "cancelled", allocator)
@@ -771,7 +827,7 @@ foliage_cook_bake_split :: proc(
 		part_name := fmt.bprintf(name_buf[:], "%s_branch", model_name_effective)
 		branch_provenance := foliage_model_provenance(species, "branch")
 		part := foliage_cook_write_part(
-			species, &part_generation, skinned, &rig, lod_limit,
+			species, &part_generation, .Branch, skinned, &rig, lod_limit,
 			branch_mesh_path, branch_model_path, part_name, branch_mesh_source, skeleton_ref,
 			&branch_provenance, ap, allocator, cancel,
 		)
@@ -794,6 +850,9 @@ foliage_cook_bake_split :: proc(
 	result.ok = true
 	result.lod_count = lod_limit
 	result.joint_count = rig.joint_count
+	result.socket_count = len(generation.sockets)
+	result.modular_attached = generation.stats.modular_attached
+	result.modular_fallback = generation.stats.modular_fallback
 	if len(skeleton_ref) > 0 do result.skeleton_source = strings.clone(skeleton_ref, allocator)
 	result.message = strings.clone("ok", allocator)
 	if len(skeleton_path) > 0 do result.skeleton_path = strings.clone(skeleton_path, allocator)

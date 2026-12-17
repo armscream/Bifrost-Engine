@@ -9,7 +9,7 @@ import "core:strings"
 import Core "../../Core"
 import CoreEditor "../../Core/Editor"
 
-FOLIAGE_SPECIES_SCHEMA_VERSION :: u32(2)
+FOLIAGE_SPECIES_SCHEMA_VERSION :: u32(3)
 FOLIAGE_GENERATOR_VERSION :: u32(1)
 FOLIAGE_MAX_VARIANTS :: 8
 
@@ -209,6 +209,9 @@ foliage_species_migrate :: proc(species: ^Foliage_Species, from_version: u32) ->
 	if from_version < 2 {
 		species.variation = foliage_default_variation()
 	}
+	if from_version < 3 {
+		species.modular = {}
+	}
 	species.schema_version = FOLIAGE_SPECIES_SCHEMA_VERSION
 	return true
 }
@@ -281,6 +284,7 @@ Foliage_Species :: struct {
 	branches:          Foliage_Branches,
 	foliage:           Foliage_Leaves,
 	parts:             Foliage_Parts,
+	modular:           Foliage_Modular,
 	variation:         Foliage_Variation,
 	materials:         []Foliage_Asset_Ref,
 	output:            Foliage_Output,
@@ -561,6 +565,11 @@ foliage_species_free :: proc(species: ^Foliage_Species, allocator: mem.Allocator
 	if len(species.output.material_source) > 0 do delete(species.output.material_source, allocator)
 	if len(species.parts.trunk_reuse.source) > 0 do delete(species.parts.trunk_reuse.source, allocator)
 	if len(species.parts.branch_reuse.source) > 0 do delete(species.parts.branch_reuse.source, allocator)
+	for &att in species.modular.attachments {
+		if len(att.socket_name) > 0 do delete(att.socket_name, allocator)
+		if len(att.asset.source) > 0 do delete(att.asset.source, allocator)
+	}
+	if species.modular.attachments != nil do delete(species.modular.attachments, allocator)
 	for &ref in species.materials {
 		if len(ref.source) > 0 do delete(ref.source, allocator)
 	}
@@ -580,6 +589,7 @@ foliage_species_clone :: proc(
 	out.output.material_source = ""
 	out.parts.trunk_reuse.source = ""
 	out.parts.branch_reuse.source = ""
+	out.modular.attachments = nil
 	out.materials = nil
 	if len(src.name) > 0 do out.name = strings.clone(src.name, allocator)
 	if len(src.output.name) > 0 do out.output.name = strings.clone(src.output.name, allocator)
@@ -591,6 +601,19 @@ foliage_species_clone :: proc(
 	}
 	if len(src.parts.branch_reuse.source) > 0 {
 		out.parts.branch_reuse.source = strings.clone(src.parts.branch_reuse.source, allocator)
+	}
+	if len(src.modular.attachments) > 0 {
+		attachments := make([]Foliage_Modular_Attachment, len(src.modular.attachments), allocator)
+		for att, i in src.modular.attachments {
+			attachments[i] = att
+			if len(att.socket_name) > 0 {
+				attachments[i].socket_name = strings.clone(att.socket_name, allocator)
+			}
+			if len(att.asset.source) > 0 {
+				attachments[i].asset.source = strings.clone(att.asset.source, allocator)
+			}
+		}
+		out.modular.attachments = attachments
 	}
 	if len(src.materials) > 0 {
 		refs := make([]Foliage_Asset_Ref, len(src.materials), allocator)
@@ -810,6 +833,35 @@ foliage_species_validate :: proc(
 	}
 	if len(species.parts.branch_reuse.source) > 0 && species.parts.branch_reuse.kind != .Model {
 		foliage_validation_add(&validation, .Warning, "branch reuse should reference a model asset", allocator)
+	}
+	if len(species.modular.attachments) > FOLIAGE_MAX_MODULAR_ASSETS {
+		foliage_validation_add(
+			&validation, .Error,
+			fmt.tprintf("too many modular attachments (max %d)", FOLIAGE_MAX_MODULAR_ASSETS), allocator,
+		)
+	}
+	for &att, i in species.modular.attachments {
+		if int(att.socket_kind) >= FOLIAGE_SOCKET_KIND_COUNT {
+			foliage_validation_add(
+				&validation, .Error, fmt.tprintf("modular attachment %d has an unknown socket kind", i), allocator,
+			)
+		}
+		if len(att.asset.source) == 0 {
+			foliage_validation_add(
+				&validation, .Warning,
+				fmt.tprintf("modular attachment %d has no asset source; procedural fallback is used", i),
+				allocator,
+			)
+		} else if att.asset.kind != .Model {
+			foliage_validation_add(
+				&validation, .Warning, fmt.tprintf("modular attachment %d should reference a model asset", i), allocator,
+			)
+		}
+		if !(att.scale > 0 && att.scale <= 1000) {
+			foliage_validation_add(
+				&validation, .Warning, fmt.tprintf("modular attachment %d scale will be clamped to 1", i), allocator,
+			)
+		}
 	}
 	return validation
 }

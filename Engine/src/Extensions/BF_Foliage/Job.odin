@@ -8,6 +8,7 @@ import "core:fmt"
 import "core:mem"
 import "core:os"
 import "core:path/filepath"
+import "core:strings"
 import "core:sync"
 import "core:time"
 
@@ -46,6 +47,7 @@ Foliage_Job :: struct {
 	request_id:      u64,
 	variant_active:  bool,
 	variant_index:   u32,
+	asset_root:      string, // owned; resolves modular attachment sources
 	species:         Foliage_Species, // owned heap snapshot
 	bake:            Foliage_Bake_Context,
 	generation:      Foliage_Generation,
@@ -61,6 +63,7 @@ Foliage_Pending_Preview :: struct {
 	request_id:     u64,
 	variant_active: bool,
 	variant_index:  u32,
+	asset_root:     string, // owned
 	species:        Foliage_Species, // owned heap snapshot
 }
 
@@ -191,6 +194,7 @@ foliage_job_reset :: proc(job: ^Foliage_Job) {
 	if job == nil do return
 	allocator := runtime.heap_allocator()
 	foliage_species_free(&job.species, allocator)
+	if len(job.asset_root) > 0 do delete(job.asset_root, allocator)
 	foliage_bake_context_free(&job.bake, allocator)
 	foliage_generation_free(&job.generation, allocator)
 	foliage_bake_result_free(&job.bake_result, allocator)
@@ -211,10 +215,10 @@ foliage_job_execute :: proc(job: ^Foliage_Job) {
 	cancel := &job.editor.cancel
 	switch job.kind {
 	case .Generate:
-		job.generation = foliage_generate(&job.species, allocator, cancel)
+		job.generation = foliage_generate_with_root(&job.species, job.asset_root, allocator, cancel)
 		job.have_generation = true
 	case .Bake:
-		job.generation = foliage_generate(&job.species, allocator, cancel)
+		job.generation = foliage_generate_with_root(&job.species, job.asset_root, allocator, cancel)
 		job.have_generation = true
 		if job.generation.cancelled || foliage_generation_cancelled(cancel) {
 			job.cancelled = true
@@ -230,7 +234,7 @@ foliage_job_execute :: proc(job: ^Foliage_Job) {
 				job.bake.stem,
 				job.bake.trunk_mesh_source, job.bake.branch_mesh_source,
 				job.bake.skeleton_source,
-				allocator, cancel,
+				allocator, cancel, job.asset_root,
 			)
 			job.have_bake = true
 			if job.bake_result.message == "cancelled" do job.cancelled = true
@@ -294,7 +298,11 @@ foliage_job_stop :: proc(job: ^Foliage_Job, active: ^bool) {
 @(private)
 foliage_pending_preview_clear :: proc() {
 	if !FOLIAGE_JOBS.pending_preview.active do return
-	foliage_species_free(&FOLIAGE_JOBS.pending_preview.species, runtime.heap_allocator())
+	heap := runtime.heap_allocator()
+	foliage_species_free(&FOLIAGE_JOBS.pending_preview.species, heap)
+	if len(FOLIAGE_JOBS.pending_preview.asset_root) > 0 {
+		delete(FOLIAGE_JOBS.pending_preview.asset_root, heap)
+	}
 	FOLIAGE_JOBS.pending_preview = {}
 }
 
@@ -339,6 +347,7 @@ foliage_jobs_start_pending_preview :: proc() {
 	job.request_id = pending.request_id
 	job.variant_active = pending.variant_active
 	job.variant_index = pending.variant_index
+	job.asset_root = pending.asset_root
 	job.species = pending.species
 	job.generation = {}
 	job.have_generation = false
@@ -362,6 +371,7 @@ foliage_preview_request :: proc(
 	variant_active: bool,
 	variant_index: u32,
 	request_id: u64,
+	asset_root: string = "",
 ) {
 	if species == nil do return
 	allocator := runtime.heap_allocator()
@@ -372,6 +382,7 @@ foliage_preview_request :: proc(
 		request_id     = request_id,
 		variant_active = variant_active,
 		variant_index  = variant_index,
+		asset_root     = len(asset_root) > 0 ? strings.clone(asset_root, allocator) : "",
 		species        = snapshot,
 	}
 	if FOLIAGE_JOBS.preview_active {
@@ -399,6 +410,7 @@ foliage_bake_request :: proc(species: ^Foliage_Species, asset_root: string) -> b
 	job := &FOLIAGE_JOBS.bake
 	job.kind = .Bake
 	job.request_id = 0
+	job.asset_root = len(asset_root) > 0 ? strings.clone(asset_root, allocator) : ""
 	job.species = snapshot
 	job.bake = ctx
 	job.generation = {}

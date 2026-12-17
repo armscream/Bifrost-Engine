@@ -55,20 +55,24 @@ Foliage_Lod_Geometry :: struct {
 }
 
 Foliage_Generation_Stats :: struct {
-	segments:      int,
-	branches:      int,
-	roots:         int,
-	anchors:       int,
-	lod_vertices:  [FOLIAGE_MAX_LODS]int,
-	lod_triangles: [FOLIAGE_MAX_LODS]int,
-	memory_bytes:  int,
-	generation_ns: i64,
+	segments:         int,
+	branches:         int,
+	roots:            int,
+	anchors:          int,
+	sockets:          int,
+	modular_attached: int,
+	modular_fallback: int,
+	lod_vertices:     [FOLIAGE_MAX_LODS]int,
+	lod_triangles:    [FOLIAGE_MAX_LODS]int,
+	memory_bytes:     int,
+	generation_ns:    i64,
 }
 
 Foliage_Generation :: struct {
 	ok:                  bool,
 	cancelled:           bool,
 	skeleton:            Foliage_Skeleton,
+	sockets:             [dynamic]Foliage_Socket,
 	lods:                [dynamic]Foliage_Lod_Geometry,
 	bounds_min:          [3]f32,
 	bounds_max:          [3]f32,
@@ -76,6 +80,7 @@ Foliage_Generation :: struct {
 	truncated_segments:  bool,
 	truncated_branches:  bool,
 	truncated_leaves:    bool,
+	truncated_sockets:   bool,
 	truncated_vertices:  bool,
 	truncated_triangles: bool,
 }
@@ -100,6 +105,8 @@ foliage_generation_memory_bytes :: proc(generation: ^Foliage_Generation) -> int 
 	bytes := 0
 	bytes += cap(generation.skeleton.segments) * size_of(Foliage_Segment)
 	bytes += cap(generation.skeleton.anchors) * size_of(Foliage_Leaf_Anchor)
+	bytes += cap(generation.sockets) * size_of(Foliage_Socket)
+	for &socket in generation.sockets do bytes += len(socket.name)
 	bytes += cap(generation.lods) * size_of(Foliage_Lod_Geometry)
 	for &lod in generation.lods {
 		for &submesh in lod.submeshes {
@@ -116,6 +123,7 @@ foliage_generation_free :: proc(
 ) {
 	if generation == nil do return
 	foliage_skeleton_free(&generation.skeleton, allocator)
+	foliage_sockets_free(&generation.sockets, allocator)
 	for &lod in generation.lods {
 		for &submesh in lod.submeshes {
 			if submesh.vertices != nil do delete(submesh.vertices)
@@ -464,7 +472,19 @@ foliage_generate :: proc(
 	allocator: mem.Allocator = context.allocator,
 	cancel: ^b32 = nil,
 ) -> Foliage_Generation {
-	return foliage_generate_filtered(species, .Combined, allocator, cancel)
+	return foliage_generate_with_root(species, "", allocator, cancel)
+}
+
+// foliage_generate_with_root resolves asset-root-relative modular attachment
+// sources while generating. An empty root leaves modular bindings as
+// procedural fallbacks.
+foliage_generate_with_root :: proc(
+	species: ^Foliage_Species,
+	asset_root: string,
+	allocator: mem.Allocator = context.allocator,
+	cancel: ^b32 = nil,
+) -> Foliage_Generation {
+	return foliage_generate_filtered(species, .Combined, asset_root, allocator, cancel)
 }
 
 // foliage_generate_part builds the shared skeleton but keeps geometry for only
@@ -476,13 +496,24 @@ foliage_generate_part :: proc(
 	allocator: mem.Allocator = context.allocator,
 	cancel: ^b32 = nil,
 ) -> Foliage_Generation {
-	return foliage_generate_filtered(species, part, allocator, cancel)
+	return foliage_generate_filtered(species, part, "", allocator, cancel)
+}
+
+foliage_generate_part_with_root :: proc(
+	species: ^Foliage_Species,
+	part: Foliage_Part,
+	asset_root: string,
+	allocator: mem.Allocator = context.allocator,
+	cancel: ^b32 = nil,
+) -> Foliage_Generation {
+	return foliage_generate_filtered(species, part, asset_root, allocator, cancel)
 }
 
 @(private)
 foliage_generate_filtered :: proc(
 	species: ^Foliage_Species,
 	part: Foliage_Part,
+	asset_root: string,
 	allocator: mem.Allocator = context.allocator,
 	cancel: ^b32 = nil,
 ) -> Foliage_Generation {
@@ -506,6 +537,38 @@ foliage_generate_filtered :: proc(
 	generation.stats.branches = generation.skeleton.branch_count
 	generation.stats.roots = generation.skeleton.root_count
 	generation.stats.anchors = len(generation.skeleton.anchors)
+	generation.sockets, generation.truncated_sockets = foliage_sockets_build(
+		species, &generation.skeleton, allocator, cancel,
+	)
+	if foliage_generation_cancelled(cancel) {
+		foliage_generation_abort(&generation, allocator, start_time)
+		return generation
+	}
+	generation.stats.sockets = len(generation.sockets)
+
+	resolved_modular, modular_fallback := foliage_modular_resolve(
+		species, asset_root, allocator, cancel,
+	)
+	defer foliage_modular_resolved_free(&resolved_modular, allocator)
+	if foliage_generation_cancelled(cancel) {
+		foliage_generation_abort(&generation, allocator, start_time)
+		return generation
+	}
+	generation.stats.modular_fallback = modular_fallback
+
+	replaced_leaf_anchors: map[u64]bool
+	if len(resolved_modular) > 0 && len(generation.sockets) > 0 {
+		for &socket in generation.sockets {
+			if socket.kind != .Leaf_Cluster do continue
+			if foliage_modular_replace_anchor(resolved_modular[:], &socket) {
+				if replaced_leaf_anchors == nil {
+					replaced_leaf_anchors = make(map[u64]bool, len(generation.sockets), allocator)
+				}
+				replaced_leaf_anchors[socket.owner_anchor_id] = true
+			}
+		}
+	}
+	defer if replaced_leaf_anchors != nil do delete(replaced_leaf_anchors)
 
 	segment_kinds: map[u64]Foliage_Segment_Kind
 	if part != .Combined {
@@ -564,6 +627,9 @@ foliage_generate_filtered :: proc(
 				return generation
 			}
 			if anchor.depth > depth_limit do continue
+			if replaced_leaf_anchors != nil {
+				if _, replaced := replaced_leaf_anchors[anchor.id]; replaced do continue
+			}
 			if part != .Combined {
 				kind, found := segment_kinds[anchor.segment_id]
 				if !found || !foliage_part_includes_segment(part, kind) do continue
@@ -577,6 +643,31 @@ foliage_generate_filtered :: proc(
 				foliage_append_full_leaves(&builder, &anchor)
 			case .Cards, .Hybrid:
 				foliage_append_card_cluster(&builder, &anchor)
+			}
+		}
+
+		for &mesh in resolved_modular {
+			if foliage_generation_cancelled(cancel) {
+				foliage_generation_abort(&generation, allocator, start_time)
+				return generation
+			}
+			for &socket in generation.sockets {
+				if foliage_generation_cancelled(cancel) {
+					foliage_generation_abort(&generation, allocator, start_time)
+					return generation
+				}
+				if !foliage_modular_attachment_matches_socket(&mesh, &socket) do continue
+				if part != .Combined {
+					kind, found := segment_kinds[socket.owner_segment_id]
+					if !found || !foliage_part_includes_segment(part, kind) do continue
+				}
+				if socket.kind == .Leaf_Cluster && lod_index > 0 {
+					keep := f32(socket.owner_anchor_id & 0xFFFF) / 65535.0
+					if keep >= anchor_scale do continue
+				}
+				if foliage_modular_append_mesh(&builder, &mesh, &socket) {
+					if lod_index == 0 do generation.stats.modular_attached += 1
+				}
 			}
 		}
 

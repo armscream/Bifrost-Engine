@@ -24,6 +24,15 @@ foliage_provenance_mix_f32 :: proc(h: u64, value: f32) -> u64 {
 	return foliage_hash_combine(h, u64(transmute(u32)value))
 }
 
+@(private)
+foliage_provenance_mix_string :: proc(h: u64, value: string) -> u64 {
+	out := foliage_hash_combine(h, u64(len(value)))
+	for i in 0 ..< len(value) {
+		out = foliage_hash_combine(out, u64(value[i]) + u64(i & 0xFF) * 0x100)
+	}
+	return out
+}
+
 // foliage_species_parameters_hash fingerprints every generation parameter a
 // species resolves to. Any change to a parameter that feeds geometry or output
 // changes the hash; names, ids and unused material metadata do not.
@@ -92,6 +101,16 @@ foliage_species_parameters_hash :: proc(species: ^Foliage_Species) -> u64 {
 	h = foliage_provenance_mix_f32(h, species.collision.capsule_height)
 
 	h = foliage_provenance_mix_bool(h, species.parts.separate_trunk_branches)
+	h = foliage_provenance_mix_u32(h, u32(len(species.modular.attachments)))
+	for &att in species.modular.attachments {
+		h = foliage_provenance_mix_bool(h, att.enabled)
+		h = foliage_provenance_mix_u32(h, u32(att.socket_kind))
+		h = foliage_provenance_mix_string(h, att.socket_name)
+		h = foliage_provenance_mix_u32(h, u32(att.asset.kind))
+		h = foliage_provenance_mix_string(h, att.asset.source)
+		h = foliage_provenance_mix_bool(h, att.replace_procedural)
+		h = foliage_provenance_mix_f32(h, att.scale)
+	}
 	h = foliage_provenance_mix_u32(h, species.limits.max_depth)
 	h = foliage_provenance_mix_u32(h, species.limits.max_segments)
 	h = foliage_provenance_mix_u32(h, species.limits.max_branches)

@@ -4,14 +4,19 @@
 **Primary language:** Odin
 **Owner:** new `Engine/src/Extensions/BF_Foliage` extension
 **Consumes:** `BF_Editor`, `BF_UI`/CalcUI, `BF_GPU`, BF_DAG external jobs
-**Status:** current as of 2026-12-16. v1 scope is complete: Phases 0–7 and 9–10,
-the dedicated foliage editor viewport, docked multi-panel workspace, split trunk/branch
-output, variant comparison with parameter locks, `.bspecies` schema v2 migration,
-cancellable background generation/bake jobs, output provenance/runtime validation, PCG
-handoff documentation and visual regression goldens are landed. Phase 8 socket-driven
-modular attachment is deferred: the generator-owned split/reuse path is landed, and the
-remaining item needs a foliage-facing socket catalog. Open decisions remain in §16.
+**Status:** current as of 2026-12-16. v1 scope is complete: Phases 0–10 are landed,
+including the dedicated foliage editor viewport, docked multi-panel workspace, split
+trunk/branch output, variant comparison with parameter locks, `.bspecies` schema v3
+migration, cancellable background generation/bake jobs, output provenance/runtime
+validation, PCG handoff documentation, visual regression goldens and the foliage socket
+catalog with socket-driven modular attachment and procedural fallback. No implementation
+phases remain open.
 **Revised (2026-12-16):** SpeedTree Modeler-style UX: a dedicated foliage editor viewport mode (close-up framing, ground plane, restores the previous level view on exit) and a toggle for separate trunk/branch meshes that variations can reuse.
+**Landed (2026-12-16):** foliage socket catalog, socket-driven modular attachment with procedural fallback, and baked `.bmodel` socket nodes in `BF_Foliage`.
+- `Sockets.odin` derives a deterministic foliage-facing socket catalog from the skeleton and leaf anchors: `trunk_top`, `branch_base`, `branch_tip`, `root_tip` and `leaf_cluster`, with stable `<kind>_<owner id>` names, stable IDs and local +Y growth frames. `Foliage_Generation.sockets` exposes the catalog (capped at 1024), and the preview can draw socket axes via the `Show socket frames` toggle.
+- `Foliage_Modular` (`.bspecies` additive section 14, schema v3, with v1/v2 migration defaults) binds asset-root-relative `.bmodel` assets to a socket kind and optional exact socket name. `Modular.odin` decodes each model's cooked `.bmesh` slots and instances them at matching sockets, skinned through the socket's owner segment. Leaf cluster assets can replace procedural leaves while branch/trunk/root attachments are additive; a missing or malformed asset is counted as `stats.modular_fallback` and leaves procedural geometry in place, so species validation and bakes never fail from a missing modular asset. The Output panel exposes leaf, branch-tip and trunk-top asset fields plus the leaf replacement toggle, and the resolved-parameter provenance hash includes modular bindings.
+- Combined and split bakes write the socket catalog as named `.bmodel` nodes through `Cook_Model_Node` (trunk/branch parts get their matching socket subset), so runtime named-socket attachment can resolve foliage sockets on the baked model. `foliage_verify_bake_outputs` validates node names, uniqueness, parents and transforms against `Foliage_Bake_Result.socket_count`.
+- Headless tests cover socket catalog determinism/frames, modular roundtrip and v2→v3 migration, modular asset attachment/replacement/fallback/skinning, sparse UI binding updates, and combined/split `.bmodel` socket nodes.
 **Landed (2026-12-16):** asset provenance, runtime validation, PCG handoff docs and visual regression tests in `BF_Foliage`.
 - `.bmodel` gains additive section 8 `PROVENANCE` (`BMODEL_Provenance`, format minor version 4) storing tool/tool version, output part, generator/schema versions, seed, source species id and resolved-parameter hash. The cook API adds `Cook_Model_Provenance` to `cook_write_bmodel`/`cook_write_bmodel_groups`, and format helpers `bmodel_provenance`/`bmodel_provenance_tool`/`bmodel_provenance_tool_version`/`bmodel_provenance_part` read it. Combined and split foliage bakes populate it from `foliage_species_parameters_hash`.
 - `Verify.odin` adds `foliage_verify_bake_outputs`, checking provenance, format versions, `.bmesh`/`.bmat`/`.bSK`/`.bANIM` dependency references, skeleton-id and clip agreement, and skeletal runtime limits (255 packed 8-bit joints, skin index bounds). Species validation rejects out-of-range skeletal bone limits and warns on clampable clip/sway settings.
@@ -127,7 +132,7 @@ extension; its generator core is an internal package, not a runtime module.
 | Model format | `.bmodel` groups `.bmesh` + `.bmat` slots. `cook_write_bmodel` / `cook_write_bmodel_groups` in `Engine/src/Tools/asset_cook` take `Cook_Model_Mesh` / `Cook_Model_Node` manifests; `Cook_Model_Node` emits named nodes for runtime sockets. | Foliage can write `.bmodel` directly with named nodes; the private model-mesh input blocker is gone. |
 | Skeletal formats | `.bsk` and `.banim` writers are public as `cook_write_bsk` and `cook_write_banim` in `Engine/src/Tools/asset_cook`, taking `Cook_Skeleton` / `Cook_Animation` inputs; `BF_GPU` has skinning/animation runtime support. | Skeletal output can save through the cook API; no glTF coupling. |
 | Asset DB | `Core/asset_db.odin` types: Model, Mesh, Material, Texture, Shader, Skeleton, Animation, Particle, Audio, Physics_Shape, World. `Map_DB_Entity_Desc` / `Info` carry `asset_id` + `asset_source`; `.bmap` has the additive `ENTITY_ASSETS` section and prefab unpack/browser placement preserve it. | Species are tool-local and are not an asset type. Generated vegetation assets are ordinary models/meshes; manual or PCG placement references `Asset_ID` plus source. `BF_Editor` browser recognizes `.bmodel/.bmesh/.btex/.bmat/.gltf/.glb/.lua` and can refresh to pick up exported `.bmodel`. |
-| Sockets | Runtime named-socket attachment/resolution landed: `Core/socket.odin` (`engine_entity_attach_to_socket` / detach / query / world transform), `Core/SDK.odin` renderer socket hooks, `BF_GPU/Socket.odin`, `.bmodel` named nodes (`Cook_Model_Node`) and `Core/tests_socket.odin`. `BF_Editor_Level` also has editor socket authoring/rules (`Sockets.odin`/`Sockets_UI.odin`) for level authoring objects. | Generated `.bmodel` can expose named nodes for runtime sockets; the generator-owned split/reuse path needs no sockets. Socket-driven modular foliage attachment still needs a foliage-facing socket catalog and remains deferred. |
+| Sockets | Runtime named-socket attachment/resolution landed: `Core/socket.odin` (`engine_entity_attach_to_socket` / detach / query / world transform), `Core/SDK.odin` renderer socket hooks, `BF_GPU/Socket.odin`, `.bmodel` named nodes (`Cook_Model_Node`) and `Core/tests_socket.odin`. `BF_Editor_Level` also has editor socket authoring/rules (`Sockets.odin`/`Sockets_UI.odin`) for level authoring objects. `BF_Foliage` now has its own deterministic foliage socket catalog, socket-driven modular attachment with procedural fallback, and writes the catalog as named `.bmodel` nodes for runtime attachment. | Generated `.bmodel` exposes the foliage socket nodes; modular leaf/branch/trunk attachments resolve from the asset root and fall back to procedural geometry when missing. |
 | Jobs | `BF_DAG` exposes `parallel_for`, external job/sync nodes and pre-frame hooks; the shared `Core/editor_job.odin` external-node job helper has landed. | Long generation runs through an `Editor_Job` gated system; do not block UI callbacks or submit work into the frame DAG itself. |
 | Wind | No wind shader or wind system found in `BF_GPU` or project shaders. | Wind is new renderer/material work; do not list it as an existing integration. |
 | LOD | `meshoptimizer` is vendored and used by the public `Tools/asset_cook` optimization/LOD/meshlet helpers (`mesh_optimize.odin`, `meshlet_limits_from_settings`). | Call the cook package helpers directly; do not import converter-private code. |
@@ -221,6 +226,7 @@ Foliage_Species :: struct {
     branches:       Foliage_Branches,
     foliage:        Foliage_Leaves,
     parts:          Foliage_Parts,
+    modular:        Foliage_Modular,
     variation:      Foliage_Variation,
     materials:      []Foliage_Asset_Ref,
     output:         Foliage_Output,
@@ -260,8 +266,13 @@ Skeletal reuse assumes the referenced asset shares the current species skeleton 
 warns when the rig may have changed).
 
 `Foliage_Variation` stores the variant comparison count, variation spread and per-parameter
-locks. It is additive `.bspecies` section 13 (schema version 2); schema v1 presets migrate
-to default variation settings on load.
+locks. It is additive `.bspecies` section 13 (added in schema version 2; current schema is 3).
+Schema v1 presets migrate to default variation settings on load.
+
+`Foliage_Modular` stores modular asset bindings (`Foliage_Modular_Attachment`): an enabled
+toggle, socket kind, optional exact socket name filter, asset-root-relative `.bmodel`
+reference, leaf procedural-replacement toggle and uniform scale. It is additive section 14;
+schema v1/v2 presets migrate to no modular bindings on load.
 
 Keep profiles as data + algorithm selection. Do not add species inheritance in v1.
 
@@ -293,7 +304,11 @@ persistent source (the MapDB entity boundary now carries both and `.bmap` persis
 - Store resolved parameters and generator version with generated output provenance.
   Landed: the additive `.bmodel` `PROVENANCE` section (8) stores the tool/version,
   generator/schema versions, seed, source species id, output part and a hash of the
-  resolved generation parameters.
+  resolved generation parameters (including modular bindings).
+- Foliage sockets are derived deterministically from stable segment/anchor IDs and exposed
+  as a catalog with stable names and local +Y growth frames. Modular assets resolve from
+  the asset root at generation/bake time; missing assets count as procedural fallbacks
+  and do not reshuffle IDs or fail a species.
 
 ## 6. Tree and branching generation
 
@@ -405,14 +420,22 @@ Separate trunk and branch output (§4, §8) is a generator-owned asset split and
 not require sockets or a modular socket catalog: the generator owns both parts, writes
 them as separate assets, and a variation can reuse a baked part by asset reference.
 
-Runtime named-socket attachment/resolution has landed (see §2), and `BF_Editor_Level`
-has editor socket authoring and compatibility rules for level authoring objects. There
-is still no foliage-facing socket catalog for species/modular assets, so socket-driven
-attachment of arbitrary modular trunk/branch/leaf assets remains deferred. Generated
-`.bmodel` assets may expose named nodes for runtime sockets through `Cook_Model_Node`;
-use them once the foliage-facing authoring model lands. Generate a procedural fallback
-so a missing modular asset never invalidates a species. The generator-owned separate
-trunk/branch split with reuse references (Phases 4–5) is independent of sockets.
+Landed: `BF_Foliage` owns a foliage-facing socket catalog generated from the skeleton and
+leaf anchors. Socket kinds are `trunk_top` (terminal trunk ends), `branch_base` (first
+segment of a branch), `branch_tip` (terminal branch ends), `root_tip` (terminal root ends)
+and `leaf_cluster` (every leaf anchor), with stable `<kind>_<owner id>` names, stable IDs
+and frames whose local +Y axis is the growth direction. `Foliage_Modular_Attachment`
+entries in `.bspecies` bind asset-root-relative `.bmodel` assets to a socket kind (and
+optional exact socket name); `Modular.odin` decodes the cooked `.bmesh` slots and instances
+them at matching sockets, skinned through the socket's owner segment. Leaf cluster assets
+can replace procedural leaves, branch/trunk/root attachments are additive, and a missing or
+malformed asset is counted as a fallback while procedural geometry remains, so a species
+never fails to validate or bake because of a missing modular asset.
+
+Baked `.bmodel` assets write the socket catalog as named nodes through `Cook_Model_Node`
+(combined bakes include every socket; split trunk/branch bakes include their matching
+subset). Runtime named-socket attachment can resolve those nodes directly; the baked
+model remains an ordinary model asset.
 
 ## 10. LOD generation
 
@@ -464,8 +487,11 @@ Use the editor extension tool API and CalcUI widgets:
   panel.
 - Variant/seed comparison: combo + buttons + preview.
 - Output/LOD settings: combo/check/slider rows.
-- Socket/modular view: future.
-- Animation/wind preview: future; no wind path exists.
+- Socket/modular view: Output panel `Modular Assets` exposes leaf, branch-tip and
+trunk-top `.bmodel` asset fields plus the leaf replacement toggle; `Show socket frames`
+draws the socket catalog axes in the foliage preview layer. Per-socket name filtering and
+additional socket kinds are editable through the species model/`.bspecies` fields.
+- Animation/wind preview: not in v1; no wind path exists.
 
 ### Dedicated foliage editor viewport
 
@@ -542,9 +568,11 @@ Do not add a scatter/distribution system to the foliage tool and do not add spec
 records to the level document.
 
 Landed: `Engine/src/Extensions/BF_Foliage/README.md` documents this handoff flow
-(bake, discover, reference by `Asset_ID` + source). Baked `.bmodel` files carry additive
-provenance metadata so the source species/generator versions can be inspected without
-placing species data in the level or PCG.
+(bake, discover, reference by `Asset_ID` + source), the socket catalog and modular
+attachment fallback. Baked `.bmodel` files carry additive provenance metadata so the
+source species/generator versions can be inspected without placing species data in the
+level or PCG, and named socket nodes so runtime attachment can resolve foliage sockets
+without any species data.
 
 ## 13. Runtime representation and performance
 
@@ -629,7 +657,8 @@ counts, generation time and LOD behavior.
 - [done] `.bsk`/`.banim` cooking through the glTF-independent API.
 - [done] GPU animation compatibility and bone-count limits (bone-limit clamp plus
   validation and joint/skin/clip checks in `foliage_verify_bake_outputs`).
-- Static/skeletal preview.
+- [done] Static/skeletal preview (shared generated geometry preview with skeleton and
+  socket overlays; output kind selects the cook path).
 
 ### Phase 7 — LOD
 
@@ -639,12 +668,14 @@ counts, generation time and LOD behavior.
 
 ### Phase 8 — Modular assets and profiles
 
-- [deferred] Sockets after a socket system exists (runtime attachment and
-  `BF_Editor_Level` socket authoring landed; a foliage-facing socket catalog remains).
+- [done] Sockets after a socket system exists: foliage-facing socket catalog
+  (`trunk_top`, `branch_base`, `branch_tip`, `root_tip`, `leaf_cluster`) with stable IDs,
+  names and frames; baked `.bmodel` named socket nodes (`Cook_Model_Node`).
 - [done] Shrubs/plants/grasses and other profiles.
-- [deferred] Modular branch/trunk/leaf assets with procedural fallback: separate
-  trunk/branch reuse landed in Phases 4–5; socket-driven modular attachment remains
-  deferred (not required for generator-owned split/reuse).
+- [done] Modular branch/trunk/leaf assets with procedural fallback: `.bspecies` section 14
+  modular attachments (schema v3 migration), socket-driven mesh instancing with leaf
+  replacement or additive attachment, skeletal skinning through the owner segment, and
+  procedural fallback when an asset is missing or malformed.
 
 ### Phase 9 — Asset handoff
 
@@ -657,7 +688,7 @@ counts, generation time and LOD behavior.
 
 ### Phase 10 — Hardening
 
-- [done] Serialization migration (`.bspecies` schema v1 → v2 defaults for variation data).
+- [done] Serialization migration (`.bspecies` schema v1 → v2 variation defaults and v2 → v3 modular-attachment defaults).
 - [done] Cancellation and recovery (cancellable generation/cook paths, persistent
   `Editor_Job` preview/bake jobs, stale-result discard, Cancel Bake, synchronous fallback).
 - [done] Performance benchmarks (timed generation stats, budget-guarded headless test).
@@ -678,7 +709,10 @@ counts, generation time and LOD behavior.
 - PCG can distribute the generated model assets by `Asset_ID` plus source; it has no species
   concept.
 - No foliage code depends on a socket authoring model, a modular socket catalog or a wind
-  system that has not landed.
+  system that has not landed; the foliage socket catalog is tool-local and runtime
+  attachment uses named `.bmodel` nodes.
+- Missing or malformed modular assets fall back to procedural geometry without failing
+  species validation or baking; baked models expose socket nodes for runtime attachment.
 - Generated assets have stable IDs, provenance and versioned serialization.
 - Runtime representation avoids per-leaf/per-branch ECS entities.
 - The tool uses the main viewport's map-free preview mode and layered preview mesh, not a
@@ -705,16 +739,17 @@ Locked:
    live parameter preview, docked preset/inspector/diagnostic panels.
 9. Separate trunk/branch meshes are an output toggle; split assets are reusable by
    variations.
+10. The cook library stays at `Engine/src/Tools/asset_cook` (already imported by foliage
+    and the asset converter).
+11. Wind is out of v1 scope; no wind shader/path exists in `BF_GPU`.
+12. Material references use tool-local path fields until an extension-facing asset picker
+    exists.
+13. The foliage socket catalog kinds/names/frames and modular attachment model are
+    locked; modular refs are asset-root-relative `.bmodel` sources with procedural
+    fallback and baked named socket nodes.
+14. Preview camera navigation reuses the editor camera controls and `Reframe Camera`;
+    entry close-up framing and the ground plane stay locked.
 
 Remaining:
 
-1. Keep the landed cook library at `Engine/src/Tools/asset_cook` or move it to
-   `Shared/Asset_Cook`.
-2. Is wind in scope, and if so, is it material wind, GPU animation or both?
-3. Preview camera navigation details (orbit/pan/zoom bindings, free-fly vs turntable) —
-   entry close-up framing and the ground plane are locked.
-4. Which asset picker is used for material references before an extension-facing asset
-   picker exists?
-5. Foliage-facing socket catalog for socket-driven modular attachment (not for the
-   generator's trunk/branch mesh split; editor socket authoring landed in
-   `BF_Editor_Level` for level authoring objects).
+None. The v1 foliage generator plan is complete.

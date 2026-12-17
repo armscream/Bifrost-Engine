@@ -27,6 +27,7 @@ FOLIAGE_SECTION_LIMITS    :: u32(10)
 FOLIAGE_SECTION_MATERIALS :: u32(11)
 FOLIAGE_SECTION_PARTS     :: u32(12)
 FOLIAGE_SECTION_VARIATION :: u32(13)
+FOLIAGE_SECTION_MODULAR   :: u32(14)
 
 FOLIAGE_FILE_MAX_STRING :: u32(1 << 20)
 FOLIAGE_FILE_MAX_LODS :: u32(4)
@@ -303,6 +304,20 @@ foliage_species_save :: proc(
 		foliage_writer_u64(&w, transmute(u64)species.variation.locks)
 		foliage_writer_section(&sections, FOLIAGE_SECTION_VARIATION, &w)
 	}
+	{
+		w: FOLIAGE_WRITER
+		foliage_writer_u32(&w, u32(len(species.modular.attachments)))
+		for &att in species.modular.attachments {
+			foliage_writer_bool(&w, att.enabled)
+			foliage_writer_u8(&w, u8(att.socket_kind))
+			foliage_writer_string(&w, att.socket_name)
+			foliage_writer_u8(&w, u8(att.asset.kind))
+			foliage_writer_string(&w, att.asset.source)
+			foliage_writer_bool(&w, att.replace_procedural)
+			foliage_writer_f32(&w, att.scale)
+		}
+		foliage_writer_section(&sections, FOLIAGE_SECTION_MODULAR, &w)
+	}
 
 	container_sections := make([]formats.Container_Section_Data, len(sections), allocator)
 	defer delete(container_sections, allocator)
@@ -522,6 +537,53 @@ foliage_species_load :: proc(
 					locks  = transmute(Foliage_Parameter_Locks)locks_raw,
 				}
 			}
+		}
+	}
+	if schema_version >= 3 {
+		if r := foliage_reader_section(&container, FOLIAGE_SECTION_MODULAR); r.ok {
+			count := foliage_reader_u32(&r)
+			if count > FOLIAGE_MAX_MODULAR_ASSETS do parse_failed = true
+			if !parse_failed && count > 0 {
+				attachments := make([]Foliage_Modular_Attachment, count, allocator)
+				attachments_ok := true
+				for i in 0 ..< count {
+					enabled := foliage_reader_bool(&r)
+					kind := foliage_reader_u8(&r)
+					socket_name := foliage_reader_string(&r, allocator)
+					asset_kind := foliage_reader_u8(&r)
+					source := foliage_reader_string(&r, allocator)
+					replace := foliage_reader_bool(&r)
+					scale := foliage_reader_f32(&r)
+					if kind > u8(Foliage_Socket_Kind.Leaf_Cluster) ||
+					   asset_kind > u8(Foliage_Asset_Kind.Texture) || !r.ok {
+						if len(socket_name) > 0 do delete(socket_name, allocator)
+						if len(source) > 0 do delete(source, allocator)
+						attachments_ok = false
+						break
+					}
+					attachments[i] = Foliage_Modular_Attachment {
+						enabled            = enabled,
+						socket_kind        = Foliage_Socket_Kind(kind),
+						socket_name        = socket_name,
+						asset              = Foliage_Asset_Ref {
+							kind = Foliage_Asset_Kind(asset_kind), source = source,
+						},
+						replace_procedural = replace,
+						scale              = scale,
+					}
+				}
+				if !attachments_ok {
+					for &att in attachments {
+						if len(att.socket_name) > 0 do delete(att.socket_name, allocator)
+						if len(att.asset.source) > 0 do delete(att.asset.source, allocator)
+					}
+					delete(attachments, allocator)
+					parse_failed = true
+				} else {
+					species.modular.attachments = attachments
+				}
+			}
+			if !r.ok do parse_failed = true
 		}
 	}
 	if !parse_failed && schema_version < FOLIAGE_SPECIES_SCHEMA_VERSION {

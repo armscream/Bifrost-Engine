@@ -201,17 +201,23 @@ FOLIAGE_EDITOR_STATE :: struct {
 	parts_split_check: u64,
 	trunk_reuse_box:   u64,
 	branch_reuse_box:  u64,
+	modular_leaf_box:  u64,
+	modular_leaf_replace_check: u64,
+	modular_branch_box: u64,
+	modular_trunk_box:  u64,
 	preview_lod_combo: u64,
 	preview_lod_last:  i32,
 	preview_lod:       i32,
 
-	roots_check:     u64,
+	roots_check:      u64,
 	write_lods_check: u64,
-	preview_check:   u64,
-	skeleton_check:  u64,
+	preview_check:    u64,
+	skeleton_check:   u64,
+	sockets_check:    u64,
 
 	show_preview:       bool,
 	show_skeleton:      bool,
+	show_sockets:       bool,
 	preview_dirty:      bool,
 	buffers_dirty:      bool,
 	validation_ok:      bool,
@@ -727,6 +733,34 @@ foliage_controls_from_species :: proc() {
 	if FOLIAGE_EDITOR.branch_reuse_box != 0 {
 		foliage_set_text(FOLIAGE_EDITOR.branch_reuse_box, species.parts.branch_reuse.source)
 	}
+	leaf_modular := foliage_modular_find_kind(species, .Leaf_Cluster)
+	if FOLIAGE_EDITOR.modular_leaf_box != 0 {
+		source := ""
+		if leaf_modular >= 0 do source = species.modular.attachments[leaf_modular].asset.source
+		foliage_set_text(FOLIAGE_EDITOR.modular_leaf_box, source)
+	}
+	if FOLIAGE_EDITOR.modular_leaf_replace_check != 0 {
+		replace := true
+		if leaf_modular >= 0 do replace = species.modular.attachments[leaf_modular].replace_procedural
+		foliage_set_checked(FOLIAGE_EDITOR.modular_leaf_replace_check, replace)
+	}
+	if FOLIAGE_EDITOR.modular_branch_box != 0 {
+		source := ""
+		if index := foliage_modular_find_kind(species, .Branch_Tip); index >= 0 {
+			source = species.modular.attachments[index].asset.source
+		}
+		foliage_set_text(FOLIAGE_EDITOR.modular_branch_box, source)
+	}
+	if FOLIAGE_EDITOR.modular_trunk_box != 0 {
+		source := ""
+		if index := foliage_modular_find_kind(species, .Trunk_Top); index >= 0 {
+			source = species.modular.attachments[index].asset.source
+		}
+		foliage_set_text(FOLIAGE_EDITOR.modular_trunk_box, source)
+	}
+	if FOLIAGE_EDITOR.sockets_check != 0 {
+		foliage_set_checked(FOLIAGE_EDITOR.sockets_check, FOLIAGE_EDITOR.show_sockets)
+	}
 	if FOLIAGE_EDITOR.roots_check != 0 do foliage_set_checked(FOLIAGE_EDITOR.roots_check, species.roots.enabled)
 	if FOLIAGE_EDITOR.write_lods_check != 0 do foliage_set_checked(FOLIAGE_EDITOR.write_lods_check, species.output.write_lods)
 	if FOLIAGE_EDITOR.preview_lod_combo != 0 {
@@ -908,6 +942,22 @@ foliage_rebuild_preview_buffers :: proc() {
 			Core.Overlay_Line_Vertex{position = segment.end, color = color},
 		)
 	}
+	if FOLIAGE_EDITOR.show_sockets {
+		for &socket in generation.sockets {
+			if len(FOLIAGE_EDITOR.preview_line_verts) + 6 > line_cap do break
+			origin, x, y, z := foliage_socket_basis(&socket)
+			length := f32(0.18)
+			if socket.kind == .Leaf_Cluster do length = 0.10
+			append(&FOLIAGE_EDITOR.preview_line_verts,
+				Core.Overlay_Line_Vertex{position = origin, color = {1.6, 0.3, 0.3, 1}},
+				Core.Overlay_Line_Vertex{position = foliage_vec_add(origin, foliage_vec_scale(x, length)), color = {1.6, 0.3, 0.3, 1}},
+				Core.Overlay_Line_Vertex{position = origin, color = {0.3, 1.6, 0.3, 1}},
+				Core.Overlay_Line_Vertex{position = foliage_vec_add(origin, foliage_vec_scale(y, length)), color = {0.3, 1.6, 0.3, 1}},
+				Core.Overlay_Line_Vertex{position = origin, color = {0.3, 0.6, 1.9, 1}},
+				Core.Overlay_Line_Vertex{position = foliage_vec_add(origin, foliage_vec_scale(z, length)), color = {0.3, 0.6, 1.9, 1}},
+			)
+		}
+	}
 }
 
 @(private)
@@ -931,16 +981,22 @@ foliage_update_generation_status :: proc(species: ^Foliage_Species, generation: 
 	}
 	stats := &generation.stats
 	text := fmt.tprintf(
-		"Foliage %s: %d seg, %d branches, %d anchors | LOD0 %d v / %d tri | %.1f ms, %.1f KB",
+		"Foliage %s: %d seg, %d branches, %d anchors, %d sockets | LOD0 %d v / %d tri | %.1f ms, %.1f KB",
 		foliage_profile_name(species.generator),
-		stats.segments, stats.branches, stats.anchors,
+		stats.segments, stats.branches, stats.anchors, stats.sockets,
 		stats.lod_vertices[0], stats.lod_triangles[0],
 		f32(stats.generation_ns) / 1.0e6,
 		f32(stats.memory_bytes) / 1024.0,
 	)
+	if stats.modular_attached > 0 || stats.modular_fallback > 0 {
+		text = fmt.tprintf(
+			"%s | modular %d attached, %d fallback",
+			text, stats.modular_attached, stats.modular_fallback,
+		)
+	}
 	if generation.truncated_segments || generation.truncated_branches ||
-	   generation.truncated_leaves || generation.truncated_vertices ||
-	   generation.truncated_triangles {
+	   generation.truncated_leaves || generation.truncated_sockets ||
+	   generation.truncated_vertices || generation.truncated_triangles {
 		text = fmt.tprintf("%s (truncated by limits)", text)
 	}
 	foliage_set_text(FOLIAGE_EDITOR.status_label, text)
@@ -1105,9 +1161,13 @@ foliage_validate_and_report :: proc() {
 	if FOLIAGE_EDITOR.status_label != 0 {
 		foliage_set_text(FOLIAGE_EDITOR.status_label, "Foliage: generating...")
 	}
+	asset_root, have_asset_root := foliage_asset_root(allocator)
+	defer if have_asset_root do delete(asset_root, allocator)
+	preview_root := ""
+	if have_asset_root do preview_root = asset_root
 	foliage_preview_request(
 		foliage_active_species(), FOLIAGE_EDITOR.variant_active,
-		FOLIAGE_EDITOR.variant_index, request_id,
+		FOLIAGE_EDITOR.variant_index, request_id, preview_root,
 	)
 }
 
@@ -1188,11 +1248,14 @@ foliage_apply_profile :: proc(profile: Foliage_Profile) {
 	kept_parts := species.parts
 	species.parts.trunk_reuse.source = ""
 	species.parts.branch_reuse.source = ""
+	kept_modular := species.modular
+	species.modular = {}
 	foliage_species_free(species, EXT.allocator)
 	foliage_variant_clear()
 	foliage_clear_generations()
 	species^ = defaults
 	species.parts = kept_parts
+	species.modular = kept_modular
 	defaults = {}
 	foliage_controls_from_species()
 	FOLIAGE_EDITOR.preview_dirty = true
@@ -1553,6 +1616,13 @@ foliage_sync_checks :: proc() -> bool {
 			FOLIAGE_EDITOR.buffers_dirty = true
 		}
 	}
+	if FOLIAGE_EDITOR.sockets_check != 0 {
+		on := foliage_get_checked(FOLIAGE_EDITOR.sockets_check)
+		if on != FOLIAGE_EDITOR.show_sockets {
+			FOLIAGE_EDITOR.show_sockets = on
+			FOLIAGE_EDITOR.buffers_dirty = true
+		}
+	}
 	for param in 0 ..< FOLIAGE_PARAMETER_COUNT {
 		widget := FOLIAGE_EDITOR.lock_checks[param]
 		if widget == 0 do continue
@@ -1609,6 +1679,58 @@ foliage_sync_text_boxes :: proc() -> bool {
 			foliage_set_owned(&FOLIAGE_EDITOR.species.parts.branch_reuse.source, text, EXT.allocator)
 			FOLIAGE_EDITOR.species.parts.branch_reuse.kind = .Model
 			changed = true
+		}
+	}
+	if FOLIAGE_EDITOR.modular_leaf_box != 0 || FOLIAGE_EDITOR.modular_leaf_replace_check != 0 {
+		replace := true
+		if FOLIAGE_EDITOR.modular_leaf_replace_check != 0 {
+			replace = foliage_get_checked(FOLIAGE_EDITOR.modular_leaf_replace_check)
+		}
+		if FOLIAGE_EDITOR.modular_leaf_box != 0 {
+			buf: [256]u8
+			text := foliage_get_text(FOLIAGE_EDITOR.modular_leaf_box, buf[:])
+			index := foliage_modular_find_kind(&FOLIAGE_EDITOR.species, .Leaf_Cluster)
+			existing := ""
+			existing_replace := true
+			if index >= 0 {
+				existing = FOLIAGE_EDITOR.species.modular.attachments[index].asset.source
+				existing_replace = FOLIAGE_EDITOR.species.modular.attachments[index].replace_procedural
+			}
+			if text != existing || replace != existing_replace {
+				if foliage_modular_set_asset(
+					&FOLIAGE_EDITOR.species, .Leaf_Cluster, text, replace, EXT.allocator,
+				) {
+					changed = true
+				}
+			}
+		}
+	}
+	if FOLIAGE_EDITOR.modular_branch_box != 0 {
+		buf: [256]u8
+		text := foliage_get_text(FOLIAGE_EDITOR.modular_branch_box, buf[:])
+		index := foliage_modular_find_kind(&FOLIAGE_EDITOR.species, .Branch_Tip)
+		existing := ""
+		if index >= 0 do existing = FOLIAGE_EDITOR.species.modular.attachments[index].asset.source
+		if text != existing {
+			if foliage_modular_set_asset(
+				&FOLIAGE_EDITOR.species, .Branch_Tip, text, false, EXT.allocator,
+			) {
+				changed = true
+			}
+		}
+	}
+	if FOLIAGE_EDITOR.modular_trunk_box != 0 {
+		buf: [256]u8
+		text := foliage_get_text(FOLIAGE_EDITOR.modular_trunk_box, buf[:])
+		index := foliage_modular_find_kind(&FOLIAGE_EDITOR.species, .Trunk_Top)
+		existing := ""
+		if index >= 0 do existing = FOLIAGE_EDITOR.species.modular.attachments[index].asset.source
+		if text != existing {
+			if foliage_modular_set_asset(
+				&FOLIAGE_EDITOR.species, .Trunk_Top, text, false, EXT.allocator,
+			) {
+				changed = true
+			}
 		}
 	}
 	if FOLIAGE_EDITOR.seed_box != 0 && FOLIAGE_EDITOR.seed_box == focused {
@@ -1948,6 +2070,8 @@ foliage_build_output_panel :: proc "c" (
 	foliage_tip(FOLIAGE_EDITOR.preview_check, "Switches the main viewport to the dedicated map-free foliage viewport with a ground plane and close-up framing while this panel is visible; exiting restores the level view and camera.")
 	FOLIAGE_EDITOR.skeleton_check = foliage_check(column, "foliage.skeleton", "Show skeleton lines", &FOLIAGE_CHECK_STYLE, FOLIAGE_EDITOR.show_skeleton)
 	foliage_tip(FOLIAGE_EDITOR.skeleton_check, "Draws the generated branch skeleton on overlay line layer 3.")
+	FOLIAGE_EDITOR.sockets_check = foliage_check(column, "foliage.sockets", "Show socket frames", &FOLIAGE_CHECK_STYLE, FOLIAGE_EDITOR.show_sockets)
+	foliage_tip(FOLIAGE_EDITOR.sockets_check, "Draws the foliage socket catalog axes (X red, Y forward green, Z normal blue) on overlay line layer 3.")
 	camera_row := foliage_hbox(column, "foliage.camera.row", &FOLIAGE_ROW_STYLE)
 	foliage_button(camera_row, "foliage.reframe", "Reframe Camera", &FOLIAGE_CONTROL_STYLE, foliage_reframe_pressed)
 	foliage_tip(camera_row, "Frames the species close up again on the foliage ground plane.")
@@ -1966,6 +2090,16 @@ foliage_build_output_panel :: proc "c" (
 	foliage_tip(FOLIAGE_EDITOR.trunk_reuse_box, "Optional asset-root-relative baked trunk asset to reuse instead of regenerating it.")
 	FOLIAGE_EDITOR.branch_reuse_box = foliage_labeled_text(column, "branch_reuse", "Branch reuse", FOLIAGE_EDITOR.species.parts.branch_reuse.source, 192)
 	foliage_tip(FOLIAGE_EDITOR.branch_reuse_box, "Optional asset-root-relative baked branch asset to reuse instead of regenerating it.")
+
+	foliage_group_label(column, "Modular Assets")
+	FOLIAGE_EDITOR.modular_leaf_box = foliage_labeled_text(column, "modular_leaf", "Leaf asset", "", 192)
+	foliage_tip(FOLIAGE_EDITOR.modular_leaf_box, "Optional asset-root-relative .bmodel attached at leaf cluster sockets; missing assets fall back to procedural leaves.")
+	FOLIAGE_EDITOR.modular_leaf_replace_check = foliage_check(column, "foliage.modular_leaf_replace", "Replace procedural leaves", &FOLIAGE_CHECK_STYLE, true)
+	foliage_tip(FOLIAGE_EDITOR.modular_leaf_replace_check, "When checked, resolved leaf cluster assets replace procedural leaves; otherwise modular geometry is added on top.")
+	FOLIAGE_EDITOR.modular_branch_box = foliage_labeled_text(column, "modular_branch", "Branch tip asset", "", 192)
+	foliage_tip(FOLIAGE_EDITOR.modular_branch_box, "Optional asset-root-relative .bmodel attached at terminal branch tip sockets.")
+	FOLIAGE_EDITOR.modular_trunk_box = foliage_labeled_text(column, "modular_trunk", "Trunk top asset", "", 192)
+	foliage_tip(FOLIAGE_EDITOR.modular_trunk_box, "Optional asset-root-relative .bmodel attached at terminal trunk top sockets.")
 
 	foliage_group_label(column, "LOD and Skeleton")
 	foliage_uint_slider_row(column, "lod_count", "LOD count", CoreUI.UI_Slider_Opts{min = 1, max = 4, value = f32(FOLIAGE_EDITOR.species.lod.count), step = 1}, "%.0f", &FOLIAGE_EDITOR.species.lod.count)

@@ -15,6 +15,7 @@ import "core:time"
 import Core "../../Core"
 import CoreEditor "../../Core/Editor"
 import formats "../../Shared/Asset_Formats"
+import cook "../../Tools/asset_cook"
 
 @(private)
 foliage_test_temp_path :: proc(t: ^testing.T, name: string) -> string {
@@ -1381,4 +1382,545 @@ test_foliage_preview_buffers_regression :: proc(t: ^testing.T) {
 		"preview skeleton line buffer golden got %v (%d verts)",
 		line_hash, len(FOLIAGE_EDITOR.preview_line_verts),
 	)
+}
+
+@(private)
+foliage_test_segment_kind :: proc(
+	skeleton: ^Foliage_Skeleton,
+	id: u64,
+) -> (Foliage_Segment_Kind, bool) {
+	for &seg in skeleton.segments {
+		if seg.id == id do return seg.kind, true
+	}
+	return .Trunk, false
+}
+
+@(test)
+test_foliage_socket_catalog_is_deterministic :: proc(t: ^testing.T) {
+	species := foliage_species_default(.Tree, context.allocator)
+	defer foliage_species_free(&species, context.allocator)
+	first := foliage_generate(&species, context.allocator)
+	defer foliage_generation_free(&first, context.allocator)
+	second := foliage_generate(&species, context.allocator)
+	defer foliage_generation_free(&second, context.allocator)
+	testing.expect(t, first.ok && second.ok)
+	if !first.ok || !second.ok do return
+	testing.expect(t, len(first.sockets) > 0)
+	testing.expect(t, len(first.sockets) <= FOLIAGE_MAX_SOCKETS)
+	testing.expect_value(t, first.stats.sockets, len(first.sockets))
+	testing.expect_value(t, len(second.sockets), len(first.sockets))
+
+	seen: [FOLIAGE_SOCKET_KIND_COUNT]bool
+	names := make(map[string]bool, len(first.sockets), context.allocator)
+	defer delete(names)
+	ids := make(map[u64]bool, len(first.sockets), context.allocator)
+	defer delete(ids)
+	leaf_sockets := 0
+	for &socket, index in first.sockets {
+		testing.expect(t, int(socket.kind) >= 0 && int(socket.kind) < FOLIAGE_SOCKET_KIND_COUNT)
+		seen[int(socket.kind)] = true
+		testing.expect(t, len(socket.name) > 0)
+		testing.expect(t, !names[socket.name], "socket names are unique")
+		names[socket.name] = true
+		testing.expect(t, socket.id != 0 && !ids[socket.id], "socket IDs are unique")
+		ids[socket.id] = true
+		testing.expect(t, socket.owner_segment_id != 0)
+		if socket.kind == .Leaf_Cluster {
+			leaf_sockets += 1
+			testing.expect(t, socket.owner_anchor_id != 0)
+		}
+		for axis in 0 ..< 3 {
+			testing.expect(t, !math.is_nan(socket.position[axis]))
+			testing.expect(t, socket.scale[axis] > 0)
+		}
+		rot_len := math.sqrt(
+			socket.rotation[0] * socket.rotation[0] + socket.rotation[1] * socket.rotation[1] +
+			socket.rotation[2] * socket.rotation[2] + socket.rotation[3] * socket.rotation[3],
+		)
+		testing.expectf(t, abs(rot_len - 1) < 0.02, "socket rotation is a unit quaternion")
+		if index < len(second.sockets) {
+			other := second.sockets[index]
+			testing.expect_value(t, other.kind, socket.kind)
+			testing.expect_value(t, other.name, socket.name)
+			testing.expect_value(t, other.id, socket.id)
+			testing.expect_value(t, other.position, socket.position)
+			testing.expect_value(t, other.rotation, socket.rotation)
+			testing.expect_value(t, other.scale, socket.scale)
+		}
+	}
+	for kind in 0 ..< FOLIAGE_SOCKET_KIND_COUNT {
+		testing.expectf(t, seen[kind], "socket kind %s is generated", FOLIAGE_SOCKET_KIND_NAMES[kind])
+	}
+	testing.expect_value(t, leaf_sockets, len(first.skeleton.anchors))
+
+	// Structural socket frames align +Y with the owner segment's direction and
+	// sit at the segment end for terminal sockets.
+	checked_frame := false
+	for &socket in first.sockets {
+		if socket.kind != .Trunk_Top && socket.kind != .Branch_Tip do continue
+		owner: Foliage_Segment
+		found := false
+		for &seg in first.skeleton.segments {
+			if seg.id == socket.owner_segment_id {
+				owner = seg
+				found = true
+				break
+			}
+		}
+		testing.expect(t, found)
+		if !found do continue
+		_, _, forward_axis, _ := foliage_socket_basis(&socket)
+		testing.expect(t, abs(foliage_vec_dot(forward_axis, owner.direction)) > 0.98)
+		for axis in 0 ..< 3 {
+			testing.expect(t, abs(socket.position[axis] - owner.end[axis]) < 1e-4)
+		}
+		checked_frame = true
+		break
+	}
+	testing.expect(t, checked_frame, "found a structural terminal socket")
+}
+
+@(test)
+test_foliage_modular_roundtrip_and_schema_migration :: proc(t: ^testing.T) {
+	species := foliage_species_default(.Tree, context.allocator)
+	defer foliage_species_free(&species, context.allocator)
+	species.variation.count = 5
+	species.variation.spread = 0.5
+	species.modular.attachments = make([]Foliage_Modular_Attachment, 2, context.allocator)
+	species.modular.attachments[0] = foliage_modular_attachment_default(
+		.Leaf_Cluster, "foliage/models/leaf_module.bmodel", context.allocator,
+	)
+	species.modular.attachments[0].socket_name = strings.clone("leaf_cluster_42", context.allocator)
+	species.modular.attachments[1] = foliage_modular_attachment_default(
+		.Trunk_Top, "foliage/models/crown.bmodel", context.allocator,
+	)
+	species.modular.attachments[1].replace_procedural = false
+	species.modular.attachments[1].scale = 1.5
+
+	path := foliage_test_temp_path(t, "bf_foliage_modular.bspecies")
+	defer {
+		_ = os.remove(path)
+		delete(path, context.allocator)
+	}
+	testing.expect(t, foliage_species_save(path, &species, context.allocator))
+	loaded, ok := foliage_species_load(path, context.allocator)
+	testing.expect(t, ok)
+	if ok {
+		defer foliage_species_free(&loaded, context.allocator)
+		testing.expect_value(t, loaded.schema_version, FOLIAGE_SPECIES_SCHEMA_VERSION)
+		testing.expect_value(t, len(loaded.modular.attachments), 2)
+		if len(loaded.modular.attachments) == 2 {
+			leaf := loaded.modular.attachments[0]
+			testing.expect_value(t, leaf.socket_kind, Foliage_Socket_Kind.Leaf_Cluster)
+			testing.expect_value(t, leaf.socket_name, "leaf_cluster_42")
+			testing.expect_value(t, leaf.asset.kind, Foliage_Asset_Kind.Model)
+			testing.expect_value(t, leaf.asset.source, "foliage/models/leaf_module.bmodel")
+			testing.expect_value(t, leaf.replace_procedural, true)
+			testing.expect_value(t, leaf.enabled, true)
+			crown := loaded.modular.attachments[1]
+			testing.expect_value(t, crown.socket_kind, Foliage_Socket_Kind.Trunk_Top)
+			testing.expect_value(t, crown.replace_procedural, false)
+			testing.expect_value(t, crown.scale, 1.5)
+		}
+	}
+
+	// Rewrite the saved schema v3 preset as schema v2 without the modular
+	// section; the loader migrates it to the current schema with no bindings.
+	saved_data, read_err := os.read_entire_file(path, context.allocator)
+	testing.expect(t, read_err == nil)
+	if read_err == nil {
+		defer delete(saved_data, context.allocator)
+		container, parsed := formats.container_parse(saved_data, FOLIAGE_FILE_MAGIC, context.allocator)
+		testing.expect(t, parsed)
+		if parsed {
+			defer formats.container_destroy(&container, context.allocator)
+			doc := formats.container_section(&container, FOLIAGE_SECTION_DOC)
+			testing.expect(t, len(doc) >= 4)
+			if len(doc) >= 4 {
+				doc_v2 := make([]u8, len(doc), context.allocator)
+				defer delete(doc_v2, context.allocator)
+				copy(doc_v2, doc)
+				doc_v2[0] = 2
+				doc_v2[1] = 0
+				doc_v2[2] = 0
+				doc_v2[3] = 0
+				sections: [dynamic]formats.Container_Section_Data
+				defer delete(sections)
+				for section in container.sections {
+					if section.id == FOLIAGE_SECTION_MODULAR do continue
+					if section.id == FOLIAGE_SECTION_DOC {
+						append(&sections, formats.Container_Section_Data{id = section.id, data = doc_v2})
+					} else {
+						append(&sections, formats.Container_Section_Data{id = section.id, data = section.data})
+					}
+				}
+				v2_path := foliage_test_temp_path(t, "bf_foliage_modular_v2.bspecies")
+				defer {
+					_ = os.remove(v2_path)
+					delete(v2_path, context.allocator)
+				}
+				testing.expect(t, formats.container_write_file(
+					v2_path, FOLIAGE_FILE_MAGIC, FOLIAGE_FILE_VERSION, 0, sections[:], context.allocator,
+				))
+				migrated, migrated_ok := foliage_species_load(v2_path, context.allocator)
+				testing.expect(t, migrated_ok, "schema v2 preset loads")
+				if migrated_ok {
+					defer foliage_species_free(&migrated, context.allocator)
+					testing.expect_value(t, migrated.schema_version, FOLIAGE_SPECIES_SCHEMA_VERSION)
+					testing.expect_value(t, len(migrated.modular.attachments), 0)
+					testing.expect_value(t, migrated.variation.count, 5)
+					testing.expect_value(t, migrated.trunk.height, species.trunk.height)
+				}
+			}
+		}
+	}
+
+	// Empty modular sources are warnings, not errors, because generation always
+	// keeps a procedural fallback.
+	warn_species := foliage_species_clone(&species, context.allocator)
+	defer foliage_species_free(&warn_species, context.allocator)
+	old := warn_species.modular.attachments
+	next := make([]Foliage_Modular_Attachment, len(old) + 1, context.allocator)
+	if len(old) > 0 do copy(next, old)
+	if old != nil do delete(old, context.allocator)
+	next[len(old)] = foliage_modular_attachment_default(.Root_Tip, "", context.allocator)
+	warn_species.modular.attachments = next
+	validation := foliage_species_validate(&warn_species, context.allocator)
+	defer foliage_validation_free(&validation, context.allocator)
+	testing.expect(t, validation.ok, "missing modular asset remains a warning")
+	found_warning := false
+	for &diag in validation.diagnostics {
+		if diag.severity == .Warning && strings.contains(diag.text, "no asset source") {
+			found_warning = true
+		}
+	}
+	testing.expect(t, found_warning, "empty modular source is reported as a warning")
+
+	ui_species := foliage_species_default(.Tree, context.allocator)
+	defer foliage_species_free(&ui_species, context.allocator)
+	testing.expect(t, foliage_modular_set_asset(
+		&ui_species, .Leaf_Cluster, "a.bmodel", true, context.allocator,
+	))
+	testing.expect_value(t, len(ui_species.modular.attachments), 1)
+	index := foliage_modular_find_kind(&ui_species, .Leaf_Cluster)
+	testing.expect(t, index == 0)
+	if index == 0 {
+		testing.expect_value(t, ui_species.modular.attachments[0].asset.source, "a.bmodel")
+		testing.expect_value(t, ui_species.modular.attachments[0].replace_procedural, true)
+	}
+	testing.expect(t, foliage_modular_set_asset(
+		&ui_species, .Leaf_Cluster, "b.bmodel", false, context.allocator,
+	))
+	testing.expect_value(t, len(ui_species.modular.attachments), 1)
+	if len(ui_species.modular.attachments) == 1 {
+		testing.expect_value(t, ui_species.modular.attachments[0].asset.source, "b.bmodel")
+		testing.expect_value(t, ui_species.modular.attachments[0].replace_procedural, false)
+	}
+	testing.expect(t, foliage_modular_set_asset(
+		&ui_species, .Leaf_Cluster, "", false, context.allocator,
+	))
+	testing.expect_value(t, len(ui_species.modular.attachments), 0)
+}
+
+@(private)
+foliage_test_write_modular_leaf :: proc(root: string, allocator: mem.Allocator) -> bool {
+	mesh_path, mesh_err := filepath.join({root, "leaf_module.bmesh"}, allocator)
+	if mesh_err != nil do return false
+	defer delete(mesh_path, allocator)
+	model_path, model_err := filepath.join({root, "leaf_module.bmodel"}, allocator)
+	if model_err != nil do return false
+	defer delete(model_path, allocator)
+
+	records := make([]cook.Vertex_Record, 4, allocator)
+	defer delete(records, allocator)
+	records[0] = cook.Vertex_Record{position = {-0.5, 0, 0}, normal = {0, 0, 1}, uv = {0, 1}, tangent = {1, 0, 0, 1}}
+	records[1] = cook.Vertex_Record{position = {0.5, 0, 0}, normal = {0, 0, 1}, uv = {1, 1}, tangent = {1, 0, 0, 1}}
+	records[2] = cook.Vertex_Record{position = {0.5, 1, 0}, normal = {0, 0, 1}, uv = {1, 0}, tangent = {1, 0, 0, 1}}
+	records[3] = cook.Vertex_Record{position = {-0.5, 1, 0}, normal = {0, 0, 1}, uv = {0, 0}, tangent = {1, 0, 0, 1}}
+	index_data := [6]u32{0, 1, 2, 0, 2, 3}
+	lod_indices := make([][]u32, 1, allocator)
+	defer delete(lod_indices, allocator)
+	lod_indices[0] = index_data[:]
+	lod_errors := make([]f32, 1, allocator)
+	defer delete(lod_errors, allocator)
+	bounds := cook.compute_mesh_bounds_records(records)
+	submeshes := make([]cook.Cook_Submesh, 1, allocator)
+	defer delete(submeshes, allocator)
+	submeshes[0] = cook.Cook_Submesh {
+		indices       = index_data[:],
+		records       = records,
+		lod_indices   = lod_indices,
+		lod_errors    = lod_errors,
+		bounds        = bounds,
+		material_name = "leaves",
+	}
+	ap := Core.DEFAULT_ASSET_PIPELINE_SETTINGS
+	write := cook.cook_write_bmesh(mesh_path, submeshes, &ap, false)
+	if !write.ok do return false
+	meshes := make([]cook.Cook_Model_Mesh, 1, allocator)
+	defer delete(meshes, allocator)
+	meshes[0] = cook.Cook_Model_Mesh {
+		bmesh_source    = "leaf_module.bmesh",
+		material_source = "",
+		slot            = 0,
+		lod_count       = 1,
+		bounds_min      = bounds.pos_min,
+		bounds_max      = bounds.pos_max,
+		skin            = false,
+		material_index  = cook.MATERIAL_INDEX_INVALID,
+	}
+	model_ok, _ := cook.cook_write_bmodel(
+		model_path, "leaf_module", bounds.pos_min, bounds.pos_max, meshes, "", "", nil, nil,
+	)
+	return model_ok
+}
+
+@(test)
+test_foliage_modular_generation_and_procedural_fallback :: proc(t: ^testing.T) {
+	root := foliage_test_temp_path(t, "bf_foliage_modular_root")
+	defer {
+		_ = os.remove_all(root)
+		delete(root, context.allocator)
+	}
+	if err := os.make_directory_all(root); err != nil {
+		testing.fail_now(t, "could not create modular asset root")
+	}
+	testing.expect(t, foliage_test_write_modular_leaf(root, context.allocator))
+
+	species := foliage_species_default(.Tree, context.allocator)
+	defer foliage_species_free(&species, context.allocator)
+	baseline := foliage_generate(&species, context.allocator)
+	defer foliage_generation_free(&baseline, context.allocator)
+	testing.expect(t, baseline.ok)
+	if !baseline.ok do return
+	leaves := int(Foliage_Material.Leaves)
+	base_verts := len(baseline.lods[0].submeshes[leaves].vertices)
+	base_tris := len(baseline.lods[0].submeshes[leaves].indices) / 3
+	testing.expect(t, base_verts > 0 && base_tris > 0)
+
+	testing.expect(t, foliage_modular_set_asset(
+		&species, .Leaf_Cluster, "leaf_module.bmodel", true, context.allocator,
+	))
+	gen := foliage_generate_with_root(&species, root, context.allocator)
+	defer foliage_generation_free(&gen, context.allocator)
+	testing.expect(t, gen.ok)
+	if !gen.ok do return
+	leaf_sockets := 0
+	for &socket in gen.sockets {
+		if socket.kind == .Leaf_Cluster do leaf_sockets += 1
+	}
+	testing.expect(t, leaf_sockets > 0)
+	expected_verts := leaf_sockets * 4
+	expected_tris := leaf_sockets * 2
+	testing.expect_value(t, gen.stats.modular_attached, leaf_sockets)
+	testing.expect_value(t, gen.stats.modular_fallback, 0)
+	testing.expect_value(t, len(gen.lods[0].submeshes[leaves].vertices), expected_verts)
+	testing.expect_value(t, len(gen.lods[0].submeshes[leaves].indices) / 3, expected_tris)
+	for &vertex in gen.lods[0].submeshes[leaves].vertices {
+		testing.expect(t, vertex.segment_id != 0)
+		testing.expect(t, abs(foliage_vec_len(vertex.normal) - 1) < 0.05)
+		testing.expect(t, !math.is_nan(vertex.position.x))
+	}
+
+	gen_again := foliage_generate_with_root(&species, root, context.allocator)
+	defer foliage_generation_free(&gen_again, context.allocator)
+	testing.expect(t, gen_again.ok)
+	if gen_again.ok {
+		testing.expect_value(t, gen_again.stats.modular_attached, gen.stats.modular_attached)
+		testing.expect_value(
+			t, len(gen_again.lods[0].submeshes[leaves].vertices), expected_verts,
+		)
+		if expected_verts > 0 && len(gen_again.lods[0].submeshes[leaves].vertices) > 0 {
+			testing.expect_value(
+				t, gen_again.lods[0].submeshes[leaves].vertices[0].position,
+				gen.lods[0].submeshes[leaves].vertices[0].position,
+			)
+		}
+	}
+
+	// A missing modular asset falls back to the procedural leaves and never fails.
+	testing.expect(t, foliage_modular_set_asset(
+		&species, .Leaf_Cluster, "missing_leaf.bmodel", true, context.allocator,
+	))
+	missing_gen := foliage_generate_with_root(&species, root, context.allocator)
+	defer foliage_generation_free(&missing_gen, context.allocator)
+	testing.expect(t, missing_gen.ok)
+	testing.expect_value(t, missing_gen.stats.modular_attached, 0)
+	testing.expect_value(t, missing_gen.stats.modular_fallback, 1)
+	testing.expect_value(t, len(missing_gen.lods[0].submeshes[leaves].vertices), base_verts)
+	testing.expect_value(t, len(missing_gen.lods[0].submeshes[leaves].indices) / 3, base_tris)
+
+	// Additive modular geometry keeps the procedural leaves when replacement is off.
+	testing.expect(t, foliage_modular_set_asset(
+		&species, .Leaf_Cluster, "leaf_module.bmodel", false, context.allocator,
+	))
+	additive := foliage_generate_with_root(&species, root, context.allocator)
+	defer foliage_generation_free(&additive, context.allocator)
+	testing.expect(t, additive.ok)
+	testing.expect_value(t, additive.stats.modular_attached, leaf_sockets)
+	testing.expect_value(t, additive.stats.modular_fallback, 0)
+	testing.expect_value(t, len(additive.lods[0].submeshes[leaves].vertices), base_verts + expected_verts)
+	testing.expect_value(
+		t, len(additive.lods[0].submeshes[leaves].indices) / 3, base_tris + expected_tris,
+	)
+
+	// Disabled bindings are ignored entirely.
+	if index := foliage_modular_find_kind(&species, .Leaf_Cluster); index >= 0 {
+		species.modular.attachments[index].enabled = false
+	}
+	disabled := foliage_generate_with_root(&species, root, context.allocator)
+	defer foliage_generation_free(&disabled, context.allocator)
+	testing.expect(t, disabled.ok)
+	testing.expect_value(t, disabled.stats.modular_attached, 0)
+	testing.expect_value(t, disabled.stats.modular_fallback, 0)
+	testing.expect_value(t, len(disabled.lods[0].submeshes[leaves].vertices), base_verts)
+
+	// Modular geometry is skinned to the socket's owner segment and verifies
+	// through the skeletal bake path.
+	testing.expect(t, foliage_modular_set_asset(
+		&species, .Leaf_Cluster, "leaf_module.bmodel", true, context.allocator,
+	))
+	species.output.kind = .Skeletal
+	species.animation.enabled = false
+	species.lod.count = 1
+	skel_gen := foliage_generate_with_root(&species, root, context.allocator)
+	defer foliage_generation_free(&skel_gen, context.allocator)
+	testing.expect(t, skel_gen.ok)
+	if skel_gen.ok {
+		mesh_path := foliage_test_temp_path(t, "bf_foliage_modular_skel.bmesh")
+		model_path := foliage_test_temp_path(t, "bf_foliage_modular_skel.bmodel")
+		skel_path := foliage_test_temp_path(t, "bf_foliage_modular_skel.bSK")
+		defer {
+			_ = os.remove(mesh_path)
+			_ = os.remove(model_path)
+			_ = os.remove(skel_path)
+			delete(mesh_path, context.allocator)
+			delete(model_path, context.allocator)
+			delete(skel_path, context.allocator)
+		}
+		result := foliage_cook_bake(
+			&species, &skel_gen, mesh_path, model_path, skel_path, "",
+			"modular_skel", "foliage/meshes/modular_skel.bmesh",
+			"foliage/skeletons/modular_skel.bSK", context.allocator,
+		)
+		defer foliage_bake_result_free(&result, context.allocator)
+		testing.expect(t, result.ok, "skeletal modular bake succeeds")
+		if result.ok {
+			testing.expect(t, result.joint_count > 0)
+			testing.expect_value(t, result.socket_count, len(skel_gen.sockets))
+			verify := foliage_verify_bake_outputs(&species, &result, context.allocator)
+			defer foliage_output_verification_free(&verify, context.allocator)
+			testing.expectf(t, verify.ok, "skeletal modular output verifies: %s", verify.message)
+		}
+	}
+}
+
+@(test)
+test_foliage_cook_writes_socket_nodes :: proc(t: ^testing.T) {
+	species := foliage_species_default(.Tree, context.allocator)
+	defer foliage_species_free(&species, context.allocator)
+	species.lod.count = 2
+	generation := foliage_generate(&species, context.allocator)
+	defer foliage_generation_free(&generation, context.allocator)
+	testing.expect(t, generation.ok)
+	if !generation.ok do return
+	testing.expect(t, len(generation.sockets) > 0)
+
+	mesh_path := foliage_test_temp_path(t, "bf_foliage_nodes.bmesh")
+	model_path := foliage_test_temp_path(t, "bf_foliage_nodes.bmodel")
+	defer {
+		_ = os.remove(mesh_path)
+		_ = os.remove(model_path)
+		delete(mesh_path, context.allocator)
+		delete(model_path, context.allocator)
+	}
+	result := foliage_cook_bake(
+		&species, &generation, mesh_path, model_path, "", "",
+		"bf_foliage_nodes", "foliage/meshes/bf_foliage_nodes.bmesh", "", context.allocator,
+	)
+	defer foliage_bake_result_free(&result, context.allocator)
+	testing.expect(t, result.ok, "combined bake succeeds")
+	if !result.ok do return
+	testing.expect_value(t, result.socket_count, len(generation.sockets))
+	verify := foliage_verify_bake_outputs(&species, &result, context.allocator)
+	defer foliage_output_verification_free(&verify, context.allocator)
+	testing.expectf(t, verify.ok, "model socket nodes verify: %s", verify.message)
+
+	if data, err := os.read_entire_file(model_path, context.allocator); err == nil {
+		defer delete(data, context.allocator)
+		view, parsed := formats.bmodel_view_parse(data, context.allocator)
+		testing.expect(t, parsed, "model parses")
+		if parsed {
+			defer formats.bmodel_view_destroy(&view)
+			testing.expect_value(t, len(view.nodes), len(generation.sockets))
+			for node, node_index in view.nodes {
+				if node_index >= len(generation.sockets) do break
+				socket := generation.sockets[node_index]
+				testing.expect_value(t, formats.bmodel_node_name(&view, node_index), socket.name)
+				testing.expect_value(t, node.parent, formats.BMODEL_NODE_ROOT)
+				testing.expect_value(t, node.position, socket.position)
+				testing.expect_value(t, node.rotation, socket.rotation)
+				testing.expect_value(t, node.scale, socket.scale)
+				testing.expect_value(t, formats.bmodel_find_node(&view, socket.name), node_index)
+			}
+		}
+	}
+
+	species.parts.separate_trunk_branches = true
+	generation_split := foliage_generate(&species, context.allocator)
+	defer foliage_generation_free(&generation_split, context.allocator)
+	testing.expect(t, generation_split.ok)
+	if !generation_split.ok do return
+	trunk_mesh := foliage_test_temp_path(t, "bf_foliage_nodes_trunk.bmesh")
+	trunk_model := foliage_test_temp_path(t, "bf_foliage_nodes_trunk.bmodel")
+	branch_mesh := foliage_test_temp_path(t, "bf_foliage_nodes_branch.bmesh")
+	branch_model := foliage_test_temp_path(t, "bf_foliage_nodes_branch.bmodel")
+	defer {
+		for path in ([]string{trunk_mesh, trunk_model, branch_mesh, branch_model}) {
+			_ = os.remove(path)
+			delete(path, context.allocator)
+		}
+	}
+	split_result := foliage_cook_bake_split(
+		&species, &generation_split,
+		trunk_mesh, trunk_model, branch_mesh, branch_model,
+		"", "", "bf_foliage_nodes_split",
+		"foliage/meshes/bf_foliage_nodes_trunk.bmesh",
+		"foliage/meshes/bf_foliage_nodes_branch.bmesh",
+		"", context.allocator,
+	)
+	defer foliage_bake_result_free(&split_result, context.allocator)
+	testing.expect(t, split_result.ok, "split bake succeeds")
+	if !split_result.ok do return
+	testing.expect_value(t, split_result.socket_count, len(generation_split.sockets))
+	verify_split := foliage_verify_bake_outputs(&species, &split_result, context.allocator)
+	defer foliage_output_verification_free(&verify_split, context.allocator)
+	testing.expectf(t, verify_split.ok, "split socket nodes verify: %s", verify_split.message)
+
+	expected_trunk := 0
+	expected_branch := 0
+	for &socket in generation_split.sockets {
+		kind, found := foliage_test_segment_kind(&generation_split.skeleton, socket.owner_segment_id)
+		testing.expect(t, found)
+		if found && kind == .Branch {
+			expected_branch += 1
+		} else {
+			expected_trunk += 1
+		}
+	}
+	testing.expect_value(t, expected_trunk + expected_branch, len(generation_split.sockets))
+	if data, err := os.read_entire_file(trunk_model, context.allocator); err == nil {
+		defer delete(data, context.allocator)
+		if view, parsed := formats.bmodel_view_parse(data, context.allocator); parsed {
+			defer formats.bmodel_view_destroy(&view)
+			testing.expect_value(t, len(view.nodes), expected_trunk)
+		}
+	}
+	if data, err := os.read_entire_file(branch_model, context.allocator); err == nil {
+		defer delete(data, context.allocator)
+		if view, parsed := formats.bmodel_view_parse(data, context.allocator); parsed {
+			defer formats.bmodel_view_destroy(&view)
+			testing.expect_value(t, len(view.nodes), expected_branch)
+		}
+	}
 }
