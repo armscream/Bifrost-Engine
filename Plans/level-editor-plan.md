@@ -7,7 +7,9 @@
 **UI:** `Engine/src/Modules/BF_UI` (module) + vendored CalcUI
 **Status:** current as of 2026-12-16.
 
-**Landed (2026-12-16, latest):** Level build pipeline — `BF_Editor_Level` adds `Build.odin`, `Nav_Bake.odin` and `tests_build.odin`: the Validation section gains a `Build Level` action that validates first (validation errors abort the build), cooks visible, layer-visible brushes into `levels/<level>/brushes.bmesh`, `brushes.bmodel` and `collisions.bcol` through the existing brush cook path, and bakes a deterministic nav grid (`nav.bnav`) from the active terrain heightfield with slope-limit walkability and brush AABB obstacles. `Shared/Asset_Formats/bnav.odin` plus `Tools/asset_cook/bnav_write.odin` define the `.bnav` container reader/writer, and `Build.odin` writes a deterministic `level.bbuild` manifest recording artifact paths/sizes, brush/collision/nav counts and terrain/entity/spline/prefab/socket/layer counts. Headless tests cover build outputs and manifest contents, deterministic repeat builds, hidden-brush skipping, validation-error gating and nav slope/missing-terrain behaviour; `BF_Editor_Level` passes 250 tests.
+**Landed (2026-12-16, latest):** Debug-view row tooltips and icon occlusion fading — CalcUI `Popup_Item` rows accept tooltips (`Popup_Menu_Set_Item_Tooltip`, `split_button_set_item_tooltip`), BF_UI appends `split_button_set_item_tooltip` to `UI_Widget_Service` (now v44) with owned row tooltips cleaned up on widget release, and `BF_Editor` describes every debug view in the picker popup through the new facade. `BF_Editor/icons.odin` fades viewport billboards sitting behind the active terrain heightfield (bounded 16-sample camera-to-icon occlusion against the Level Authoring Service, `EDITOR_ICON_OCCLUDED_ALPHA`). Headless tests cover segment occlusion/fade alpha and full debug-view tooltip coverage; `BF_UI` passes 32 tests and `BF_Editor` 39.
+
+**Landed (2026-12-16, earlier):** Level build pipeline — `BF_Editor_Level` adds `Build.odin`, `Nav_Bake.odin` and `tests_build.odin`: the Validation section gains a `Build Level` action that validates first (validation errors abort the build), cooks visible, layer-visible brushes into `levels/<level>/brushes.bmesh`, `brushes.bmodel` and `collisions.bcol` through the existing brush cook path, and bakes a deterministic nav grid (`nav.bnav`) from the active terrain heightfield with slope-limit walkability and brush AABB obstacles. `Shared/Asset_Formats/bnav.odin` plus `Tools/asset_cook/bnav_write.odin` define the `.bnav` container reader/writer, and `Build.odin` writes a deterministic `level.bbuild` manifest recording artifact paths/sizes, brush/collision/nav counts and terrain/entity/spline/prefab/socket/layer counts. Headless tests cover build outputs and manifest contents, deterministic repeat builds, hidden-brush skipping, validation-error gating and nav slope/missing-terrain behaviour; `BF_Editor_Level` passes 250 tests.
 
 **Landed (2026-12-16, earlier):** Prefab bounds/light overrides and hierarchy drag-reparent - the Level Tools Prefabs section now edits instance-local Bounds (min/max axes) and Light (kind, colour, intensity, range, cones, casts shadow) overrides in addition to Transform/Name/Asset; Clear Node Overrides removes all five kinds and validation rejects invalid Bounds/Light override values (`prefab_override_bounds_invalid`, `prefab_override_light_invalid`). Scene Hierarchy entity rows can be dragged onto another entity row to reparent under one host undo command (Escape cancels; self/cycle/no-op drops are rejected), backed by a CalcUI `tree_item_at_point` hit query exposed through the UI facade. Headless tests cover Bounds/Light override apply/rebuild/persist/undo, entity parent undo/redo, validation codes and tree hit testing; `BF_Editor_Level` passes 240 tests and `BF_UI` 31.
 
@@ -1373,7 +1375,10 @@ authoring; P3 hotkeys and viewport controls.
   `Material graph`; the decal button says `Place Footprint Decal` so `Stamp` names only the
   sculpt tool.
 - Newly added controls keep the same ABI path (`set_tooltip`, cloned text).
-- Remaining nice-to-have: per-debug-view popup row tooltips.
+- [done] Per-debug-view popup row tooltips: CalcUI popup rows accept tooltips and
+  the split-button menu mirrors the hovered row's description into the tooltip
+  target; the debug-view picker wires a description for every row through
+  `split_button_set_item_tooltip` (`UI_Widget_Service` v44).
 
 ### 21.2 Hotkeys still to add or fix [mostly landed]
 
@@ -1538,7 +1543,7 @@ authoring; P3 hotkeys and viewport controls.
   `UI_Gizmo3D_State.size` to the CalcUI axis/ring pixel sizes.
 - [done] Entity hierarchy multi-select landed with extension point v23.
 
-### 21.7 Scene object icons (viewport and hierarchy) [interaction landed]
+### 21.7 Scene object icons (viewport and hierarchy) [interaction and occlusion landed]
 
 - [done] `BF_Editor/icons.odin` projects MapDB objects into screen-space billboards
   over the viewport cell: lights (`L`), prefab instances (`P`), the terrain node (`T`)
@@ -1559,8 +1564,10 @@ authoring; P3 hotkeys and viewport controls.
   press before scene picking; icon selection routes through the object root.
 - [done] Per-icon hover tooltips show the object kind and entity name; they update when
   the icon kind or entity name changes.
-- [ ] Occlusion fading (icons currently fade only by screen bounds/distance; no renderer
-  depth query exists).
+- [done] Occlusion fading: icons fade (`EDITOR_ICON_OCCLUDED_ALPHA` 0.28) when the
+  camera-to-icon segment dips below the active terrain heightfield, sampled through
+  the Core Level Authoring Service with a bounded 16-sample test. Mesh/geometry
+  occluders still wait on a renderer depth query.
 - [ ] Spline/generator-specific glyphs once those authoring object types exist; the
   root-authoring `A` slot already covers them.
 - [ ] If hundreds of icons become expensive, replace the UI overlay with a layered
