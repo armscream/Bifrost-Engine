@@ -7,7 +7,9 @@
 **UI:** `Engine/src/Modules/BF_UI` (module) + vendored CalcUI
 **Status:** current as of 2026-12-17.
 
-**Landed (2026-12-17, latest):** Per-region and textured terrain decals plus MapDB entity layers — Core `Renderer_Service_ABI` appends `terrain_decals_configure_at`, `terrain_decal_stamp_shaped_at`, `terrain_decal_stamp_textured_at` and `terrain_decals_clear_at`. `BF_GPU` gives every terrain instance its own micro-decal layer (one combined storage buffer per frame slot) and a bounded textured-decal list; `Terrain_Root` carries the list header, the prototype terrain pipeline uses the shared bindless layout, and `Terrain.frag` samples textured marks (albedo, aligned rotation, normal/depth perturbation) and the generated terrain shader mirrors the same path through `Shader_Graph/emit.odin`. `BF_Editor_Level` decal records add `region_id`, `rotation` and an owned `texture` source persisted in additive `.blevel` section 25 (`DECAL_EXTRAS`), replay to per-region renderer instances, and the Sculpt Inspector exposes texture/rotation fields. Editor-only layers now include MapDB entity members persisted in additive `.blevel` section 26 (`LAYER_ENTITIES`) with name snapshots for recycled-index detection, entity-flag visibility sync, Scene Hierarchy filtering and selection/reparent/lock gating, Layers section entity assignment/clear, and `layer_entity_*` validation codes. Headless tests cover per-instance/textured decal layers, decal extras round-trip, entity layer membership/visibility/lock, persistence and stale-entity validation; `BF_GPU` passes 209 tests, `Shader_Graph` 20 and `BF_Editor_Level` 293.
+**Landed (2026-12-17, latest):** Spline-driven terrain completion and terrain-method cleanup - `LEVEL_SPLINE_TERRAIN_MODE` adds `Smooth` (3x3 neighbourhood average with corridor falloff) and `Restore` (blend deformation deltas back to the undeformed base) with terrain undo labels, and `level_spline_clear_splat` erases a selected splat layer along the spline corridor with the same deterministic dithering/falloff (splat undo label `Clear splat along spline`). The Splines section adds the two modes and `Clear Splat to Spline`, gated with the terrain/splat controls. The shelved `Voxel`, `Marching_Cubes` and `Dual_Contour` terrain mesh method placeholders were removed from `Document.odin`, the Terrain panel, graph generation gating, tiled generation and tests; `.blevel` keeps its reserved method byte (written zero, ignored on read) so existing levels load. Plan closures: the cook library stays in `Engine/src/Tools/asset_cook`, and the optional GPU icon billboard pass is closed as not planned at the 128-icon UI-overlay cap. Headless tests cover smooth, restore and splat clearing; `BF_Editor_Level` passes 292 tests.
+
+**Landed (2026-12-17, earlier):** Per-region and textured terrain decals plus MapDB entity layers — Core `Renderer_Service_ABI` appends `terrain_decals_configure_at`, `terrain_decal_stamp_shaped_at`, `terrain_decal_stamp_textured_at` and `terrain_decals_clear_at`. `BF_GPU` gives every terrain instance its own micro-decal layer (one combined storage buffer per frame slot) and a bounded textured-decal list; `Terrain_Root` carries the list header, the prototype terrain pipeline uses the shared bindless layout, and `Terrain.frag` samples textured marks (albedo, aligned rotation, normal/depth perturbation) and the generated terrain shader mirrors the same path through `Shader_Graph/emit.odin`. `BF_Editor_Level` decal records add `region_id`, `rotation` and an owned `texture` source persisted in additive `.blevel` section 25 (`DECAL_EXTRAS`), replay to per-region renderer instances, and the Sculpt Inspector exposes texture/rotation fields. Editor-only layers now include MapDB entity members persisted in additive `.blevel` section 26 (`LAYER_ENTITIES`) with name snapshots for recycled-index detection, entity-flag visibility sync, Scene Hierarchy filtering and selection/reparent/lock gating, Layers section entity assignment/clear, and `layer_entity_*` validation codes. Headless tests cover per-instance/textured decal layers, decal extras round-trip, entity layer membership/visibility/lock, persistence and stale-entity validation; `BF_GPU` passes 209 tests, `Shader_Graph` 20 and `BF_Editor_Level` 293.
 
 **Landed (2026-12-17, earlier):** Per-pane viewport extension hooks and authoring icons — Core `Editor_Extension_Point` advances to v28, appending `viewport_view_proj` (pane view-projection/camera pose), pane-aware `set_pick_provider_pane`, `set_viewport_press_handler_pane` and `set_gizmo_object_pane` callbacks, plus `set_icon_provider` (`Editor_Icon_Entry { position, glyph, kind, selected, id, label }` and click callback). `BF_Editor` routes pick, press, gizmo begin/update/end and icon clicks through the pane under the pointer/focused pane while keeping one shared selection/gizmo/undo state; `icons.odin` projects host and extension icons into every pane using that pane's camera and rect (`EDITOR_ICON_SLOTS = 128 × 4`), stores pane/extension metadata for hit routing and queries extension icons per pane. `BF_Editor_Level` adds `Viewport_Panes.odin` (pane rect lookup, pane view-projection unprojection and pointer rays) and `Viewport_Icons.odin` (spline `S` and generator `G` icons with layer visibility, selection state and click selection); terrain pick, viewport terrain pick, brush press/drag/handle projection and drag rays now use the pointer pane's rect and view-projection instead of the focused ECS camera, and the level extension registers the v28 pick/press/gizmo/icon hooks with old-host fallbacks. Headless tests cover pane index routing, pane view-projection/ray selection, icon projection, extension icon hit routing, pick-provider pane dispatch and the spline/generator icon provider/click selection; `BF_Editor` passes 46 tests and `BF_Editor_Level` 282.
 
@@ -754,19 +756,20 @@ uses these samples in `Spline_Terrain.odin`.
   `base + deltas` with a `.delta` sidecar, surface rules, splat layer-id map with named
   layers and base layer 0, physics heightfield collider, micro-decal API, per-level post
   overrides, `.bmat` terrain material and material graph, auto-LOD and the CDLOD grid.
-- Methods in `Document.odin`: `Default` (grid, implemented), `Voxel`,
-  `Marching_Cubes`, `Dual_Contour` (selectable but shelved with generation disabled).
-  There is no RTIN module or method. Do not plan against one.
+- Mesh building uses the CDLOD grid builder only. The shelved `Voxel`,
+  `Marching_Cubes` and `Dual_Contour` method placeholders are removed; there is no RTIN
+  module or method. `.blevel` keeps a reserved method byte (written zero, ignored on
+  read) for format compatibility.
 - `.blevel` persists terrain, splat, regions, terrain metadata, deformation base/surface
   rules and post; keep new fields in new sections or bump the version.
-- Authoring gaps remaining: further spline-driven landscape operations and the
-  optional deferred icon billboard pass. Per-region decal layers and textured decals
+- Authoring is complete for this plan: per-region decal layers and textured decals
   are landed (additive `.blevel` `DECAL_EXTRAS`, per-instance renderer decal layers and
-  bindless textured-decal lists); lifecycle controls,
-  region management, sculpt settings, splat resolution/invert, material graph binding,
-  brush preview toggles and terrain-grid/collider controls have landed; the Splines
-  section applies Flatten/Raise/Carve terrain modes and paints splat layers along a
-  spline corridor with surface softness and undoable checkpoints.
+  bindless textured-decal lists); lifecycle controls, region management, sculpt
+  settings, splat resolution/invert, material graph binding, brush preview toggles and
+  terrain-grid/collider controls have landed; the Splines section applies
+  Flatten/Raise/Carve/Smooth/Restore terrain modes and paints or clears splat layers
+  along a spline corridor with surface softness and undoable checkpoints. The optional
+  GPU icon billboard pass is closed as not planned at the 128-icon UI-overlay cap.
 - Keep sculpt/paint operations through `level_terrain_sculpt`, `level_splat_paint` and
   the stroke step. Spline-driven terrain flatten/raise/carve and splat-layer painting
   have landed.
@@ -923,8 +926,8 @@ component/system edits use grouped undo commands. Direct Geometry-mode brush
 viewport drags and vertex/edge handle drags use one grouped command keyed by stable brush
 IDs. Decal stamp, clear and track drags use one undo command each; PCG commit undo removes
 created entities, restores removed stale entities through the commit hooks and restores
-committed mappings and overrides. Spline terrain mode and splat painting push terrain and
-splat undo commands; terrain region add/remove/duplicate/resize, blank-terrain creation
+committed mappings and overrides. Spline terrain modes (including Smooth and Restore) and splat painting/clearing push
+terrain and splat undo commands; terrain region add/remove/duplicate/resize, blank-terrain creation
 and deletion push bounded region-snapshot commands; prefab instance-local override edits
 rebuild entities and push the prefab edit command.
 
@@ -1114,7 +1117,7 @@ Do not describe collision/LOD/streaming generation as if it already exists.
   transforms/offsets/snaps and remap or prune on reverse/split/join/delete, junction
   overlay markers, network traversal helper and validation checks.
 
-### Phase 5 — Landscape persistence and tools [mostly done]
+### Phase 5 — Landscape persistence and tools [done]
 
 - [done] `.blevel` terrain/splat persistence.
 - [done] Core Level Service terrain queries.
@@ -1125,20 +1128,26 @@ Do not describe collision/LOD/streaming generation as if it already exists.
 - [done] Micro-decal API and persistent decal authoring (shoulder, Track Drag, undo,
   `.blevel` section 16 replay), per-level post override, Environment/Post/Chunks/Terrain
   panel sections, splat layers/names/base layer.
-- [done] Spline-driven terrain modes and splat painting: `level_spline_apply_terrain`
-  blends the active terrain toward the spline height along its width with smoothstep
-  falloff and surface softness for Flatten, Raise (raise-only) and Carve (carve-only)
-  modes; `level_spline_paint_splat` paints a splat layer along the corridor
-  deterministically with the same falloff. The Splines section exposes mode, width,
-  strength, offset, `Apply Spline to Terrain`, splat layer id and `Paint Splat to
-  Spline` with terrain/splat undo and a delta checkpoint for terrain modes.
+- [done] Spline-driven terrain modes and splat editing: `level_spline_apply_terrain`
+  blends the active terrain along the spline corridor with smoothstep falloff and
+  surface softness for Flatten, Raise (raise-only), Carve (carve-only), Smooth (3x3
+  neighbourhood average) and Restore (remove deformation back to the base) modes;
+  `level_spline_paint_splat` paints and `level_spline_clear_splat` erases a splat layer
+  along its corridor deterministically with the same falloff. The Splines section
+  exposes mode, width, strength, offset, `Apply Spline to Terrain`, splat layer id,
+  `Paint Splat to Spline` and `Clear Splat to Spline` with terrain/splat undo and a
+  delta checkpoint for terrain modes.
 - [done] Terrain lifecycle/resize undo: `LEVEL_TERRAIN_DOC_SNAPSHOT` deep-copies regions
   (bounded by `LEVEL_TERRAIN_UNDO_STATE_MAX_BYTES`, reusing matching MapDB nodes) and
   `LEVEL_UNDO_TERRAIN_STATE` backs New Blank Terrain, Add/Remove/Duplicate/Resize Region
   and Delete Terrain.
-- Remaining: further spline-driven landscape operations. Remaining panel gaps are in
-  §21.3. Methods are Default/Voxel/Marching_Cubes/Dual_Contour; only Default is
-  implemented, and there is no RTIN module.
+- [done] Removed the shelved Voxel, Marching_Cubes and Dual_Contour terrain mesh
+  method placeholders from `Document.odin`, the Terrain panel, graph generation gating,
+  tiled generation and tests. CDLOD grid is the sole terrain builder, with no RTIN
+  module; `.blevel` keeps its reserved method byte (written zero, ignored on read).
+- [done] Further spline-driven landscape operations: Smooth and Restore corridor modes
+  plus Clear Splat to Spline, with Splines panel controls, undo labels and headless
+  tests. Remaining panel gaps are in §21.3; all are landed.
 
 ### Phase 6 — PCG foundation [foundation landed]
 
@@ -1366,35 +1375,21 @@ Locked:
    entities for authoring objects.
 9. Preview geometry uses non-debug layered preview meshes.
 10. Foliage targets static and skeletal output in v1.
+11. The shared cook library stays in `Engine/src/Tools/asset_cook`; it is not moved to
+    `Shared/Asset_Cook`.
+12. Viewport icons stay on the CalcUI overlay: the 128-icon, 4-pane slot cap bounds
+    cost, so a GPU billboard pass is not planned.
 
-Remaining:
+Remaining (excluded from the current non-PCG/non-foliage scope):
 
 1. Bulk instance source for committed PCG/foliage output (the renderer's indirect
    instanced path exists but is ECS/chunk-driven).
-2. Locate the cook library: it landed at `Engine/src/Tools/asset_cook`; confirm whether to
-   keep it there or move it to `Shared/Asset_Cook`.
-3. `.bprefab` per-component overrides: sparse per-node Transform/Name/Asset/Bounds/Light
-   overrides and instance-local overrides landed (with instance records, Level Tools
-   placement/gizmo/authoring UI, Asset Browser drag/drop and Prefabs-section override
-   controls for Transform/Name/Asset/Bounds/Light).
-4. Editor UX completion - viewport mode/sculpt controls, Sculpt Inspector tab, standalone
-   Sockets/PCG panels, sculpt brush set, split viewports, per-pane extension
-   pick/gizmo/icon hooks and spline/generator glyphs landed; only the optional deferred
-   icon billboard pass remains if icon counts grow. Tracked in section 21.
-5. PCG completion — `parallel_for` point batching and per-point asset preview
+2. PCG completion — `parallel_for` point batching and per-point asset preview
    thumbnails (asset baking landed).
-6. Foliage polish — automatic Asset Browser refresh after bake landed; additional
-   authoring controls tracked in `Plans/foliage-generator-plan.md`.
-7. Decal polish [landed] — persisted records cover per-region renderer decal layers
-   (`.blevel` `DECAL_EXTRAS` carries the owning region ID) and textured decals (owned
-   texture source plus bindless albedo sampling in the terrain shader).
-8. Socket completion — viewport/gizmo snapping landed for brush drags and
-   spline/prefab/generator translation drags; PCG assembly consumption of authored sockets
-   remains.
-9. Layers and MapDB entities [landed] — `LAYER_ENTITIES` persists entity membership
-   with name snapshots; hidden layers drive the entity flags API for visibility and
-   locked layers gate hierarchy selection/editing. Per-entity visibility and
-   isolate/hide still use the same flags API and renderer visibility/active filtering.
+3. Foliage polish — additional authoring controls tracked in
+   `Plans/foliage-generator-plan.md`.
+4. Socket completion — PCG assembly consumption of authored sockets remains; viewport
+   and gizmo snapping landed for brush, spline, prefab and generator drags.
 
 ## 21. Editor UX remaining work
 
@@ -1608,7 +1603,7 @@ authoring; P3 hotkeys and viewport controls.
   `UI_Gizmo3D_State.size` to the CalcUI axis/ring pixel sizes.
 - [done] Entity hierarchy multi-select landed with extension point v23.
 
-### 21.7 Scene object icons (viewport and hierarchy) [landed; billboard perf deferred]
+### 21.7 Scene object icons (viewport and hierarchy) [landed]
 
 - [done] `BF_Editor/icons.odin` projects MapDB objects into screen-space billboards
   over the viewport cell: lights (`L`), prefab instances (`P`), the terrain node (`T`)
@@ -1638,8 +1633,8 @@ authoring; P3 hotkeys and viewport controls.
   layer visibility, selection state, world anchors and click selection through the
   shared authoring selection. Host and extension icons project per pane with that
   pane's camera and rect.
-- [ ] If hundreds of icons become expensive, replace the UI overlay with a layered
-  renderer billboard pass (the ABI layer path is already available).
+- [x] Evaluated: keep the CalcUI overlay. The 128-icon, 4-pane slot cap bounds cost,
+  so a layered renderer billboard pass is not planned.
 
 ### 21.8 Split viewports (Blender-style) [landed]
 
