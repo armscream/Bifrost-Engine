@@ -81,10 +81,11 @@ Compile_Diagnostic :: struct {
 }
 
 Program_Node :: struct {
-	source_id:   Graph_Node_ID,
-	type_name:   string,
-	kind:        Anim_Node_Kind,
-	gpu_lowered: bool,
+	source_id:    Graph_Node_ID,
+	type_name:    string,
+	kind:         Anim_Node_Kind,
+	gpu_lowered:  bool,
+	cpu_required: bool,
 }
 
 Program_Link :: struct {
@@ -182,10 +183,14 @@ Program_Rig_Ref :: struct {
 }
 
 Compiled_Program :: struct {
-	version:     u32,
-	kind:        Anim_Graph_Kind,
-	skeleton:    string,
-	nodes:       [dynamic]Program_Node,
+	version:      u32,
+	kind:         Anim_Graph_Kind,
+	skeleton:     string,
+	// cpu_required marks a graph that contains a node the fixed GPU command
+	// list cannot lower (collision-aware FBIK). The runtime chooses the CPU
+	// pose VM instead of the GPU path for this program.
+	cpu_required: bool,
+	nodes:        [dynamic]Program_Node,
 	links:       [dynamic]Program_Link,
 	states:      [dynamic]Program_State,
 	transitions: [dynamic]Program_Transition,
@@ -914,11 +919,13 @@ compile_graph_into :: proc(
 		allowed := (kind == .Animation && def.in_animation) || (kind == .Rig && def.in_rig)
 		if !allowed do continue
 		append(&program.nodes, Program_Node{
-			source_id   = node.id,
-			type_name   = strings.clone(node.type_name),
-			kind        = def.kind,
-			gpu_lowered = !def.cpu_preview_only,
+			source_id    = node.id,
+			type_name    = strings.clone(node.type_name),
+			kind         = def.kind,
+			gpu_lowered  = !def.cpu_preview_only && !def.cpu_required,
+			cpu_required = def.cpu_required,
 		})
+		if def.cpu_required do program.cpu_required = true
 	}
 	for wire in graph.wires {
 		if !wire.alive do continue
@@ -1651,6 +1658,7 @@ compile_pose_graph :: proc(
 			program_free_internal(&child_program)
 			return
 		}
+		if child_program.cpu_required do program.cpu_required = true
 		append(&program.rig_programs, child_program)
 		program_index = len(program.rig_programs) - 1
 	}

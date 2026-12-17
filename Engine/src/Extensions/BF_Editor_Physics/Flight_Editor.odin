@@ -336,6 +336,7 @@ physics_flight_test_start :: proc(
 	physics_flight_test_stop()
 	physics_vehicle_test_stop()
 	physics_asset_test_stop()
+	physics_asset_ragdoll_stop()
 	if EXT.preview_active do physics_editor_preview_exit()
 	abs, abs_ok := physics_asset_abs_path(asset_source, allocator)
 	if !abs_ok do return false

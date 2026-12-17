@@ -41,6 +41,16 @@ Physics_Asset_UI :: struct {
 	break_force_box:   u64,
 	break_torque_box:  u64,
 
+	// Ragdoll / physical animation preview controls.
+	ragdoll_mode_combo:      u64,
+	ragdoll_blend_box:       u64,
+	ragdoll_strength_box:    u64,
+	ragdoll_damping_box:     u64,
+	ragdoll_kinematic_check: u64,
+	ragdoll_info_label:      u64,
+	ragdoll_clip_box:        u64,
+	ragdoll_time_box:        u64,
+
 	body_items:       [PHYSICS_ASSET_MAX_ITEMS]string,
 	body_item_count:  int,
 	shape_items:      [PHYSICS_ASSET_MAX_ITEMS]string,
@@ -74,14 +84,17 @@ physics_asset_free_items :: proc() {
 
 physics_asset_deactivate :: proc() {
 	allocator := physics_editor_allocator()
+	physics_asset_ragdoll_stop()
 	physics_asset_free_items()
 	physics_asset_doc_clear(&EXT.asset_doc, allocator)
 	if len(EXT.asset_path) > 0 do delete(EXT.asset_path, allocator)
 	if len(EXT.asset_skel_path) > 0 do delete(EXT.asset_skel_path, allocator)
 	if len(EXT.asset_status) > 0 do delete(EXT.asset_status, allocator)
+	if len(EXT.asset_clip_path) > 0 do delete(EXT.asset_clip_path, allocator)
 	EXT.asset_path = ""
 	EXT.asset_skel_path = ""
 	EXT.asset_status = ""
+	EXT.asset_clip_path = ""
 	EXT.asset_ui = {}
 	EXT.asset_built = false
 	EXT.asset_selected_body = -1
@@ -382,6 +395,86 @@ physics_asset_on_test_reset :: proc "c" (user: rawptr, widget: u64) {
 	physics_asset_on_test_start(nil, 0)
 }
 
+@(private)
+physics_asset_on_ragdoll_start :: proc "c" (user: rawptr, widget: u64) {
+	context = runtime.default_context()
+	_ = user
+	_ = widget
+	physics_asset_set_path(&EXT.asset_path, EXT.asset_ui.path_box)
+	ui := &EXT.asset_ui
+	mode_sel := physics_ui_get_combo_selected(ui.ragdoll_mode_combo)
+	EXT.asset_ragdoll_mode = mode_sel == 1 ? .Physical_Animation : .Ragdoll
+	EXT.asset_ragdoll_blend = clamp(
+		physics_ui_read_f32(ui.ragdoll_blend_box, EXT.asset_ragdoll_blend), f32(0), f32(1),
+	)
+	EXT.asset_ragdoll_strength = max(
+		physics_ui_read_f32(ui.ragdoll_strength_box, EXT.asset_ragdoll_strength), f32(0),
+	)
+	EXT.asset_ragdoll_damping = max(
+		physics_ui_read_f32(ui.ragdoll_damping_box, EXT.asset_ragdoll_damping), f32(0),
+	)
+	EXT.asset_ragdoll_kinematic = physics_ui_get_checked(
+		ui.ragdoll_kinematic_check, EXT.asset_ragdoll_kinematic,
+	)
+	allocator := physics_editor_allocator()
+	if physics_asset_ragdoll_start(&EXT.asset_doc, EXT.asset_path, allocator) {
+		physics_asset_set_status("Ragdoll preview running")
+	} else {
+		physics_asset_set_status("Ragdoll preview failed: save the asset first")
+	}
+}
+
+@(private)
+physics_asset_on_ragdoll_stop :: proc "c" (user: rawptr, widget: u64) {
+	context = runtime.default_context()
+	_ = user
+	_ = widget
+	physics_asset_ragdoll_stop()
+	physics_asset_set_status("Ragdoll preview stopped")
+}
+
+@(private)
+physics_asset_on_ragdoll_get_up :: proc "c" (user: rawptr, widget: u64) {
+	context = runtime.default_context()
+	_ = user
+	_ = widget
+	if physics_asset_ragdoll_get_up() {
+		physics_asset_set_status("Ragdoll get-up started")
+	} else {
+		physics_asset_set_status("Get-up failed: no ragdoll preview")
+	}
+}
+
+@(private)
+physics_asset_on_ragdoll_sample :: proc "c" (user: rawptr, widget: u64) {
+	context = runtime.default_context()
+	_ = user
+	_ = widget
+	ui := &EXT.asset_ui
+	physics_asset_set_path(&EXT.asset_clip_path, ui.ragdoll_clip_box)
+	EXT.asset_clip_time = max(
+		physics_ui_read_f32(ui.ragdoll_time_box, EXT.asset_clip_time), f32(0),
+	)
+	if physics_asset_ragdoll_sample_clip(EXT.asset_clip_path, EXT.asset_clip_time) {
+		physics_asset_set_status(fmt.tprintf("Sampled clip %.2fs", EXT.asset_clip_time))
+	} else {
+		physics_asset_set_status("Clip sample failed: bad clip or no ragdoll preview")
+	}
+}
+
+@(private)
+physics_asset_on_ragdoll_hit :: proc "c" (user: rawptr, widget: u64) {
+	context = runtime.default_context()
+	_ = user
+	_ = widget
+	bone: i32 = -1
+	if physics_asset_ragdoll_hit_test({0, 2.5, 0}, {0, -3, 0}, &bone) {
+		physics_asset_set_status(fmt.tprintf("Hitbox hit on bone %d", bone))
+	} else {
+		physics_asset_set_status("Hitbox test: no hit")
+	}
+}
+
 // --- Panel build/step ------------------------------------------------------
 
 physics_asset_ui_build :: proc "c" (
@@ -494,6 +587,45 @@ physics_asset_ui_build :: proc "c" (
 	row = physics_ui_row(column, "physics.asset.bind.actions")
 	physics_ui_button(row, "physics.asset.assign", "Assign To Selected", physics_asset_on_assign, true)
 	physics_ui_button(row, "physics.asset.unassign", "Unassign", physics_asset_on_unassign, true)
+
+	physics_ui_header(column, "physics.asset.hdr.ragdoll", "Ragdoll / Physical Animation")
+	row = physics_ui_row(column, "physics.asset.ragdoll.mode.row")
+	physics_ui_field_label(row, "physics.asset.ragdoll.mode.label", "Mode")
+	ui.ragdoll_mode_combo = physics_ui_combo(
+		row, "physics.asset.ragdoll.mode.combo",
+		[]string{"Ragdoll", "Physical Animation"}, i32(EXT.asset_ragdoll_mode),
+	)
+	row = physics_ui_row(column, "physics.asset.ragdoll.pose.row")
+	physics_ui_field_label(row, "physics.asset.ragdoll.blend.label", "Blend")
+	ui.ragdoll_blend_box = physics_ui_text_box(
+		row, "physics.asset.ragdoll.blend.box", fmt.tprintf("%.3f", EXT.asset_ragdoll_blend),
+	)
+	physics_ui_field_label(row, "physics.asset.ragdoll.strength.label", "Strength")
+	ui.ragdoll_strength_box = physics_ui_text_box(
+		row, "physics.asset.ragdoll.strength.box", fmt.tprintf("%.3f", EXT.asset_ragdoll_strength),
+	)
+	physics_ui_field_label(row, "physics.asset.ragdoll.damping.label", "Damp")
+	ui.ragdoll_damping_box = physics_ui_text_box(
+		row, "physics.asset.ragdoll.damping.box", fmt.tprintf("%.3f", EXT.asset_ragdoll_damping),
+	)
+	row = physics_ui_row(column, "physics.asset.ragdoll.flags.row")
+	ui.ragdoll_kinematic_check = physics_ui_check(
+		row, "physics.asset.ragdoll.kinematic", "Kinematic Target", EXT.asset_ragdoll_kinematic,
+	)
+	row = physics_ui_row(column, "physics.asset.ragdoll.actions.row")
+	physics_ui_button(row, "physics.asset.ragdoll.start", "Start", physics_asset_on_ragdoll_start, true)
+	physics_ui_button(row, "physics.asset.ragdoll.stop", "Stop", physics_asset_on_ragdoll_stop, true)
+	physics_ui_button(row, "physics.asset.ragdoll.getup", "Get Up", physics_asset_on_ragdoll_get_up, true)
+	physics_ui_button(row, "physics.asset.ragdoll.hit", "Hit Test", physics_asset_on_ragdoll_hit, true)
+	row = physics_ui_row(column, "physics.asset.ragdoll.clip.row")
+	physics_ui_field_label(row, "physics.asset.ragdoll.clip.label", "Clip")
+	ui.ragdoll_clip_box = physics_ui_text_box(row, "physics.asset.ragdoll.clip.box", EXT.asset_clip_path)
+	physics_ui_field_label(row, "physics.asset.ragdoll.time.label", "Time")
+	ui.ragdoll_time_box = physics_ui_text_box(
+		row, "physics.asset.ragdoll.time.box", fmt.tprintf("%.3f", EXT.asset_clip_time),
+	)
+	physics_ui_button(row, "physics.asset.ragdoll.sample", "Sample", physics_asset_on_ragdoll_sample, true)
+	ui.ragdoll_info_label = physics_ui_label(column, "physics.asset.ragdoll.info", "No ragdoll preview.")
 
 	ui.status_label = physics_ui_label(column, "physics.asset.status", "No physics asset loaded.")
 }
@@ -718,6 +850,20 @@ physics_asset_ui_step :: proc() {
 			EXT.asset_selected_constraint = sel
 			ui.loaded_signature = 0
 		}
+	}
+	if EXT.asset_ragdoll_active {
+		_ = physics_asset_ragdoll_refresh_info()
+		info := EXT.asset_ragdoll_info
+		physics_ui_set_text(
+			ui.ragdoll_info_label,
+			fmt.tprintf(
+				"bodies=%d hitboxes=%d blend=%.2f target=%.2f lod=%d active=%d bone=%d",
+				info.body_count, info.hitbox_count, info.blend, info.target_blend,
+				info.lod, info.active_bodies, EXT.asset_ragdoll_last_bone,
+			),
+		)
+	} else {
+		physics_ui_set_text(ui.ragdoll_info_label, "No ragdoll preview.")
 	}
 	physics_ui_set_text(ui.status_label, len(EXT.asset_status) > 0 ? EXT.asset_status : "No physics asset loaded.")
 }

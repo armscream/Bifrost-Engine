@@ -195,6 +195,7 @@ Anim_Node_Def :: struct {
 	in_animation:      bool,
 	in_rig:            bool,
 	cpu_preview_only:  bool,
+	cpu_required:      bool,
 	inputs:            []Anim_Port_Def,
 	outputs:           []Anim_Port_Def,
 	config:            []Anim_Config_Def,
@@ -397,6 +398,10 @@ anim_def :: proc(
 		in_animation     = animation,
 		in_rig           = rig,
 		cpu_preview_only = cpu_preview_only,
+		// Collision-aware FBIK and other data-dependent solvers cannot be
+		// lowered to the fixed GPU command list; they mark the graph for the
+		// CPU pose VM fallback instead of failing runtime compilation.
+		cpu_required     = kind == .Full_Body_IK_Collision,
 		inputs           = inputs,
 		outputs          = outputs,
 		config           = config,
@@ -952,8 +957,8 @@ Anim_Catalog_Register_All :: proc(catalog: ^Anim_Catalog) {
 		))
 
 	anim_def(catalog, "Full Body IK (Collision)", "IK",
-		"Collision-aware dynamic FBIK; editor preview only",
-		.Full_Body_IK_Collision, false, true, true,
+		"Collision-aware dynamic FBIK; CPU pose VM fallback",
+		.Full_Body_IK_Collision, false, true, false,
 		anim_ports(
 			ain("Pose", ANIM_TYPE_POSE, true),
 			ain("Weight", ANIM_TYPE_FLOAT),

@@ -133,6 +133,7 @@ physics_editor_preview_build_bodies :: proc() {
 
 physics_editor_preview_enter :: proc() -> bool {
 	physics_asset_test_stop()
+	physics_asset_ragdoll_stop()
 	physics_vehicle_test_stop()
 	physics_flight_test_stop()
 	desc := physics_editor_preview_desc()

@@ -202,6 +202,9 @@ test_animation_catalog_and_locmotion_compile :: proc(t: ^testing.T) {
 	debug_def := Anim_Catalog_Find(catalog, "Debug Draw")
 	testing.expect(t, debug_def != nil && debug_def.cpu_preview_only,
 		"Debug Draw is cpu_preview_only")
+	fbik_def := Anim_Catalog_Find(catalog, "Full Body IK (Collision)")
+	testing.expect(t, fbik_def != nil && fbik_def.cpu_required,
+		"collision-aware FBIK is marked cpu_required")
 
 	graph := test_make_locomotion_graph()
 	defer Graph_Free(&graph)
@@ -643,4 +646,36 @@ test_animation_compile_missing_sinks :: proc(t: ^testing.T) {
 		"a Rig graph needs a Pose Input")
 	testing.expect(t, Compile_Has_Error(&rig_result, .Missing_Output),
 		"a Rig graph needs a Pose Output")
+}
+
+@(test)
+test_animation_compile_cpu_required_rig_selects_cpu_vm :: proc(t: ^testing.T) {
+	rig := test_anim_graph(ANIM_KIND_RIG)
+	defer Graph_Free(&rig)
+	input := test_anim_node_test(&rig, "Pose Input")
+	fbik := test_anim_node_test(&rig, "Full Body IK (Collision)")
+	test_anim_cfg(&rig, fbik, "pins", Graph_Value("pelvis"))
+	test_wire_test(&rig, input, "Pose", fbik, "Pose")
+	out := test_anim_node_test(&rig, "Pose Output")
+	test_wire_test(&rig, fbik, "Pose", out, "Pose")
+
+	resolver := Test_Rig_Resolver{}
+	result := Compile_Graph(&rig, Compile_Options{
+		resolver = Compile_Resolver{
+			user         = &resolver,
+			resolve_bone = test_resolve_bone,
+		},
+	})
+	defer Compile_Result_Free(&result)
+	testing.expect(t, result.ok, "collision-aware FBIK compiles for the CPU pose VM")
+	testing.expect(t, result.program.cpu_required, "the compiled program is marked cpu_required")
+	found := false
+	for node in result.program.nodes {
+		if node.kind == .Full_Body_IK_Collision {
+			found = true
+			testing.expect(t, node.cpu_required && !node.gpu_lowered,
+				"the FBIK node stays off the fixed GPU command list")
+		}
+	}
+	testing.expect(t, found, "the compiled program contains the FBIK node")
 }

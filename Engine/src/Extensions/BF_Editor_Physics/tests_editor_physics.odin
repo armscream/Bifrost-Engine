@@ -1253,3 +1253,107 @@ test_physics_authoring_constraint_undo :: proc(t: ^testing.T) {
 	testing.expect(t, remove_cmd.apply(remove_cmd.user))
 	testing.expect_value(t, len(TEST_STATE_VALUE.constraints), 0)
 }
+
+@(test)
+test_physics_asset_ragdoll_preview_blend_animation_hitbox :: proc(t: ^testing.T) {
+	sync.mutex_lock(&PHYSICS_EDITOR_TEST_LOCK)
+	defer sync.mutex_unlock(&PHYSICS_EDITOR_TEST_LOCK)
+	if !test_setup(t) do return
+	defer test_teardown()
+
+	root, root_ok := test_temp_asset_root(t)
+	if !root_ok do return
+	EXT.asset_root = root
+	defer {
+		delete(EXT.asset_root, physics_editor_allocator())
+		EXT.asset_root = ""
+	}
+	allocator := physics_editor_allocator()
+	skel_path := test_asset_path(root, "skeletons/hero.bSK")
+	defer delete(skel_path)
+	testing.expect(t, test_write_skel(skel_path, 0xAAAB), "write skeleton")
+
+	physics_asset_doc_init(&EXT.asset_doc, allocator)
+	testing.expect(
+		t,
+		physics_asset_doc_generate_from_skeleton(&EXT.asset_doc, "skeletons/hero.bSK", allocator),
+	)
+	testing.expect(
+		t,
+		physics_asset_doc_save_file(&EXT.asset_doc, "physics/hero.bphys", allocator),
+		"save physics asset",
+	)
+	physics_path := test_asset_path(root, "physics/hero.bphys")
+	defer {
+		_ = os.remove(physics_path)
+		delete(physics_path)
+	}
+
+	// Ragdoll preview: spawn, blend control, get-up and hitbox query.
+	physics_asset_ragdoll_set_mode(.Ragdoll)
+	EXT.asset_ragdoll_blend = 0.5
+	EXT.asset_ragdoll_strength = 1.5
+	EXT.asset_ragdoll_damping = 0.5
+	EXT.asset_ragdoll_kinematic = false
+	testing.expect(
+		t,
+		physics_asset_ragdoll_start(&EXT.asset_doc, "physics/hero.bphys", allocator),
+		"ragdoll preview starts",
+	)
+	testing.expect(t, EXT.asset_ragdoll_active)
+	ragdoll_handle := EXT.asset_ragdoll_handle
+	testing.expect(t, ragdoll_handle != Core.PHYSICS_RAGDOLL_HANDLE_INVALID)
+	info: Core.Physics_Ragdoll_Info
+	testing.expect(t, Core.engine_physics_ragdoll_info(ragdoll_handle, &info))
+	testing.expect_value(t, info.mode, Core.Physics_Ragdoll_Mode.Ragdoll)
+	testing.expect_value(t, info.body_count, u32(5))
+	testing.expect(t, info.hitbox_count >= 3, "leaf hitboxes spawned with the ragdoll")
+	testing.expectf(t, abs(info.blend - 0.5) < 1e-4, "initial blend %v", info.blend)
+
+	testing.expect(t, physics_asset_ragdoll_set_blend(0.75))
+	_ = physics_asset_ragdoll_refresh_info()
+	testing.expectf(t, abs(EXT.asset_ragdoll_info.target_blend - 0.75) < 1e-4,
+		"blend control reaches runtime, got %v", EXT.asset_ragdoll_info.target_blend)
+	testing.expect(t, physics_asset_ragdoll_get_up(0.2))
+
+	bone: i32 = -1
+	hit: Core.Physics_Ray_Hit
+	testing.expect(t, physics_asset_ragdoll_hit_test({0, 4, 0}, {0, -4, 0}, &bone, &hit))
+	testing.expect(t, bone >= 0, "hitbox hit resolves a bone index")
+	testing.expect(t, EXT.asset_ragdoll_last_bone >= 0)
+	testing.expect(t, !physics_asset_ragdoll_hit_test({100, 100, 100}, {1, 0, 0}, &bone, &hit))
+
+	physics_asset_ragdoll_stop()
+	testing.expect(t, !EXT.asset_ragdoll_active)
+	testing.expect_value(t, EXT.asset_ragdoll_handle, Core.PHYSICS_RAGDOLL_HANDLE_INVALID)
+	stats: Core.Physics_World_Stats
+	Core.engine_physics_world_stats(&stats)
+	testing.expect_value(t, stats.body_count, u32(0))
+
+	// Physical animation preview: PD strength/damping and kinematic variant.
+	physics_asset_ragdoll_set_mode(.Physical_Animation)
+	EXT.asset_ragdoll_blend = 0.6
+	EXT.asset_ragdoll_strength = 2.5
+	EXT.asset_ragdoll_damping = 0.8
+	EXT.asset_ragdoll_kinematic = true
+	testing.expect(
+		t,
+		physics_asset_ragdoll_start(&EXT.asset_doc, "physics/hero.bphys", allocator),
+		"physical animation preview starts",
+	)
+	ragdoll_handle = EXT.asset_ragdoll_handle
+	testing.expect(t, Core.engine_physics_ragdoll_info(ragdoll_handle, &info))
+	testing.expect_value(t, info.mode, Core.Physics_Ragdoll_Mode.Physical_Animation)
+	testing.expect(t, info.kinematic, "kinematic target variant enabled")
+	testing.expectf(t, abs(info.strength - 2.5) < 1e-4, "strength %v", info.strength)
+	testing.expectf(t, abs(info.damping - 0.8) < 1e-4, "damping %v", info.damping)
+	testing.expect(t, !physics_asset_ragdoll_sample_clip("clips/missing.banim", 0.1),
+		"missing clip is rejected")
+	for _ in 0 ..< 6 do Core.engine_physics_world_step(1.0 / 60.0, 1)
+	testing.expect(t, physics_asset_ragdoll_refresh_info())
+
+	physics_asset_ragdoll_stop()
+	testing.expect_value(t, EXT.asset_ragdoll_handle, Core.PHYSICS_RAGDOLL_HANDLE_INVALID)
+	physics_asset_doc_clear(&EXT.asset_doc, allocator)
+	_ = os.remove(skel_path)
+}

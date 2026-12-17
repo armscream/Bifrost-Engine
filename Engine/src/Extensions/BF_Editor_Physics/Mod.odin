@@ -178,6 +178,18 @@ EXT_STATE :: struct {
 	asset_test_active:   bool,
 	asset_test_paused:   bool,
 	asset_rig:           Core.Physics_Rig_Handle,
+	asset_ragdoll_active:   bool,
+	asset_ragdoll_paused:   bool,
+	asset_ragdoll_mode:     Core.Physics_Ragdoll_Mode,
+	asset_ragdoll_blend:    f32,
+	asset_ragdoll_strength: f32,
+	asset_ragdoll_damping:  f32,
+	asset_ragdoll_kinematic: bool,
+	asset_ragdoll_handle:   Core.Physics_Ragdoll_Handle,
+	asset_ragdoll_info:     Core.Physics_Ragdoll_Info,
+	asset_ragdoll_last_bone: i32,
+	asset_clip_path:        string,
+	asset_clip_time:        f32,
 
 	// Stage 6 vehicle editor state.
 	vehicle_panel:         u64,
@@ -232,6 +244,14 @@ physics_editor_reset_defaults :: proc() {
 	EXT.asset_selected_shape = -1
 	EXT.asset_selected_constraint = -1
 	EXT.asset_rig = Core.PHYSICS_RIG_HANDLE_INVALID
+	EXT.asset_ragdoll_mode = .Ragdoll
+	EXT.asset_ragdoll_blend = 1
+	EXT.asset_ragdoll_strength = 1
+	EXT.asset_ragdoll_damping = 1
+	EXT.asset_ragdoll_kinematic = false
+	EXT.asset_ragdoll_handle = Core.PHYSICS_RAGDOLL_HANDLE_INVALID
+	EXT.asset_ragdoll_last_bone = -1
+	EXT.asset_clip_time = 0
 	EXT.vehicle_selected_wheel = -1
 	EXT.vehicle_selected_curve = -1
 	EXT.vehicle_handle = Core.PHYSICS_VEHICLE_HANDLE_INVALID
@@ -374,11 +394,13 @@ physics_editor_deactivate :: proc() {
 		EXT.ep.drop_external_commands(EXT.ep.instance, rawptr(&EXT))
 	}
 	physics_editor_preview_exit()
+	physics_asset_ragdoll_stop()
 	physics_asset_test_stop()
 	physics_vehicle_deactivate()
 	physics_flight_deactivate()
 	physics_asset_deactivate()
 	physics_overlay_clear()
+	physics_asset_ragdoll_stop()
 	physics_editor_clear_preview_maps()
 	EXT.built = false
 	EXT.asset_built = false
@@ -408,6 +430,7 @@ physics_editor_step :: proc(raw_ctx: rawptr) {
 	}
 	stepping := (EXT.preview_active && !EXT.preview_paused) ||
 		(EXT.asset_test_active && !EXT.asset_test_paused) ||
+		(EXT.asset_ragdoll_active && !EXT.asset_ragdoll_paused) ||
 		(EXT.vehicle_test_active && !EXT.vehicle_test_paused) ||
 		(EXT.flight_test_active && !EXT.flight_test_paused)
 	if stepping {
@@ -422,7 +445,7 @@ physics_editor_step :: proc(raw_ctx: rawptr) {
 		}
 		if EXT.preview_accum > fixed do EXT.preview_accum = 0
 	} else if !EXT.preview_active && !EXT.asset_test_active &&
-		!EXT.vehicle_test_active && !EXT.flight_test_active {
+		!EXT.asset_ragdoll_active && !EXT.vehicle_test_active && !EXT.flight_test_active {
 		EXT.preview_accum = 0
 	}
 	physics_ui_step()

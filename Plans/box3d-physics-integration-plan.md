@@ -24,12 +24,12 @@ document owns the detailed design; this file owns ordering and acceptance.
 | 4 | Editor v1: physics tab, overlays, pick/gizmo, collider editing, undo | Landed |
 | 5 | Constraints, `.bphys` physics assets, Physics Asset Editor | Landed |
 | 6 | Vehicles (`.bvehicle`) and unified flight models (`.bflight`) | Landed |
-| 7 | GPU rig graph/IK/FBIK, physical animation and ragdolls | Planned |
+| 7 | GPU rig graph/IK/FBIK, physical animation and ragdolls | Landed |
 | 8 | Networking (BF_REP, 100–250 players), replay tab/timeline | Planned |
 | 9 | `BF_Ballistics` plugin: profiles, spread groups, penetration/ricochet | Planned |
 | 10 | Hardening, benchmarks, SIMD glue loops, docs | Planned |
 
-Stages 0-6 are landed (2026-12-17). Update this table and the stage
+Stages 0-7 are landed (2026-12-17). Update this table and the stage
 checkboxes as later stages land.
 
 ## 2. Dependency graph
@@ -743,13 +743,13 @@ ragdolls feed the GPU pose pass without full-pose readbacks.
 
 ### Definition of done
 
-- [ ] Two-bone IK, aim and a FABRIK chain run on the GPU.
-- [ ] FBIK/collision-aware graph takes the CPU VM path.
-- [ ] A `.bSKM` entity blends animation → ragdoll → animation.
-- [ ] Physical animation follows a target pose with tunable strength.
-- [ ] Skinning stays on the GPU; no full-pose readback.
-- [ ] Caps and LOD keep active ragdolls/characters within budget.
-- [ ] Hitboxes return the expected bone.
+- [x] Two-bone IK, aim and a FABRIK chain run on the GPU.
+- [x] FBIK/collision-aware graph takes the CPU VM path.
+- [x] A `.bSKM` entity blends animation → ragdoll → animation.
+- [x] Physical animation follows a target pose with tunable strength.
+- [x] Skinning stays on the GPU; no full-pose readback.
+- [x] Caps and LOD keep active ragdolls/characters within budget.
+- [x] Hitboxes return the expected bone.
 
 ### Validation
 
@@ -759,6 +759,72 @@ odin test Engine/src/Modules/BF_GPU
 odin test Engine/src/Extensions/BF_Editor_Physics
 odin check Project -no-entry-point
 ```
+
+### Landed notes
+
+- Core SDK v2: `PHYSICS_SERVICE_VERSION` is 5. Appended
+  `Physics_Ragdoll_Handle`/`PHYSICS_RAGDOLL_HANDLE_INVALID`,
+  `Physics_Ragdoll_Mode` (`Ragdoll`, `Physical_Animation`),
+  `Physics_Ragdoll_Desc`, `Physics_Body_Target` and `Physics_Ragdoll_Info`,
+  plus caps/LOD constants (`PHYSICS_MAX_RAGDOLL_BODIES=32`,
+  `PHYSICS_MAX_ACTIVE_RAGDOLLS=64`, near/far 40/160 m, blend rate 4). The
+  vtable appends ragdoll create/destroy/set_blend/get_up/info/hit/
+  set_target/set_targets/sample_clip and physical_animation_create/configure
+  wrapping `engine_physics_ragdoll_*` and `engine_physics_physical_animation_*`.
+- BF_Box3D_Physics (`Ragdoll.odin`, `Registry.odin`, `Box3D.odin`,
+  `Replay.odin`): a ragdoll is a `.bphys` rig spawned through the Stage 5 rig
+  path with registry kind `Ragdoll`. Blend ramp drives dynamic/kinematic body
+  switching; get-up ramps blend to 0; physical animation samples `.bANIM`
+  partial bone targets or uploaded per-bone targets and applies PD force/torque
+  (bounded) with tunable strength/damping, plus the kinematic
+  `Body_SetTargetTransform` variant. Hitbox queries return the resolved bone
+  (preferring query-only/sensor shapes); distance LOD (near 40 m, far 160 m)
+  and the 64 active-ragdoll cap bound pre-step work; ragdoll state releases
+  with the world. New tests: `tests_ragdoll.odin` (3).
+- BF_Graph: `Anim_Node_Def.cpu_required`/`Program_Node.cpu_required`/
+  `Compiled_Program.cpu_required` mark collision-aware nodes. `Full Body IK
+  (Collision)` now compiles for the CPU pose VM instead of failing as
+  `cpu_preview_only`; `Debug Draw` remains preview-only. New test
+  `test_animation_compile_cpu_required_rig_selects_cpu_vm`.
+- BF_GPU: `Gpu_Rig.odin` loads `.bgraph` through BF_Graph (new `BF_Graph`
+  dependency), lowers Rig nodes to a fixed `RIG_MAX_COMMANDS=32` command list
+  plus chain-bone table, and implements the CPU pose VM for `cpu_required`
+  graphs with the same command contract (two-bone IK, look-at, FABRIK/CCD,
+  full-body IK, physics pose; twist/spring/stretch are validated no-ops).
+  Per-entity bridge state carries compact physics body TRS, query results and
+  target pose; `gpu_rig_update` fills one instance per render slot, reserves
+  `Rig_Bone_Pose` blocks for the GPU path and evaluates CPU-path graphs into
+  an uploaded `Rig_CPU_Pose` buffer. `Vk_Rig.odin` + `RigPose.comp` add the
+  leading compute pass (base animated world pose then one batched dispatch per
+  command stage across slots); `SkinPalette.comp` consumes `Rig_Bone_Pose` or
+  `Rig_CPU_Pose` before applying inverse bind, so skinning stays on the GPU and
+  no full pose is read back. New buffer kinds cover graph, chain, instance,
+  bone/CPU poses, physics bodies and query results. Headless `tests_rig.odin`
+  (7) cover IK/FABRIK/aim reach, query-target placement, physics pose blend,
+  graph lowering and CPU-path selection.
+- BF_ECS: `Physics_Ragdoll` component (`asset`, `handle`, `blend`,
+  `strength`, `damping`, `mode`, `kinematic`, `active`, `lod`) with
+  `world_physics_ragdoll_*` helpers and `Ragdoll_Added`/`Ragdoll_Removed`
+  events; world clone invalidates the handle. `Physics_Sync.odin` creates a
+  ragdoll or physical animation through the Core SDK, pushes blend and PD
+  settings each sync, recreates on asset/mode change, includes the root rig
+  body in dynamic transform readback, and destroys on removal/entity destroy.
+  New test `tests_physics_ragdolls.odin`.
+- Editor (`BF_Editor_Physics`): the Physics Asset Editor tab gains a Ragdoll /
+  Physical Animation section (mode, blend, strength, damping, kinematic
+  toggle, start/stop/get-up/hit-test/clip sample and live info readout);
+  ragdoll preview owns the single preview world and is stepped with the other
+  tool previews. Helper procs on the asset document mirror the preview
+  lifecycle for headless tests (`test_physics_asset_ragdoll_preview_blend_animation_hitbox`).
+  The Rig Graph authoring tab remains in `BF_Editor_Anim`.
+- Validation run 2026-12-17 (serial test flags): `BF_Box3D_Physics` 33,
+  `BF_GPU` 216, `BF_Graph` 25, `BF_ECS` 36, `BF_Editor_Physics` 10;
+  `odin check Project -no-entry-point` passes; `glslangValidator -V` compiles
+  `RigPose.comp` and `SkinPalette.comp`.
+- Deferred: GPU target ring (CPU partial `.bANIM` sampling is the v1 path),
+  automatic ECS animation playback driving `ragdoll_sample_clip` (the helper
+  and ECS sample API are ready), breakable-constraint limb detachment, and
+  live Rig Graph solver overlays/preview in the editor tab.
 
 ---
 
@@ -901,7 +967,7 @@ odin check Project -no-entry-point
 - [x] Stage 4 — Editor v1
 - [x] Stage 5 — Constraints and physics assets
 - [x] Stage 6 — Vehicles and flight
-- [ ] Stage 7 — Rig graph, IK/FBIK, physical animation and ragdolls
+- [x] Stage 7 — Rig graph, IK/FBIK, physical animation and ragdolls
 - [ ] Stage 8 — Networking, 100–250 players, replay editor
 - [ ] Stage 9 — BF_Ballistics plugin
 - [ ] Stage 10 — Hardening, benchmarks, SIMD, docs

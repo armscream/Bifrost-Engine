@@ -599,6 +599,7 @@ physics_asset_test_start :: proc(
 	allocator: mem.Allocator,
 ) -> bool {
 	if doc == nil || len(asset_source) == 0 do return false
+	physics_asset_ragdoll_stop()
 	physics_asset_test_stop()
 	physics_vehicle_test_stop()
 	physics_flight_test_stop()
@@ -621,4 +622,127 @@ physics_asset_test_start :: proc(
 	EXT.asset_test_paused = false
 	EXT.preview_accum = 0
 	return true
+}
+
+// --- Ragdoll / physical animation preview -----------------------------------
+
+physics_asset_ragdoll_refresh_info :: proc() -> bool {
+	if EXT.asset_ragdoll_handle == Core.PHYSICS_RAGDOLL_HANDLE_INVALID do return false
+	info: Core.Physics_Ragdoll_Info
+	if !Core.engine_physics_ragdoll_info(EXT.asset_ragdoll_handle, &info) do return false
+	EXT.asset_ragdoll_info = info
+	return true
+}
+
+physics_asset_ragdoll_stop :: proc() {
+	if EXT.asset_ragdoll_handle != Core.PHYSICS_RAGDOLL_HANDLE_INVALID {
+		_ = Core.engine_physics_ragdoll_destroy(EXT.asset_ragdoll_handle)
+		EXT.asset_ragdoll_handle = Core.PHYSICS_RAGDOLL_HANDLE_INVALID
+	}
+	if EXT.asset_ragdoll_active {
+		Core.engine_physics_world_clear()
+		_ = Core.engine_physics_world_reset()
+	}
+	EXT.asset_ragdoll_active = false
+	EXT.asset_ragdoll_paused = false
+	EXT.asset_ragdoll_info = {}
+	EXT.asset_ragdoll_last_bone = -1
+	EXT.preview_accum = 0
+}
+
+physics_asset_ragdoll_set_mode :: proc(mode: Core.Physics_Ragdoll_Mode) {
+	EXT.asset_ragdoll_mode = mode
+}
+
+physics_asset_ragdoll_set_blend :: proc(blend: f32) -> bool {
+	EXT.asset_ragdoll_blend = clamp(blend, f32(0), f32(1))
+	if EXT.asset_ragdoll_handle == Core.PHYSICS_RAGDOLL_HANDLE_INVALID do return false
+	res := Core.engine_physics_ragdoll_set_blend(EXT.asset_ragdoll_handle, EXT.asset_ragdoll_blend)
+	if res.error != .None do return false
+	_ = physics_asset_ragdoll_refresh_info()
+	return true
+}
+
+physics_asset_ragdoll_start :: proc(
+	doc: ^Physics_Asset_Doc,
+	asset_source: string,
+	allocator: mem.Allocator,
+) -> bool {
+	if doc == nil || len(asset_source) == 0 do return false
+	physics_asset_ragdoll_stop()
+	physics_asset_test_stop()
+	physics_vehicle_test_stop()
+	physics_flight_test_stop()
+	if EXT.preview_active do physics_editor_preview_exit()
+	abs, abs_ok := physics_asset_abs_path(asset_source, allocator)
+	if !abs_ok do return false
+	defer delete(abs, allocator)
+	desc := physics_editor_preview_desc()
+	if Core.engine_physics_world_reset(&desc).error != .None do return false
+	rd := Core.Physics_Ragdoll_Desc {
+		asset_source  = abs,
+		skeleton_hash = doc.skeleton_hash,
+		position      = {0, 1.5, 0},
+		rotation      = quaternion(w = 1, x = 0, y = 0, z = 0),
+		mode          = EXT.asset_ragdoll_mode,
+		blend         = EXT.asset_ragdoll_blend,
+		strength      = EXT.asset_ragdoll_strength,
+		damping       = EXT.asset_ragdoll_damping,
+		kinematic     = EXT.asset_ragdoll_kinematic,
+		allow_sleep   = true,
+	}
+	handle: Core.Physics_Ragdoll_Handle
+	res: Core.Physics_Service_Result
+	if EXT.asset_ragdoll_mode == .Physical_Animation {
+		handle, res = Core.engine_physics_physical_animation_create(&rd)
+	} else {
+		handle, res = Core.engine_physics_ragdoll_create(&rd)
+	}
+	if res.error != .None || handle == Core.PHYSICS_RAGDOLL_HANDLE_INVALID {
+		_ = Core.engine_physics_world_reset()
+		return false
+	}
+	EXT.asset_ragdoll_handle = handle
+	EXT.asset_ragdoll_active = true
+	EXT.asset_ragdoll_paused = false
+	EXT.asset_ragdoll_last_bone = -1
+	EXT.preview_accum = 0
+	_ = physics_asset_ragdoll_refresh_info()
+	return true
+}
+
+physics_asset_ragdoll_get_up :: proc(duration: f32 = 0.4) -> bool {
+	if EXT.asset_ragdoll_handle == Core.PHYSICS_RAGDOLL_HANDLE_INVALID do return false
+	res := Core.engine_physics_ragdoll_get_up(EXT.asset_ragdoll_handle, duration)
+	if res.error != .None do return false
+	_ = physics_asset_ragdoll_refresh_info()
+	return true
+}
+
+physics_asset_ragdoll_sample_clip :: proc(clip_source: string, time: f32) -> bool {
+	if EXT.asset_ragdoll_handle == Core.PHYSICS_RAGDOLL_HANDLE_INVALID do return false
+	if len(clip_source) == 0 do return false
+	res := Core.engine_physics_ragdoll_sample_clip(EXT.asset_ragdoll_handle, clip_source, time)
+	if res.error != .None do return false
+	_ = physics_asset_ragdoll_refresh_info()
+	return true
+}
+
+physics_asset_ragdoll_hit_test :: proc(
+	origin: mth.Vec3,
+	translation: mth.Vec3,
+	out_bone: ^i32 = nil,
+	out_hit: ^Core.Physics_Ray_Hit = nil,
+) -> bool {
+	if EXT.asset_ragdoll_handle == Core.PHYSICS_RAGDOLL_HANDLE_INVALID do return false
+	bone: i32 = -1
+	hit: Core.Physics_Ray_Hit
+	ok := Core.engine_physics_ragdoll_hit(EXT.asset_ragdoll_handle, origin, translation, &bone, &hit)
+	if ok {
+		EXT.asset_ragdoll_last_bone = bone
+		_ = physics_asset_ragdoll_refresh_info()
+	}
+	if out_bone != nil do out_bone^ = bone
+	if out_hit != nil do out_hit^ = hit
+	return ok
 }

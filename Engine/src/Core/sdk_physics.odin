@@ -14,7 +14,7 @@ import mth "BF_Math"
 PHYSICS_SERVICE_NAME    :: "BF_Box3D_Physics.World"
 // Bumped whenever fields are appended to Physics_Service_ABI. The existing
 // field order is frozen; new entries always go at the end.
-PHYSICS_SERVICE_VERSION :: u32(4)
+PHYSICS_SERVICE_VERSION :: u32(5)
 
 // P0 data-layout and collision caps. These are shared with the cook and editor.
 PHYSICS_MAX_SHAPES_PER_BODY      :: 8
@@ -35,6 +35,14 @@ PHYSICS_VEHICLE_LOD_NEAR       :: f32(60)
 PHYSICS_VEHICLE_LOD_FAR        :: f32(140)
 PHYSICS_FLIGHT_LOD_NEAR        :: f32(120)
 PHYSICS_FLIGHT_LOD_FAR         :: f32(300)
+
+// Stage 7 ragdolls and physical animation caps/LOD. Active ragdoll
+// simulation is capped so a crowd never spends the whole frame in Box3D.
+PHYSICS_MAX_RAGDOLL_BODIES       :: 32
+PHYSICS_MAX_ACTIVE_RAGDOLLS      :: 64
+PHYSICS_RAGDOLL_LOD_NEAR         :: f32(40)
+PHYSICS_RAGDOLL_LOD_FAR          :: f32(160)
+PHYSICS_RAGDOLL_BLEND_RATE       :: f32(4)
 
 Physics_Static_Collision_Policy :: enum u8 {
 	Per_Entity = 0,
@@ -70,6 +78,7 @@ Physics_Flight_Handle :: distinct u64
 Physics_Recording_Handle :: distinct u64
 Physics_Replay_Handle :: distinct u64
 Physics_Rig_Handle :: distinct u64
+Physics_Ragdoll_Handle :: distinct u64
 
 PHYSICS_BODY_HANDLE_INVALID :: Physics_Body_Handle(0)
 PHYSICS_SHAPE_HANDLE_INVALID :: Physics_Shape_Handle(0)
@@ -79,6 +88,7 @@ PHYSICS_FLIGHT_HANDLE_INVALID :: Physics_Flight_Handle(0)
 PHYSICS_RECORDING_HANDLE_INVALID :: Physics_Recording_Handle(0)
 PHYSICS_REPLAY_HANDLE_INVALID :: Physics_Replay_Handle(0)
 PHYSICS_RIG_HANDLE_INVALID :: Physics_Rig_Handle(0)
+PHYSICS_RAGDOLL_HANDLE_INVALID :: Physics_Ragdoll_Handle(0)
 
 // Physics_Snapshot_Handle identifies a module-owned rewind snapshot of the
 // physics world. Restore then destroy it; handles are invalid after destroy.
@@ -696,6 +706,43 @@ move_and_slide: proc(
 	flight_destroy: proc(flight: Physics_Flight_Handle),
 	flight_set_input: proc(flight: Physics_Flight_Handle, input: Physics_Flight_Input),
 	flight_telemetry: proc(flight: Physics_Flight_Handle, out: ^Physics_Flight_Telemetry) -> bool,
+
+	// Stage 7 ragdolls and physical animation (append-only).
+	ragdoll_create: proc(desc: ^Physics_Ragdoll_Desc) -> (Physics_Ragdoll_Handle, Physics_Service_Result),
+	ragdoll_destroy: proc(ragdoll: Physics_Ragdoll_Handle) -> Physics_Service_Result,
+	ragdoll_set_blend: proc(ragdoll: Physics_Ragdoll_Handle, weight: f32) -> Physics_Service_Result,
+	ragdoll_get_up: proc(ragdoll: Physics_Ragdoll_Handle, duration: f32) -> Physics_Service_Result,
+	ragdoll_info: proc(ragdoll: Physics_Ragdoll_Handle, out: ^Physics_Ragdoll_Info) -> bool,
+	ragdoll_hit: proc(
+		ragdoll: Physics_Ragdoll_Handle,
+		origin: mth.Vec3,
+		translation: mth.Vec3,
+		out_bone: ^i32,
+		out_hit: ^Physics_Ray_Hit,
+	) -> bool,
+	ragdoll_set_target: proc(
+		ragdoll: Physics_Ragdoll_Handle,
+		bone_index: i32,
+		position: mth.Vec3,
+		rotation: quaternion128,
+	) -> Physics_Service_Result,
+	ragdoll_set_targets: proc(
+		ragdoll: Physics_Ragdoll_Handle,
+		targets: [^]Physics_Body_Target,
+		count: u32,
+	) -> u32,
+	ragdoll_sample_clip: proc(
+		ragdoll: Physics_Ragdoll_Handle,
+		clip_source: string,
+		time: f32,
+	) -> Physics_Service_Result,
+	physical_animation_create: proc(desc: ^Physics_Ragdoll_Desc) -> (Physics_Ragdoll_Handle, Physics_Service_Result),
+	physical_animation_configure: proc(
+		ragdoll: Physics_Ragdoll_Handle,
+		strength: f32,
+		damping: f32,
+		kinematic: bool,
+	) -> Physics_Service_Result,
 }
 
 @(private)
@@ -1820,4 +1867,178 @@ engine_physics_flight_telemetry :: proc(
 	svc := physics_service()
 	if svc == nil || svc.flight_telemetry == nil do return false
 	return svc.flight_telemetry(flight, out)
+}
+
+// --- Stage 7 ragdolls and physical animation --------------------------------
+
+// Physics_Ragdoll_Mode selects free ragdoll simulation or target-following
+// physical animation on the same rig instance.
+Physics_Ragdoll_Mode :: enum u8 {
+	Ragdoll            = 0,
+	Physical_Animation = 1,
+}
+
+// Physics_Ragdoll_Desc spawns a physics rig from a `.bphys` asset and binds it
+// to an entity. `blend` is the physics weight (0 = animation/kinematic follow,
+// 1 = full physics). `strength`/`damping` drive physical-animation PD targets.
+Physics_Ragdoll_Desc :: struct {
+	asset_source:  string,
+	skeleton_hash: u64,
+	entity:        Entity_Handle,
+	position:      mth.Vec3,
+	rotation:      quaternion128,
+	mode:          Physics_Ragdoll_Mode,
+	blend:         f32,
+	strength:      f32,
+	damping:       f32,
+	kinematic:     bool,
+	allow_sleep:   bool,
+	lod:           u32,
+	user:          rawptr,
+}
+
+// Physics_Body_Target is one per-bone world target used by physical animation.
+Physics_Body_Target :: struct {
+	bone_index: i32,
+	position:   mth.Vec3,
+	rotation:   quaternion128,
+}
+
+Physics_Ragdoll_Info :: struct {
+	rig:           Physics_Rig_Handle,
+	entity:        Entity_Handle,
+	mode:          Physics_Ragdoll_Mode,
+	blend:         f32,
+	target_blend:  f32,
+	strength:      f32,
+	damping:       f32,
+	kinematic:     bool,
+	get_up:        bool,
+	body_count:    u32,
+	hitbox_count:  u32,
+	lod:           u32,
+	active_bodies: u32,
+	sampled_tick:  u64,
+	target_count:  u32,
+}
+
+engine_physics_ragdoll_create :: proc(
+	desc: ^Physics_Ragdoll_Desc,
+) -> (Physics_Ragdoll_Handle, Physics_Service_Result) {
+	svc := physics_service()
+	if svc == nil || svc.ragdoll_create == nil {
+		return PHYSICS_RAGDOLL_HANDLE_INVALID, Physics_Service_Result {
+			error = .Service_Missing,
+			message = "BF_Box3D_Physics.World not registered",
+		}
+	}
+	if desc == nil || len(desc.asset_source) == 0 {
+		return PHYSICS_RAGDOLL_HANDLE_INVALID, Physics_Service_Result{error = .Invalid_Argument}
+	}
+	return svc.ragdoll_create(desc)
+}
+
+engine_physics_ragdoll_destroy :: proc(ragdoll: Physics_Ragdoll_Handle) -> Physics_Service_Result {
+	svc := physics_service()
+	if svc == nil || svc.ragdoll_destroy == nil do return Physics_Service_Result{error = .Service_Missing}
+	return svc.ragdoll_destroy(ragdoll)
+}
+
+engine_physics_ragdoll_set_blend :: proc(
+	ragdoll: Physics_Ragdoll_Handle,
+	weight: f32,
+) -> Physics_Service_Result {
+	svc := physics_service()
+	if svc == nil || svc.ragdoll_set_blend == nil do return Physics_Service_Result{error = .Service_Missing}
+	return svc.ragdoll_set_blend(ragdoll, weight)
+}
+
+engine_physics_ragdoll_get_up :: proc(
+	ragdoll: Physics_Ragdoll_Handle,
+	duration: f32 = 0.4,
+) -> Physics_Service_Result {
+	svc := physics_service()
+	if svc == nil || svc.ragdoll_get_up == nil do return Physics_Service_Result{error = .Service_Missing}
+	return svc.ragdoll_get_up(ragdoll, duration)
+}
+
+engine_physics_ragdoll_info :: proc(
+	ragdoll: Physics_Ragdoll_Handle,
+	out: ^Physics_Ragdoll_Info,
+) -> bool {
+	if out == nil do return false
+	out^ = {}
+	svc := physics_service()
+	if svc == nil || svc.ragdoll_info == nil do return false
+	return svc.ragdoll_info(ragdoll, out)
+}
+
+engine_physics_ragdoll_hit :: proc(
+	ragdoll: Physics_Ragdoll_Handle,
+	origin: mth.Vec3,
+	translation: mth.Vec3,
+	out_bone: ^i32 = nil,
+	out_hit: ^Physics_Ray_Hit = nil,
+) -> bool {
+	svc := physics_service()
+	if svc == nil || svc.ragdoll_hit == nil do return false
+	return svc.ragdoll_hit(ragdoll, origin, translation, out_bone, out_hit)
+}
+
+engine_physics_ragdoll_set_target :: proc(
+	ragdoll: Physics_Ragdoll_Handle,
+	bone_index: i32,
+	position: mth.Vec3,
+	rotation: quaternion128 = quaternion(w = 1, x = 0, y = 0, z = 0),
+) -> Physics_Service_Result {
+	svc := physics_service()
+	if svc == nil || svc.ragdoll_set_target == nil do return Physics_Service_Result{error = .Service_Missing}
+	return svc.ragdoll_set_target(ragdoll, bone_index, position, rotation)
+}
+
+engine_physics_ragdoll_set_targets :: proc(
+	ragdoll: Physics_Ragdoll_Handle,
+	targets: []Physics_Body_Target,
+) -> u32 {
+	if len(targets) == 0 do return 0
+	svc := physics_service()
+	if svc == nil || svc.ragdoll_set_targets == nil do return 0
+	return svc.ragdoll_set_targets(ragdoll, raw_data(targets), u32(len(targets)))
+}
+
+engine_physics_ragdoll_sample_clip :: proc(
+	ragdoll: Physics_Ragdoll_Handle,
+	clip_source: string,
+	time: f32,
+) -> Physics_Service_Result {
+	svc := physics_service()
+	if svc == nil || svc.ragdoll_sample_clip == nil do return Physics_Service_Result{error = .Service_Missing}
+	return svc.ragdoll_sample_clip(ragdoll, clip_source, time)
+}
+
+engine_physics_physical_animation_create :: proc(
+	desc: ^Physics_Ragdoll_Desc,
+) -> (Physics_Ragdoll_Handle, Physics_Service_Result) {
+	svc := physics_service()
+	if svc == nil || svc.physical_animation_create == nil {
+		return PHYSICS_RAGDOLL_HANDLE_INVALID, Physics_Service_Result {
+			error = .Service_Missing,
+			message = "BF_Box3D_Physics.World not registered",
+		}
+	}
+	if desc == nil || len(desc.asset_source) == 0 {
+		return PHYSICS_RAGDOLL_HANDLE_INVALID, Physics_Service_Result{error = .Invalid_Argument}
+	}
+	return svc.physical_animation_create(desc)
+}
+
+engine_physics_physical_animation_set :: proc(
+	ragdoll: Physics_Ragdoll_Handle,
+	strength: f32,
+	damping: f32,
+	kinematic: bool = false,
+) -> Physics_Service_Result {
+	svc := physics_service()
+	if svc == nil || svc.physical_animation_configure == nil do return Physics_Service_Result{error = .Service_Missing}
+	return svc.physical_animation_configure(ragdoll, strength, damping, kinematic)
 }
