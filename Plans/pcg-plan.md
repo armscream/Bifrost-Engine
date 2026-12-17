@@ -1100,14 +1100,27 @@ Every node should report why it dropped or rejected input.
   required (line/mesh overlay proxies are the landed fallback); density heatmap/attribute
   inspector debug views.
 
-### Phase 12 — Splat layer routing
+### Phase 12 — Splat layer routing [landed v1]
 
-- Implement `PCG_Splat_Layer_Mask` with multi-layer selection, base-layer wildcard, invert,
-  layer-name resolution and unknown-layer diagnostics.
-- Upgrade Splat Filter to accept point sets/object pipelines, add Splat Layer Route fan-out
-  with named outputs and per-pipeline layer tags; preview/debug/layer stats; splat revision
-  invalidation; tests for base wildcard, multiple layers, exclude, missing terrain, renamed
-  layers and per-pipeline isolation.
+- [done] `LEVEL_PCG_SPLAT_LAYER_MASK` (256-bit layer membership, base wildcard, invert)
+  with layer names resolved from the worker terrain snapshot, unknown-layer diagnostics and
+  non-terrain matches restricted to base/any masks; splat sampling now reports points outside
+  the terrain footprint as non-terrain.
+- [done] Splat Filter multi-layer Mode (Any / Base, Selected Layers, Exclude Selected
+  Layers) with legacy single `Layer`/`.slayer` asset compatibility, point_set/object_pipeline
+  type compatibility and missing-splat-data diagnostics.
+- [done] Splat Layer Route fan-out with named layer outputs generated from the level splat
+  table (Base plus material layers), per-output pipeline/layer tags, deterministic routing,
+  unknown-output diagnostics, graph-panel Splat Mask layer picker and route-pin sync on
+  layer renames/add/delete.
+- [done] Splat revision (paint, layer add/delete/fill/rename) feeds the source hash for
+  splat-routing graphs and the level PCG step re-evaluates only affected bounds; ghost stats
+  text shows per-pipeline/layer counts.
+- [done] Tests cover base wildcard, multiple selected layers, exclude mode, unknown layers,
+  non-terrain/missing splat data, route fan-out pipeline/layer isolation and counts, unknown
+  route outputs and renamed-layer revision invalidation (non-splat bounds stay untouched).
+- Remaining: per-pipeline object branches/attributes consume route outputs once the Phase 13
+  object-pipeline domain lands; duplicate layer-name labels route to the first matching slot.
 
 ### Phase 13 — Asset Type inputs, variation rules and foliage/socket handoff
 
