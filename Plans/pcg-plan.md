@@ -5,42 +5,135 @@
 **Owner:** `Engine/src/Extensions/BF_Editor_Level` (extension) for authoring and evaluation
 **Host editor:** `Engine/src/Modules/BF_Editor`
 **Graph UI:** `BF_UI` + vendored CalcUI `NodeGraph`
-**Status:** revised against the current repository.
-**Landed (2026-12-07):** only the Phase 0–1 foundation shared with the level editor
+**Status:** current as of 2026-12-16.
+**Revised (2026-12-16):** full UE5-PCG-style authoring UX and feature target:
+
+- a PCG graph is a first-class **asset type** (dragged from the Asset Browser into a level
+  and reused by many bounds instances);
+- **PCG bounds objects** are draggable level authoring objects; dragging a graph in applies
+  it within a new bounds object and updates a preview ghost immediately;
+- **preview ghosts** show both the sampling spacing (grid/lattice/min-spacing discs) and
+  what the graph will apply (ghost placements, variation picks and splat-filtered results)
+  before anything is committed;
+- **each object pipeline** (the branch created by an Asset Type input) can be **routed
+  through splat layers** with a multi-layer mask where the base layer means "any";
+- an **Asset Type input** is a first-class graph input node with variation rules; it is
+  what flows through placement, variation and splat-filter nodes and places assets
+  procedurally on level terrain within the applied bounds;
+- foliage variation rules consume `BF_Foliage`'s deterministic randomization and asset/socket
+  contract, and placement can use the constraint/socket model once its authoring/catalog
+  data lands.
+
+**Landed (2026-12-16):** the PCG v1 foundation now exists in `BF_Editor_Level`:
+`PCG.odin` (deterministic point kernel, point-set registry, typed heavy pins, node catalog,
+deterministic hash RNG seeded by generator/node/source/sample identity, terrain/splat/spline
+sampling, filters, transform, scatter, asset selection, diagnostics, per-node stats),
+`PCG_Graph.odin` (CalcUI PCG graph kind and `pcg_graph` panel, save/load `.bgraph` under
+`assets/graphs/pcg/`), `PCG_Generators.odin` (`.blevel` generator records, merged Hierarchy
+rows, bounds gizmo, one `Editor_Job` per generator gating `BF_Editor_Level.PCGStep`,
+double-buffered preview handoff, line/mesh preview on overlay layer 2), `PCG_Commit.odin`
+(stable-ID entity mapping, manual overrides, bounded commit, asset references) and
+`PCG_Bake.odin` (merge instanced source geometry through the public `Tools/asset_cook` API
+to `.bmesh`/`.bmodel`). `.blevel` sections 11/12/17 persist PCG generators, assets/committed
+mappings and overrides; section 10 persists the landed spline model. Splat authoring has
+landed with layer `0` reserved as the base layer. `BF_Foliage` is scaffolded (`Species.odin`,
+`Tree.odin`, `Geometry.odin`, `Cook.odin`, `Rng.odin`, `File.odin`, `UI.odin`; `.bspecies`
+presets, deterministic seed streams, Randomize Seed, split trunk/branch variation reuse and
+cooked `.bmodel` output). `Core/Editor/editor_extension.odin` is v21 and exposes the Asset
+Browser drop handler (currently used for `.bprefab`).
+
+**Landed (2026-12-16, Phase 10):** PCG graphs are a first-class asset type and
+PCG bounds are drivable authoring objects. `Core.Asset_Type.PCG_Graph` and
+`Core.UI.UI_Asset_Kind.PCG_Graph` exist, with `Asset_Record.source_hash`/`version`
+(`asset_set_source_info`) for editor-owned source metadata. The shared parser in
+`Engine/src/Shared/Asset_Formats/pcg_graph.odin` reads `.bgraph` header kind/version,
+display name, description, node count, source hash, subgraph and dependency references.
+`BF_Editor` reads the `.bgraph` header to classify `kind="PCG"` files as `.PCG_Graph`,
+lists them under Graphs, paints a node-graph thumbnail, routes them as placeable/drop
+assets to the extension, and reports drag hover positions through extension API v24
+(`Editor_Asset_Drag_Handler`/`set_asset_drag_handler`). `PCG_Bounds.odin` adds bounds
+shapes (Box/Sphere/Capsule/Spline/Terrain Region), local AABB plus transform world AABB,
+gizmo edits, duplicate/delete, name/seed/shape controls, status display, Hierarchy "PCG
+Bounds" rows, `.blevel` section 23 bounds persistence with legacy generator migration,
+drag-hover ghost and graph placement. Graph assets resolve/register into the Core asset
+DB with subgraphs, dependencies, combined source hash and cycle rejection; graph source
+and parameter hashes drive re-evaluation of all referencing bounds on graph change
+(including periodic scan and save refresh). Tests cover shapes/AABB, `.blevel` round-trip
+and migration, placement/duplication/undo, graph-change re-evaluation, metadata/subgraph/
+dependency/cycle handling, asset registration, browser kind/filter/thumbnail.
+
+Remaining relative to this plan: Phase 11 preview ghosts (spacing guides and applied-output
+ghost) are not implemented; the Splat Filter still accepts one layer on a point set rather
+than a multi-layer/base-wildcard route on an object pipeline; there is no Asset Type input
+node, variation-rule graph domain, or foliage/socket constraint contract in PCG; PCG graph
+parameters are persisted and hashed but have no exposed editing UI; bounds multi-select is
+limited to the selected record; some bounds shapes derive extent from existing spline/
+terrain inputs rather than dedicated editing handles; there is no socket authoring data
+model/catalog (only runtime named sockets); and there is no batched runtime instance source.
+
+**Landed (2026-12-14):** the shared foundations this plan depends on — the editor-only
+`.blevel` sidecar, `Core.Level_Object_ID` and the `Level_Service_ABI` terrain queries, the
+editor extension external-undo bridge and map-free preview mode, non-debug layered line and
+mesh overlays (0–7), `Asset_ID` plus persistent source on MapDB entities (`ENTITY_ASSETS` in
+`.bmap`, preserved by prefab unpack), the public glTF-independent cook API in
+`Engine/src/Tools/asset_cook`, `Core/editor_job.odin`, runtime named-socket
+attachment/resolution, and the level editor's multi-region terrain, deformation/splat and
+graph tooling. PCG lives in `BF_Editor_Level`, not a separate module.
+
+**Landed (2026-12-07):** the Phase 0–1 foundation shared with the level editor
 (authoring document, service ABI, undo bridge, `.blevel` sidecar) plus layered line overlays
-(0–7). No PCG graph execution, node families or generator objects are implemented yet; PCG
-lives in `BF_Editor_Level`, not a separate module.
+(0–7).
 
 ## 1. Purpose
 
-Give the level editor a procedural content pipeline: sample space, filter, distribute,
-transform and emit authoring objects or assets.
+Give the level editor a procedural content pipeline with UE5-PCG-parity authoring and
+runtime feature coverage, adapted to Bifrost's Odin, editor-first architecture:
 
-PCG is part of `BF_Editor_Level`. There is no `BF_PCG` module, and no separate runtime
-PCG service is planned. Keep the implementation in the level extension package, split
-into `PCG_*.odin` files for testability. Do not create a PCG subpackage for v1 and do not
-design a module boundary that will not exist.
+- author reusable **PCG graph assets**;
+- drag one or more **PCG bounds** and graph assets into the level to apply generation in
+  individual bounds, with immediate ghost previews;
+- build pipelines that sample, filter, route, vary, transform and emit authoring objects or
+  assets on terrain, splines, volumes and selections;
+- route each object pipeline through terrain splat layers so it applies only to the layers
+  it passes through;
+- drive placement from **asset type inputs** with variation rules, including
+  `BF_Foliage`-generated vegetation and constraint/socket-aware placement;
+- preview spacing and exact applied results non-destructively, then commit or bake bounded
+  output.
 
-The plan must still avoid assuming sockets, splines or a batched instance path exist.
+PCG is part of `BF_Editor_Level`. There is no `BF_PCG` module, and no separate runtime PCG
+service is planned. Keep the implementation in the level extension package, split into
+`PCG_*.odin` files for testability. Do not create a PCG subpackage for v1 and do not design
+a module boundary that will not exist.
+
+The plan must avoid assuming a spline authoring model, a batched instance path, a foliage
+variation metadata format or a socket authoring/catalog model exist unless the row in §2
+says they have landed. Runtime named-socket attachment/resolution has landed, as has the
+spline model; socket authoring/compatibility data and cooked foliage variation metadata do
+not yet exist.
 
 ## 2. What exists and what does not
 
 | Area | Current state | Consequence |
 | --- | --- | --- |
-| Graph UI | CalcUI `NodeGraph` supports typed ports, node kinds, config values, serialization, copy/paste, reroute, regions, inspector and its own undo. | Reuse it. Do not build a second graph editor. |
-| Graph values | `Graph_Value` supports Bool, Int, Float, Vec2, Vec3, Colour and String only. | Point sets, surfaces, splines and meshes must be referenced out-of-band, not stored in pin values. |
-| Graph files | Terrain/material graphs are `.bgraph` text files saved beside the project or asset root. | PCG graphs can use the same file format and `kind="PCG"`. |
-| Graph evaluation | `Graph.odin` has a per-node evaluator switch for the terrain scalar graph. | PCG needs a node registry with evaluators and a data registry, not one giant switch. |
-| Level document | MapDB `.bmap` entities only. Terrain/splat/brush data live in extension globals and persist in the editor-only `.blevel` sidecar. | Generator records persist in the editor-only `.blevel` sidecar. |
-| MapDB entity assets | `Map_DB_Entity_Desc` / `Info` carry a model source, not an `Asset_ID`; prefab unpack drops the prefab's `asset_id`. | Add `Asset_ID` plus persistent source to the entity boundary before PCG treats asset references as IDs. |
-| Terrain | `LEVEL_TERRAIN`, grid mesh, sculpt/splat. | PCG can sample it directly inside `BF_Editor_Level`. |
-| Splines | Do not exist. | Add the spline model before spline sampling nodes. |
-| Foliage | No foliage tool yet. | `BF_Foliage` authors vegetation; PCG distributes its baked assets. |
-| Sockets | Do not exist. | Defer socket nodes and modular assembly. |
-| Scheduler | `BF_DAG` is a frame system scheduler. `Core/Scheduler_Service` exposes `parallel_for`, external job/sync nodes (`external_create/signal/reset/wait_for_system_name`) and pre-frame hooks. | Long jobs run on their own worker and attach to a PCG step through the external-node API; work is not submitted into the frame DAG itself. |
-| Preview | Layered line buffers (`overlay_layer_lines_set`, 0–7) plus one global triangle buffer. The triangle path is terrain-specific, terrain-material-aware and compiled only in `ODIN_DEBUG`. | Preview points in a dedicated line layer. The locked preview path is a non-debug layered preview mesh, not the terrain slot. |
-| Instance output | Everything visible is a MapDB entity streamed to ECS/GPU. BF_GPU has indirect instancing, but it is ECS/chunk-driven and has no entity-less batch source. | Committing one entity per generated point does not scale; a batch instance source is separate work. |
-| Asset writers | Private to `Tools/asset_converter` and coupled to glTF conversion types. | Baking generated assets needs a glTF-independent public cook API. |
+| Graph UI | CalcUI `NodeGraph` supports typed ports, node kinds, config values, serialization, copy/paste, reroute, regions, inspector and its own undo. `PCG_Graph.odin` registers the PCG kind and panel. | Reuse it. Do not build a second graph editor. Extend node metadata for categories, parameter exposure, preview hints and documentation. |
+| Graph values | `Graph_Value` supports Bool, Int, Float, Vec2, Vec3, Colour and String only. | Point sets, asset sets, surfaces, splines, volumes, meshes and subgraphs must be referenced out-of-band in the PCG data registry keyed by `Graph_Node_ID`. |
+| Graph files | Terrain/material/PCG graphs are `.bgraph` text files; PCG graphs save under `assets/graphs/pcg/` with `kind="PCG"`. | Keep `.bgraph` as the source format and register `kind="PCG"` files as the new PCG graph asset type; no separate binary graph format is required. |
+| Graph assets | `Core.Asset_Type.PCG_Graph` and `UI_Asset_Kind.PCG_Graph` exist; `.bgraph` `kind="PCG"` files parse shared metadata (version, name, description, source hash, node count, subgraphs, dependencies), register in the asset DB with combined hash/refs and cycle rejection, and are classified/thumbnailed/filtered by `BF_Editor`. Generators persist `graph_asset` plus path fallback. | Add parameter exposure/editing UI and graph metadata inspector on top of this asset type. |
+| PCG kernel | Landed in `PCG.odin`: deterministic point evaluation, point-set registry, typed heavy pins, per-node stats/diagnostics, 11 node types (Terrain Grid, Spline Points, Height/Slope/Splat filters, Random Transform, Scatter, Spacing/Probability filters, Asset Selection, PCG Output), bounded point counts and commit caps. | Extend this kernel; do not restart it. Add object-pipeline and asset-type pin domains, multi-layer splat routing, the wider UE5-style node catalog, user parameters, subgraphs and control flow. |
+| PCG authoring records | Landed in `.blevel` sections 11/12/17/23: bounds records with `graph_asset`/`graph_path`, shapes (Box/Sphere/Capsule/Spline/Terrain Region), local bounds + transform, seed, parameters, output policy, overrides and stable-ID/entity mappings. Legacy flat generator records migrate on load. | Keep the persistence and reconciliation machinery; add exposed parameter editing UI and dedicated spline/terrain-region handles. |
+| PCG preview | Landed previews draw points, bounds and marker meshes on overlay layers 2/2; no spacing lattice/disc ghost and no ghost of the actual applied assets/variations. | Add dedicated spacing and applied-output ghost modes, per-bounds and per-pipeline filtering, with strict overlay budgets and never touching committed output. |
+| Level document | `BF_MapDB` `.bmap` plus editor-only `.blevel` sidecar (terrain, regions, splat, brushes, splines, PCG, prefabs, decals). `Map_DB_Service_ABI` exposes entity transforms and component/system records. | PCG bounds/instances and graph overrides persist in `.blevel`; commit spawns MapDB entities with `asset_id`/`asset_source`. |
+| Terrain | Multi-region heightfields, tiled/paged generation, deformation deltas, splat-layer-id map with names and reserved base layer `0`, physics collider. `Core.Level_Service_ABI` exposes height/normal/splat queries. | Sample terrain directly inside `BF_Editor_Level`. Splat routing reads layer ids and layer names from the same snapshot; base layer means unpainted/any. |
+| Splines | Landed `Spline.odin` model and `.blevel` section 10; PCG has a Spline Points sampler and one spline input binding. | Expand spline sampling/frames/workflows; add spline bounds/volume routing after the existing model. |
+| Foliage | `BF_Foliage` extension is scaffolded and bakes `.bmodel`/`.bmesh`/skeletal assets from tool-local `.bspecies` presets with deterministic seed streams, Randomize Seed and split trunk/branch variation reuse. There is no cooked variation-set metadata or socket/constraint catalog yet. | PCG consumes baked assets and (planned) asset-owned variation/socket metadata; it never reads `.bspecies`. Define the variation and socket contract now, implement against metadata once emitted. |
+| Sockets | Runtime named-socket attach/detach/query/world-transform landed (`Core/socket.odin`, renderer socket hooks, `Cook_Model_Node`, tests). No socket authoring data model, catalog, compatibility/connection rules or editor UI. | Define the constraint/socket placement contract in PCG now; implement full modular constraint solving only after the socket authoring/catalog model lands. Named cooked model nodes can be used for simple socket anchoring meanwhile. |
+| Asset Browser/drop | Browser recognizes `.bmodel`, `.bprefab`, `.bgraph` (PCG graphs classified from header as `.PCG_Graph`) and other types. Host places `.bmodel` directly, `.bprefab` and `.PCG_Graph` through the extension drop handler; drag shows a label ghost and calls the drag-hover hook. | Extend drag-hover/applied ghost rendering (Phase 11); route other inputs as they land. |
+| Editor extension API | v24: tools, dialogs/log, viewport rect/pointer/active, external gizmo, pick provider, entity ops, sidecar IO, external undo bridge, hotkeys, map-free preview mode, frame/camera, inspector focus, refresh asset browser, viewport press handler, asset drop handler, asset drag handler. | Use these hooks; no host drag-hover addition remains for Phase 10. |
+| Preview | Non-debug layered line and mesh overlays (0–7): terrain mesh 0/brush 1, PCG mesh/line 2, foliage 3. | Ghosts use PCG layers with bounded vertex budgets. If translucent textured ghost geometry is required, add a small renderer ghost-preview capability instead of overloading committed entities. |
+| Scheduler | `BF_DAG` frame systems plus `Scheduler_Service.parallel_for`, external job/sync nodes and pre-frame hooks; `Core/editor_job.odin` external-node helper landed. | Per-bounds/per-generator jobs run on workers and gate `BF_Editor_Level.PCGStep`; workers never touch level state, MapDB or UI. |
+| Instance output | Everything visible is a MapDB entity streamed to ECS/GPU; BF_GPU has ECS/chunk-driven indirect instancing with no entity-less batch source. | Committed points remain bounded; runtime/partitioned batch instances and GPU generation remain later phases. |
+| Asset writers | Public glTF-independent `Tools/asset_cook` (`cook_write_bmesh`, `cook_write_bmodel`/`groups`, `cook_write_bsk`, `cook_write_banim`, quantization/optimization/LOD/meshlets), shared container writer. | PCG bake calls the cook API directly; no writer extraction remains. |
 
 ## 3. Architecture
 
@@ -48,27 +141,58 @@ The plan must still avoid assuming sockets, splines or a batched instance path e
 
 Owns:
 
-- PCG graph kind, node catalog and evaluators.
-- PCG generator records and parameter overrides.
-- Input selection (terrain, level objects, splines, volumes, generated output).
+- PCG graph asset registration, node catalog, evaluators and graph kind.
+- PCG bounds objects, graph instances and parameter overrides.
+- Input selection (terrain, splat layers, level objects, splines, volumes, generated
+  output).
+- Asset-type object pipelines, variation rules and foliage/socket handoff.
+- Splat-layer routing and terrain sampling.
 - Evaluation scheduling inside the level `PostUpdate` system.
-- Preview overlays and diagnostics.
-- Commit into the level document.
-- Manual overrides and reconciliation.
+- Preview ghost generation, overlays and diagnostics.
+- Commit into the level document, bake, manual overrides and reconciliation.
 
 ### Internal PCG code (same package)
 
 Keep the algorithms in the `BF_Editor_Level` package for v1, in `PCG_*.odin` files. Do
-not create a PCG subpackage or module; the evaluator needs direct access to terrain,
-selection, overlays and `.blevel` state. Candidate files:
+not create a PCG subpackage or module; the evaluator needs direct access to terrain, splat,
+selection, overlays and `.blevel` state. Existing and candidate files:
 
-- `PCG_Data.odin`: point/attribute types and registries.
-- `PCG_Nodes.odin`: node catalog and evaluator registry.
-- `PCG_Graph.odin`: CalcUI graph panel, kind and serialization.
-- `PCG_Generators.odin`: `.blevel` records, overrides and commit.
+- `PCG.odin`: point/attribute types, data registry, evaluator, node catalog, deterministic
+  RNG, diagnostics.
+- `PCG_Graph.odin`: CalcUI graph panel, kind, serialization, graph asset integration.
+- `PCG_Generators.odin`: `.blevel` records, jobs, preview state, overlays.
+- `PCG_Commit.odin`: overrides, commit hooks, stable-ID reconciliation.
+- `PCG_Bake.odin`: merged-asset bake through `Tools/asset_cook`.
+- `PCG_Bounds.odin` (new candidate): bounds shapes, transforms, instance records, migration
+  from flat generator records, gizmo and drag placement.
+- `PCG_Asset_Pipelines.odin` (new candidate): asset-type input domain, variation rules,
+  foliage/socket contract, object-pipeline placement evaluation.
+- `PCG_Splat_Routing.odin` (new candidate): layer-mask value, multi-layer/base routing,
+  per-pipeline layer stats and invalidation.
+- `PCG_Ghosts.odin` (new candidate): bounds/spacing/applied ghost state and overlay
+  assembly.
+- `PCG_Params.odin` (new candidate): user parameter declarations, instance overrides,
+  subgraph interfaces and control-flow typing.
 
 If a pure data-only core becomes useful later, split it then. Do not introduce a
 `BF_PCG` module.
+
+### Host and Core changes
+
+- `Core.Asset_Type`: add `PCG_Graph` (and register `.bgraph` files whose header has
+  `kind="PCG"` in the asset DB with persistent source and metadata). Keep `.bgraph` text as
+  the authoring format; no glTF-style cook step is required.
+- `BF_Editor` Asset Browser: recognize PCG graph assets as placeable, show graph
+  type badge/thumbnail, dispatch drops to the level extension, and expose drag-hover world
+  position (or an equivalent per-frame drop ghost state) so the extension can draw the
+  bounds + spacing/applied ghost while dragging. Until hover is available, show the ghost
+  immediately on drop and keep the drag preview non-world until then.
+- Renderer: prefer existing layered overlay lines/mesh on layer 2 for ghosts. Add a small
+  ghost-preview material/pass only if alpha-blended textured asset ghosts are required;
+  never render preview ghosts as MapDB entities.
+- `BF_Foliage` / socket systems: publish an asset-side contract (baked variant set metadata,
+  named sockets, later constraint descriptors) that PCG can consume through `Asset_ID` +
+  persistent source; PCG never parses `.bspecies` or socket authoring internals.
 
 ### `BF_DAG`
 
@@ -76,16 +200,17 @@ If a pure data-only core becomes useful later, split it then. Do not introduce a
 as follows:
 
 - Register one `BF_Editor_Level.PCGStep` system at `.PostUpdate`, `.Editor` domain,
-  beside `BF_Editor_Level.UiStep`. Order them with a new `EDITOR_ACCESS_LEVEL_PCG` access
-  mask; the scheduler orders by read/write masks, not arbitrary dependencies.
+  beside `BF_Editor_Level.UiStep`. Order them with `EDITOR_ACCESS_LEVEL_PCG`; the scheduler
+  orders by read/write masks, not arbitrary dependencies.
 - Inside the step, use `Scheduler_Service.parallel_for` for point batches.
 - A system callback receives `rawptr` pointing at
   `Core.Scheduler_System_Context`; cast it to read `worker_id` and `frame`.
-- Use one `Editor_Job` per generator. Each job owns a BF_DAG external node, runs on its own
-  worker, and attaches its completion wait to `BF_Editor_Level.PCGStep` with
+- Use the landed `Core/editor_job.odin` helper with one `Editor_Job` per bounds instance
+  (or per generator). Each job owns a BF_DAG external node, runs on its own worker, and
+  attaches its completion wait to `BF_Editor_Level.PCGStep` with
   `external_wait_for_system_name` from its pre-frame hook. The step runs when all in-flight
-  generator jobs finish; if one slow generator stalls previews, add a small pool of gated
-  step systems later.
+  jobs finish; if one slow bounds instance stalls previews, add a small pool of gated step
+  systems later.
 - The worker must not touch level state, MapDB or UI. Snapshot inputs before starting and
   publish results through a double-buffered handoff that the step consumes.
 - Frame-budgeted incremental work is still valid: advance a `PCG_Job` state machine each
@@ -106,14 +231,22 @@ Level_Object_ID :: distinct u128
 ```
 
 Current semantics are a persisted per-document counter. IDs are unique inside one
-document, not globally; document that limitation. Derive generated point IDs from
-generator ID, node ID, source ID and a stable sample/cell identity. A deterministic hash
-is acceptable if collisions are checked. Document which sampling nodes can preserve IDs
-when density changes (grid/cell/spline-distance are stable; random/Poisson may not be).
+document, not globally; document that limitation. Derive generated point IDs from **bounds
+instance ID**, graph instance ID, node ID, source ID and a stable sample/cell identity. A
+deterministic hash is acceptable if collisions are checked. Document which sampling nodes
+can preserve IDs when density changes (grid/cell/spline-distance are stable; random/Poisson
+may not be). Duplicating a bounds instance creates a new bounds ID (with an optional seed
+offset), so its generated points do not collide with the source instance.
+
+When a bounds object or its transform moves, regenerate previews with stable sample/cell
+identity relative to the bounds local space where possible so reconciliation can move or
+reuse committed entities; seed/manual-override policy for moved bounds must be documented.
+Prefer storing manual overrides in bounds-local space so moving/rotating the bounds carries
+the overridden placements with it.
 
 ### Point data
 
-Do not embed attribute maps in every point. Use a columnar or shared attribute set.
+Do not embed attribute maps in every point. Use columnar/shared attribute sets.
 
 ```odin
 PCG_Point :: struct {
@@ -128,77 +261,300 @@ PCG_Point :: struct {
 }
 ```
 
-`PCG_Attribute_Set_Index` indexes a PCG data registry. It is not a raw pointer.
+`PCG_Attribute_Set_Index` indexes a PCG data registry; it is not a raw pointer. Extend the
+existing `LEVEL_PCG_POINT` toward this shape (the landed v1 struct already carries position,
+rotation, scale, normal, density, seed, source, asset slot, attributes and flags). Add a
+typed attribute schema so the graph inspector can display arbitrary point attributes and
+per-node debug views.
 
 ### Pins
 
 CalcUI pin values are scalar/vector/string. Represent heavy data as type strings:
 
-- `point_set`
+- `point_set` — spatial points with attributes.
+- `asset_type` — selected asset descriptor(s) + variation rules (Asset Type input output).
+- `object_pipeline` — asset-type-driven placement pipeline carrying candidate placements,
+  variation metadata, splat route state and attributes; the object-pipeline domain used by
+  placement, variation and splat route/filter nodes.
 - `surface`
 - `spline`
 - `volume`
 - `mesh_ref`
 - `asset_ref`
+- `graph_ref` — subgraph reference.
 - `generated_output`
 
 The evaluator stores each node's heavy output in the PCG data registry and passes the
 handle through the graph only as metadata or in the evaluator's own map keyed by
-`Graph_Node_ID`. Do not try to put a `[]PCG_Point` into `Graph_Value`.
+`Graph_Node_ID`. Do not put arrays in `Graph_Value`. Filters/transform nodes that make sense
+for both domains can accept `point_set` or `object_pipeline` with explicit typed overload
+ports or conversion nodes.
 
-### Generator records
+### PCG graph asset
 
-Persist in `.blevel` and show in the level extension's merged Hierarchy tab; do not
-create MapDB anchor entities for generators.
+A graph is an asset type:
+
+- `Core.Asset_Type.PCG_Graph` with persistent source (`.bgraph`, `kind="PCG"`), asset ID,
+  version/hash, display name and optional description; graphs live under
+  `assets/graphs/pcg/` (or any asset-root path).
+- The file remains CalcUI's `.bgraph` text format with a `kind="PCG"` header; adding a graph
+  asset type does not require a new binary container.
+- The asset DB entry caches parsed/validated metadata: exposed user parameters, declared
+  inputs, referenced subgraphs and asset dependencies (models/foliage assets/textures),
+  node catalog version and source hash. A graph edit bumps the hash and invalidates
+  instances referencing it.
+- A graph asset can be referenced by many bounds instances in many levels and can be used
+  as a subgraph by other graph assets. Detect subgraph cycles at load/validation.
+
+### PCG bounds and graph instance
+
+Replace the flat generator-as-level-record UX with draggable bounds objects while reusing
+the existing record/persistence machinery:
 
 ```odin
-PCG_Generator_Record :: struct {
-    id:              Core.Level_Object_ID,
-    name:            string,
-    graph_path:      string,
-    graph_version:   u32,
-    input_refs:      []PCG_Input_Ref,
-    parameters:      []PCG_Parameter,
-    seed:            u64,
-    bounds:          mth.AABB,
-    have_bounds:     bool,
-    output_policy:   PCG_Output_Policy,
+PCG_Bounds_Record :: struct {
+    id:               Core.Level_Object_ID, // stable bounds instance ID
+    name:             string,
+    shape:            PCG_Bounds_Shape,     // .Box, .Sphere, .Capsule, .Spline, .Terrain_Region
+    local_bounds:     mth.AABB,             // box/capsule base extents
+    transform:        Core.Map_DB_Transform, // world placement/rotation/scale
+    graph_asset:      Core.Asset_Ref,       // PCG_Graph asset id + type
+    graph_source:     string,               // persistent source fallback/resolved path
+    graph_version:    u32,
+    seed:             u64,
+    parameters:       []PCG_Parameter_Value, // per-bounds overrides of exposed graph params
+    input_refs:       []PCG_Input_Ref,      // spline/actor/selection bindings when not wired
+    output_policy:    PCG_Output_Policy,
+    preview_flags:    PCG_Preview_Flags,    // bounds/spacing/applied ghost toggles
     last_source_hash: u64,
-    last_status:     PCG_Status,
-    overrides:       []PCG_Override,
-    committed:       []PCG_Committed_Entity,
-}
-
-PCG_Committed_Entity :: struct {
-    stable_id:    Core.Level_Object_ID,
-    entity_index: u32, // live MapDB reference; validate on load, never persistent identity
+    last_status:      PCG_Status,
+    overrides:        []PCG_Override,       // keyed by stable point ID, bounds-local
+    committed:        []PCG_Committed_Entity,
 }
 ```
 
-Use a `.blevel` string table for names/paths if the record count grows; add it as a new
-section and bump the container version if the existing sections change shape.
+A bounds record owns one active graph instance in v1 (the record can later split into a
+bounds actor with multiple graph components without changing the file envelope). One level
+may contain any number of bounds records referencing the same or different graph assets.
+Existing `LEVEL_PCG_GENERATOR` records migrate into bounds records (default box shape from
+their AABB, same IDs/assets/committed/overrides); bump the `.blevel` version or add an
+additive section preserving old readers.
 
-Keep generator source, preview output, committed output, manual overrides and baked
-output as separate concepts.
+Bounds shapes:
+
+- **Box**: editable local AABB, world transform/gizmo, rotation and scale; the core PCG
+  volume.
+- **Sphere / Capsule**: for radial scatter/volume sampling, stored as local shape params.
+- **Spline**: references a level spline ID with width/height envelope; uses spline sampling.
+- **Terrain Region**: references a terrain region footprint, for landscape-wide generation.
+- **Padding / falloff** fields for sampling margin and boundary clipping; `Clip to Bounds`
+  is a first-class sampler/route option so graphs can also generate outside bounds when
+  explicitly allowed.
+
+`PCG_Preview_Flags`: show bounds ghost, spacing ghost, applied-output ghost, excluded
+points, splat mask tint, density, per-layer colors; persisted per bounds instance and
+defaulted from graph/editor preferences.
+
+### Splat layer mask
+
+Extend the single-layer splat filter into a first-class route value:
+
+```odin
+PCG_Splat_Layer_Mask :: struct {
+    // Layer ids are resolved from the level splat layer names at evaluation start so a
+    // rename does not silently change the graph. Base (id 0) is a wildcard for any layer.
+    layers:     [4]u64, // 256-bit layer-id membership set, ids 1..255
+    base_layer: bool,   // true means id 0 (unpainted/any) is included: wildcard behavior
+    invert:     bool,   // route points/pipelines outside the mask
+}
+```
+
+Semantics:
+
+- Selecting **base layer** means "any" (unpainted base texels, and as a wildcard route for
+  pipelines that should not be restricted by painted layers).
+- Selecting **specific layers** (multiple allowed) matches points whose terrain splat
+  texel id is one of those layers.
+- Selecting base + specific layers is a union; because base is any, an explicit-only
+  filter should leave base off. Provide clear UI modes (Any/Base, Selected Layers,
+  Exclude Selected Layers) so the union is unambiguous.
+- Layer names come from the level splat layer table; unknown names produce diagnostics and
+  resolve to no matches (never silently fall back to base).
+- Non-terrain samples (spline/volume/mesh points outside terrain) only match a base/any
+  mask; report their layer as base in debug stats.
+- Splat revision changes invalidate previews/jobs for bounds referencing splat routing.
+
+### Asset type, variation rules and variation data
+
+```odin
+PCG_Asset_Type_Input :: struct {
+    id:          Core.Level_Object_ID, // stable pipeline/input identity
+    name:        string,
+    assets:      []PCG_Asset_Variant,  // Asset_ID + source + weight (baked models)
+    variation:   PCG_Variation_Rules,
+    placement:   PCG_Placement_Rules,  // align, project, offset, yaw/scale defaults
+    constraints: PCG_Constraint_Rules, // optional socket/terrain constraint references
+}
+
+PCG_Asset_Variant :: struct {
+    asset_id: Core.Asset_ID,
+    source:   string,
+    weight:   f32,
+    tags:     PCG_Tag_Set,
+}
+
+PCG_Variation_Rules :: struct {
+    seed_stream:     u64, // domain tag mixed with bounds/graph/node/point seed
+    pick:            PCG_Variant_Pick, // weighted random, round robin, stable per cell, etc.
+    scale_min/max:   [3]f32,
+    uniform_scale:   bool,
+    yaw_range:       f32,
+    pitch_range:     f32,
+    roll_range:      f32,
+    align_to_surface: bool,
+    max_tilt_degrees: f32,
+    sink_offset:     f32,
+    density_scale:   f32,
+    use_foliage_seed_semantics: bool, // match BF_Foliage deterministic stream derivation
+    socket_rule:     PCG_Socket_Rule, // named socket anchor/selection, if supplied
+}
+```
+
+Assets are referenced by `Asset_ID` + persistent source, exactly like model placement.
+`BF_Foliage` output remains ordinary baked model/skeletal assets. Variation rules choose
+among baked asset variants and per-instance transforms deterministically from the instance
+seed; PCG never reads `.bspecies`. When foliage emits cooked variation metadata (a variant
+set or asset-declared variation slots), PCG consumes that metadata through the asset
+contract. See §9.
+
+### Preview ghost state
+
+Ghost state is transient (not saved in `.blevel` except per-instance preview flags):
+
+```odin
+PCG_Ghost_State :: struct {
+    bounds_id:     Core.Level_Object_ID,
+    bounds_lines:  [dynamic]Core.Overlay_Line_Vertex,
+    spacing_lines: [dynamic]Core.Overlay_Line_Vertex,
+    applied_mesh:  [dynamic]Core.Overlay_Line_Vertex,
+    applied_lines: [dynamic]Core.Overlay_Line_Vertex,
+    stats:         PCG_Ghost_Stats, // counts per pipeline/layer, clipped/excluded, budget
+    source_hash:   u64,
+    dragging:      bool,
+}
+```
+
+Ghost buffers are separate from committed entities and from the final preview point result;
+they are rebuilt when the bounds, graph, inputs or splat revision changes, and cleared when
+the bounds is hidden/deselected as configured.
+
+### Generator records
+
+Persist in `.blevel` and show in the level extension's merged Hierarchy tab; do not create
+MapDB anchor entities for bounds or generators. Use the existing sections/structure until
+the bounds migration section lands:
+
+```odin
+PCG_Generator_Record :: struct {
+    id:               Core.Level_Object_ID,
+    name:             string,
+    graph_path:       string,
+    graph_version:    u32,
+    input_refs:       []PCG_Input_Ref,
+    parameters:       []PCG_Parameter,
+    seed:             u64,
+    bounds:           mth.AABB,
+    have_bounds:      bool,
+    output_policy:    PCG_Output_Policy,
+    last_source_hash: u64,
+    last_status:      PCG_Status,
+    overrides:        []PCG_Override,
+    committed:        []PCG_Committed_Entity,
+}
+```
+
+Use a `.blevel` string table for names/paths if the record count grows; add new sections and
+bump the container version if existing sections change shape. Keep graph source, preview
+ghost output, committed output, manual overrides and baked output as separate concepts.
 
 ## 5. Graph model and evaluator
 
 ### Graph kind and catalog
 
-Register a `kind="PCG"` graph with CalcUI and a node catalog in `BF_Editor_Level`:
+Register a `kind="PCG"` graph with CalcUI and a node catalog in `BF_Editor_Level`.
+Existing v1 nodes remain compatible; the target full UE5-PCG-style catalog:
 
-- Inputs: level selection, terrain, spline, volume, mesh reference, generated output.
-- Sampling: random surface, grid, Poisson, mesh/terrain sampling, spline by distance or
-  count, volume.
-- Filtering: density, slope, height, splat layer, distance, bounds, tags, attribute,
-  probability, spacing.
-- Transform: set/copy, random T/R/S, align to surface/spline, project, jitter.
-- Distribution/selection: weighted asset selection, scatter, cluster, grid, spline
-  distribution.
-- Output: commit point set, spawn MapDB entity (bounded), generate asset (after cooking
-  API), emit spline (later).
+- **Inputs / getters**: PCG Bounds (self), Terrain/Landscape, Terrain Splat Layer,
+  Spline, Volume, Level Selection/Actors, Asset Type (asset pipeline input), Prefab,
+  Graph Parameter, Subgraph Input/Output, Texture/asset reference (later).
+- **Sampling**: Terrain Grid, Terrain Scatter, Surface/Mesh Sampler, Spline Points
+  (distance/count), Volume Sampler (box/sphere/capsule), Poisson/Dart Throw, Jittered Grid,
+  Cluster Scatter, Spline frame sampler, mesh-to-points.
+- **Filtering**: multi-layer **Splat Layer Filter** (base wildcard/invert), Height,
+  Slope/Normal, Bounds, Density, Distance, Spacing/Self-Pruning, Probability, Attribute,
+  Tag, Texture/Layer mask (later), splat route-aware filters.
+- **Object pipeline / placement**: Asset Type input, Variation Rules, Splat Layer Route,
+  Place on Terrain/Bounds, Align to Surface/Normal, Project to Terrain, Socket/Constraint
+  Placement, Select Variation/Weighted Asset Selection, Copy Attributes, per-layer routing.
+- **Transform**: Set/Copy transform, Random T/R/S, Align to surface/spline, Project,
+  Jitter, Offset, Scale by density, Rotate to normal.
+- **Distribution / selection**: weighted asset selection, scatter, cluster, grid, spline
+  distribution, asset-pipeline splat route fan-out.
+- **Combine / control flow**: Merge/Union, Difference, Intersection, Copy Points, Branch,
+  Switch/Select, bounded Loop/For Each (future), Subgraph, Reroute, Comment/Region (UI).
+- **Output**: PCG Output / Placement Output, Commit point set (bounded), Spawn MapDB entity
+  (bounded), Bake asset, batch instance output (future), Emit spline (later), Debug output.
+- **Debug**: Point/attribute inspector, count/stat output, spacing-guide hint node.
 
-### Editable constants
+Do not emulate UE5 Blueprint/HLSL authoring; use native Odin PCG nodes and subgraph assets.
+Node metadata includes category, description, pin types, config schema, **user-parameter**
+exposure, spacing-guide hints (sampler spacing/min-spacing/radius) and preview-cost hints.
+
+### Object pipeline and Asset Type semantics
+
+An object pipeline is the branch that starts at an **Asset Type** input node:
+
+1. `Asset Type` input selects one or more baked assets (e.g. a foliage `.bmodel` variant
+   set) and exposes variation rules. Its output pin is `asset_type`.
+2. A placement node (`Place on Terrain/Bounds`, `Scatter Objects`, `Spline Objects`) turns
+   `asset_type` + spatial context (bounds/terrain/points) into `object_pipeline`
+   placements, evaluating sampling inside the applied PCG bounds.
+3. The pipeline passes through filters, **Splat Layer Route/Filter** nodes, variation
+   rules, transforms and constraint/socket nodes. Nodes apply per-placement/per-point as
+   appropriate; splat routing checks the layer at each placement's terrain location.
+4. An output node (`Placement Output`, `Commit`, `Bake`, `Debug`) consumes the pipeline and
+   emits ghost placements / committed entities / baked geometry according to policy.
+
+The graph panel presents each Asset Type branch as a named object pipeline with its own
+color/label, branch-level counts and per-layer stats. A pipeline can also accept a
+`point_set` from existing samplers as its placement source, so the existing point workflow
+(terrain grid → filters → output) remains supported; equivalently, an `object_pipeline` can
+be converted to/from points for filters/transforms. Keep type checks explicit and reject
+connections with a reason.
+
+### Splat layer routing
+
+The splat route is part of the object pipeline, not a special-case hidden filter:
+
+- `Splat Layer Filter` accepts `point_set` or `object_pipeline`, a `PCG_Splat_Layer_Mask`
+  (multiple layers + base wildcard + invert) and passes only placements whose terrain splat
+  layer is in the mask. Base layer means any/unpainted.
+- `Splat Layer Route` is a fan-out node that splits a pipeline by layer into named outputs
+  (e.g. Grass pipeline, Rock pipeline, Path pipeline), each output connected to its own
+  asset type/variation/output branch. Routed pipelines carry their layer tag so preview
+  ghosts and diagnostics can color/partition by layer.
+- Each draggable object pipeline in the graph can be routed through one or more splat layer
+  filters/routes. A pipeline with no splat route applies on any/base by default.
+- Layer selection uses the level's current splat layer names; layer names/ids are resolved
+  to ids at job start. Provide a UI layer picker listing the level's named layers + Base
+  (Any), multi-select, and an exclude mode.
+- Per-layer/pipeline counts appear in the pipeline inspector and preview stats; splat edits
+  bump the splat revision and invalidate affected jobs. Unknown layers and missing splat
+  data are diagnostics, not silent passes.
+- Keep base-layer semantics consistent: base is the unpainted/default texel id `0`; a
+  base-inclusive mask acts as "any" for pipelines not restricted to painted layers.
+
+### Editable constants and user parameters
 
 Use the same pattern as the terrain and material graphs: every node constant is a
 `Graph_Config_Entry` with a default `Graph_Value`, so CalcUI draws it in the node body and
@@ -207,33 +563,50 @@ the Inspector edits it. Do not hide constants behind unconnected pins only.
 - Supported `Graph_Value` kinds: Bool, Int, Float, Vec2, Vec3, Colour, String.
 - Use `hidden_in_body` for long asset paths or other values that would widen the node.
 - Use `preview` + `preview_size` for thumbnails, e.g. the selected model's texture.
-- Never put point sets, spline data or mesh arrays in `Graph_Value`.
+- Never put point sets, spline data, asset lists, splat masks or mesh arrays in
+  `Graph_Value`; expose those through typed heavy pins or the graph asset's parameter
+  metadata.
+- Expose selected node constants as **graph parameters / user parameters** (name, type,
+  default, category, description) so each bounds instance can override them without
+  duplicating the graph asset. Instance overrides are keyed by stable parameter ID/name,
+  validated on load and editable in the bounds Inspector.
 
 Register a `PCG Graph` tool keyed `pcg_graph`, dock it as a `.Center` tab like the terrain
-graph, and save graphs under `assets/graphs/pcg/`.
+graph, and save graphs under `assets/graphs/pcg/`. Opening a graph asset from the Asset
+Browser or a bounds Inspector focuses this panel. Graph-level settings include default
+seed, preview defaults, parameter declarations, description and graph version.
 
 ### Type checking
 
 Use `node_graph_set_connection_policy` and a type-compatibility callback, following
 `Graph.odin` and `Material_Graph.odin`. Represent structured types with strings and
-validate conversions explicitly.
+validate conversions explicitly. Add the object-pipeline/asset-type conversions and
+subgraph interface type substitution. Reject invalid connections with a reason shown on the
+pin/graph inspector; reject cycles and subgraph cycles.
 
 ### Evaluation
 
-Pipeline per generator:
+Pipeline per bounds instance/graph:
 
-1. Load/validate graph text.
-2. Resolve parameters, input references and asset dependencies.
-3. Build a dependency order from graph wires.
-4. Evaluate nodes into the PCG data registry.
-5. Validate outputs and collect diagnostics.
-6. Publish preview or committed output.
+1. Resolve the graph asset (by `Asset_ID` + source), validate text/version/parameters.
+2. Resolve parameters, instance overrides, input references, bounds shape/transform,
+   splat-layer names and asset dependencies.
+3. Build a dependency order from graph wires (including subgraphs).
+4. Evaluate nodes into the PCG data registry, including asset-type/object pipelines and
+   splat routes.
+5. Validate outputs and collect diagnostics, per-node stats and per-pipeline/per-layer
+   counts.
+6. Publish ghost/preview output or committed/baked output; never mix ghost and committed.
 
 Graph evaluation must be deterministic:
 
-- Seed each node from `graph_seed`, `node_id`, `source_id` and point/cell identity.
-- Never consume a single global RNG sequence that depends on unrelated points.
+- Seed each node from `bounds_id`/`graph_seed`, `node_id`, `source_id`,
+  variation-stream tag and point/cell identity.
+- Never consume one global RNG sequence that depends on unrelated points.
 - Keep worker execution order from changing results.
+- Variation rules use the deterministic stream contract documented for `BF_Foliage`
+  (`Rng.odin` style hash-combine streams) when `use_foliage_seed_semantics` is set so a
+  given seed/bounds/point produces repeatable foliage picks and transforms.
 
 ### Scheduling and cancellation
 
@@ -242,281 +615,591 @@ Graph evaluation must be deterministic:
   `parallel_for`.
 - Keep a `cancel_requested` flag and check it between batches.
 - Store per-node timings, counts and error messages for the graph inspector and terminal.
-- Use one `Editor_Job` per generator, each with its own external node gating
-  `BF_Editor_Level.PCGStep`. The worker snapshots inputs and publishes results through a
-  double-buffered handoff; it must not touch level state, MapDB or UI.
+- Use one `Editor_Job` per bounds instance/generator, each with its own external node
+  gating `BF_Editor_Level.PCGStep`. The worker snapshots inputs (terrain, splat, spline,
+  bounds, assets, parameters, graph text) and publishes results through a double-buffered
+  handoff; it must not touch level state, MapDB or UI.
+- Debounce/coalesce graph/bounds drags so live ghosts update at a bounded rate; keep the
+  last completed preview/ghost visible while a new job runs and mark it stale.
 - For incremental work, save a `PCG_Job` state in the extension and advance it each frame.
 
-## 6. Inputs and splines
+## 6. Graph assets, bounds and level UX
 
-Splines are a new level-extension feature. Because PCG lives in the same package, it calls
-the spline sampling code directly; do not copy spline data or add a Core service entry
-until a second extension consumes it.
+### Drag-and-apply flow
 
-Initial spline operations:
+1. The Asset Browser lists PCG graph assets (`.bgraph`, `kind="PCG"`) with a graph badge
+   and optional thumbnail/description.
+2. Dragging a graph asset toward the viewport shows a world-space **drop ghost**: a
+   translucent/wireframe bounds box at the hit terrain position with the graph's spacing
+   guide and, when a cached preview is available, applied ghost placements. If the host
+   hover hook is not yet available, the drag shows the browser label and creates the bounds
+   with an immediate ghost on drop.
+3. Dropping creates a new `PCG_Bounds_Record` at the drop point (terrain-snapped if
+   available), assigns the graph asset, selects it in the merged Hierarchy and opens the
+   bounds Inspector. Generation queues immediately; the ghost updates when the job
+   finishes.
+4. Dragging an existing bounds transforms it (gizmo), scaling/rotating shape and live
+   regenerating its ghost/preview with debouncing. Moving a bounds does not auto-commit;
+   committed reconciliation happens on explicit Commit or policy-driven apply.
+5. Existing levels may have multiple bounds records and multiple different graph assets;
+   the same graph asset can be instanced many times with independent seeds, bounds,
+   parameters and overrides.
 
-- read control points and tangents,
-- sample by fixed distance,
-- sample by count,
-- produce a local frame `(position, tangent, normal, binormal)`,
-- read width, roll, tags and attributes.
+Also support placing an empty PCG bounds via a tool/menu and assigning a graph asset in the
+Inspector, duplicating a bounds (new ID, same graph, optional seed offset), and dragging a
+graph asset onto a selected bounds to swap its graph.
 
-Initial workflows:
+### Bounds Inspector and level integration
 
-- fence/rail/wall placement,
-- road/path props,
-- pipes/cables/conduits,
-- vegetation along edges (later),
-- landscape masks (later).
+The bounds object appears in the merged level Hierarchy tab under a PCG/Bounds group (no
+MapDB anchor entity). Its Inspector exposes UE5-PCG-style controls:
 
-Do not add spline output nodes until the spline model has stable IDs and persistence.
+- Name, graph asset picker (with "Edit Graph" opening `pcg_graph`), bounds shape, transform
+  and padding/falloff, seed, terrain/spline/actor input bindings.
+- Graph parameters exposed by the asset with per-bounds overrides and reset-to-default.
+- Splat route summary: layers used by each object pipeline, resolved layer names, missing
+  layers warning.
+- Preview toggles (Bounds / Spacing / Applied ghost / Excluded / Density / Splat masks),
+  per-bounds preview visibility ("eye"), ghost opacity/sample budget where supported.
+- Output policy (Preview Only, Commit Entities, Bake Assets) and generation trigger
+  (Manual, On Bounds Change, On Graph Change, On Terrain/Splat Change, On Load for runtime
+  later).
+- Status: last status, source hash, point/pipeline/layer counts, timings, errors, Cancel,
+  Generate Selected / Generate All / Clean.
+- Override list (manual transforms/replacements keyed by stable point ID) with clear and
+  rebase actions.
+- Multiple selection: transform selected bounds together, duplicate/delete/generate, and
+  copy/paste parameters between bounds.
 
-## 7. Foliage integration
+Undo/redo covers creating/deleting/duplicating bounds, graph assignment, transform edits,
+shape edits, parameter overrides, preview visibility, output policy and commit operations
+via the existing external undo bridge.
 
-There is no `BF_Vegetation` module. Vegetation authoring is the separate `BF_Foliage`
-extension.
+### Generation triggers and invalidation
 
-Species are tool-local to `BF_Foliage`: they are parameter tunings inside that tool and
-do not enter the level document, the asset DB or PCG. The only thing that leaves the tool
-is its generated asset output (`.bmodel`/`.bmesh` and `.bsk`/`.banim` for skeletal).
+- **Manual**: explicit Generate button.
+- **On Bounds Change**: debounced job when dragging/editing a bounds.
+- **On Graph Change**: editing the graph asset or its referenced subgraphs/assets bumps
+  source hash and schedules affected bounds.
+- **On Terrain/Splat Change**: terrain height/splat revision changes invalidate affected
+  bounds; first version re-evaluates the entire bounds (spatial tiling later).
+- **On Load / Runtime**: editor-only preview on load; runtime execution remains opt-in
+  future work.
+- Cancel superseded jobs per bounds ID; never let an older job overwrite a newer result
+  (compare source hash/generation token on install).
 
-Boundary:
+## 7. Preview ghosts and debug visualization
 
-- PCG selects **asset references** by `Asset_ID` plus persistent source, exactly like any
-  other model placement.
-- PCG emits placement points and per-point variation.
-- `BF_Foliage` does not place anything in the level.
-- PCG does not know what a species is; it knows a baked model asset.
+### Ghost modes
 
-Until `BF_Foliage` produces assets, PCG can distribute ordinary MapDB model entities as a
-test path.
+Ghost rendering is non-destructive and uses the PCG overlay layers (line/mesh layer 2,
+with bounded buffers) plus optional renderer ghost-preview capability:
 
-## 8. Sockets and modular assembly
+- **Bounds ghost**: dashed/translucent box/sphere/capsule/spline envelope at the bounds
+  transform, with label showing graph asset name, bounds ID, seed and status. Shown for the
+  selected bounds (and optionally all visible bounds).
+- **Spacing ghost**: visualizes the sampling layout before/alongside the applied result:
+  - grid/lattice lines or tick markers at the sampler spacing/jitter;
+  - min-spacing radius discs/circles for Scatter/Poisson/Spacing/Self-Pruning nodes;
+  - spline distance/count tick frames along a spline;
+  - per-node sampler spacing hints come from node metadata/config; if a graph has several
+    samplers, show the selected bounds' primary sampler or all sampler guides with distinct
+    colors, bounded by an overlay budget.
+  - While the user drags/scales a bounds, the spacing ghost updates interactively even
+    before the full graph job completes.
+- **Applied-output ghost**: draws what the graph will actually place inside the bounds:
+  - ghost placements (transparent/wireframe/proxy geometry, or dimmed preview meshes) at
+    the exact evaluated transforms, variation-chosen asset variants and orientations;
+  - color/tint or labels by object pipeline and splat layer;
+  - excluded/clipped points and points that failed splat/filter routes shown as dim
+    crosses/discs when the corresponding debug toggle is on;
+  - per-pipeline and per-layer counts and a "ghost vs committed" distinction.
+  - Respect a ghost vertex/instance budget (reuse existing preview budgets); when the
+    bounds has too many placements, subsample display deterministically and show "showing
+    N of M".
+- **Debug modes**: density heatmap, attribute inspector at points, splat layer tint/overlay,
+  spline sample frames, missing-input diagnostics and node-error markers. Selecting a
+  point/bounds shows source ID, seed, pipeline, splat layer and attribute values.
 
-There is no socket system. Defer:
+### Ghost behavior and performance
 
-- socket queries,
-- attachment transforms,
-- occupancy/clearance,
-- greedy modular assembly,
-- procedural buildings.
+- Preview must never mutate committed output or spawn MapDB entities. Commit/Apply is
+  explicit (or policy-driven with confirmation), and committed outputs are clearly
+  distinguished from ghosts.
+- Ghosts update on bounds/graph/parameter/splat changes via the debounced job; the last
+  finished ghost stays visible during drag with a stale marker if needed.
+- Only selected bounds (plus any explicitly pinned ghost bounds) render full applied/
+  spacing ghosts by default to keep frame cost bounded; `Show All Bounds` can render
+  wireframe bounds only or budgeted ghosts.
+- Ghost buffers are cleared when the level closes/resets, the bounds is hidden/deleted, or
+  preview is disabled; no stale ghost geometry may leak.
+- If alpha-blended textured asset ghosts are desired, add a renderer preview ghost path
+  (instanced transform buffer/material) as separate renderer work; line/mesh overlay ghost
+  proxies are the v1 fallback.
 
-When a socket model exists, add a query service and PCG nodes that consume it. Do not
-embed socket rules in PCG.
+## 8. Inputs, terrain and splines
 
-## 9. Persistent generator objects and output ownership
+### Terrain and splat layers
 
-- Store generator records in `.blevel`; they are authoring objects, not MapDB anchors.
-- Show generators in the level extension's merged Hierarchy tab and edit them in a PCG
-details panel.
-- Keep `graph_path` relative to the project or asset root, under `assets/graphs/pcg/`.
-- Keep parameter overrides and manual overrides keyed by stable IDs.
+Terrain sampling stays direct inside `BF_Editor_Level` using the terrain and splat
+snapshots already captured for jobs. Splat data includes texels, width/height, layer names
+and a revision; the snapshot is worker-owned, so workers never read live terrain.
+
+Initial and expanded terrain operations:
+
+- height/normal sampling at bounds/point positions;
+- terrain grid and scatter sampling;
+- height/slope/normal filters;
+- splat layer read + multi-layer/base-wildcard filter/route (§5);
+- density/slope/splat weight masks (later);
+- terrain region bounds and clip-to-bounds behavior.
+
+### Splines
+
+The spline model has landed (`Spline.odin`, `.blevel` section 10, PCG spline input binding,
+Spline Points sampler). Because PCG lives in the same package, it calls the spline sampling
+code directly; do not copy spline data or add a Core service entry until a second extension
+consumes it.
+
+Spline operations:
+
+- read control points/tangents/closed/space/width/roll/tags;
+- sample by fixed distance or count;
+- produce a local frame `(position, tangent, normal, binormal)`;
+- spline bounds/envelope and repeated mesh placement.
+
+Workflows: fence/rail/wall placement, road/path props, pipes/cables/conduits, vegetation
+along edges, landscape masks. Do not add spline output nodes until the spline model has
+stable output IDs and persistence (sampling model is landed; output emission remains later).
+
+### Volume, selection and prefab inputs
+
+- Volume inputs: bounds shape/volume sampling from level bounds and explicit volumes.
+- Level selection/actor inputs: reference selected/level objects by stable `Level_Object_ID`
+  (MapDB entities or authoring objects), snapshot transforms for workers, resolve asset IDs
+  and source.
+- Prefab inputs: reference landed prefab instances/assets where useful for placement or
+  bounds; do not confuse placement output with prefab unpack.
+
+## 9. Asset type inputs, variation, foliage and sockets
+
+### Asset Type input
+
+`Asset Type` is a first-class graph input node the user adds to a pipeline. It exposes an
+asset picker (model/foliage/skeletal assets by `Asset_ID` + source), optional variant list
+with weights/tags, and variation-rule editing. The node's `asset_type` output is routed
+through placement nodes, filters, splat routes, variation nodes and an output node, so the
+user authors the complete **draggable object pipeline** from asset type to placement. A
+graph may contain several Asset Type inputs, each becoming its own named object pipeline
+branch with its own splat layer routing, variation and output policy.
+
+Placement of an asset type pipeline on terrain is bounded by the applied PCG bounds:
+- `Place on Terrain/Bounds` derives candidate placements from terrain/bounds sampling and
+  clips to the bounds;
+- `Scatter Objects`/`Spline Objects` combine an asset type with scatter/spline sampling;
+- transforms align to terrain normals, project to terrain, jitter, scale by density and
+  apply variation rules;
+- the output emits ghost placements for preview and bounded commit/bake output on apply.
+
+### Variation rules
+
+Variation rules are deterministic per-instance choices bound to an asset type/pipeline:
+
+- weighted variant pick (including round-robin/stable-cell modes), weighted by tags/seed;
+- transform variation: yaw/pitch/roll ranges, uniform/non-uniform scale ranges, align to
+  surface with max tilt, sink/offset, project to terrain;
+- density/scale coupling, palette/material/attribute overrides (later);
+- per-variant tag filtering and splat/terrain-aware selection where configured;
+- all randomness derived from a documented deterministic stream:
+  `hash(bounds_id, graph_seed, node_id, asset_input_id, point/cell_id, rule_tag)`.
+  Worker order must not affect picks or transforms;
+- edits to bounds seed/parameters or graph rules re-evaluate deterministically and
+  reconcile by stable instance ID.
+
+Manual overrides capture an instance's transform/variant key by stable ID and survive
+regeneration per policy; moving the bounds carries bounds-local overrides.
+
+### Foliage handoff
+
+`BF_Foliage` owns species presets (`.bspecies`), growth/branch randomization and baked
+assets. It does not place vegetation in the level. The handoff contract:
+
+- `BF_Foliage` continues to bake ordinary `.bmodel`/`.bmesh` (and skeletal) assets; these
+  are selected by PCG by `Asset_ID` + persistent source.
+- To let PCG "randomly set foliage" with the foliage tool's randomization semantics, add a
+  cooked asset-side variation descriptor (metadata in the generated asset or a small
+  variation-set/manifest asset) that lists available baked variants and their stable
+  variant IDs/seed tags. PCG's `use_foliage_seed_semantics` / variation picker reads that
+  descriptor (never `.bspecies`) and chooses per-instance variants deterministically using
+  the same seed-stream derivation contract as `BF_Foliage`'s `Rng.odin` (combine seed with
+  stable variant/instance IDs, independent streams for parts).
+- Split trunk/branch assets are separate baked assets; a variation descriptor can identify
+  them as a set for reuse without making species a PCG concept.
+- Until cooked variation metadata lands, PCG treats each baked `.bmodel` as a single
+  variant; users can list multiple manually-assigned variant assets with weights in the
+  Asset Type input. This is the v1 fallback, not the final foliage-randomization contract.
+- `BF_Foliage` still does not depend on PCG; PCG consumes only the cooked asset/metadata
+  and never parses species files.
+
+### Constraint and socket model
+
+Placement can be constrained/anchored using the asset/socket contract:
+
+- Built-in terrain/surface constraints are always available: align to normal, keep inside
+  bounds, minimum spacing/self-pruning, project to terrain, slope/height limits, and
+  optional surface offset.
+- Asset-side sockets: models can expose named sockets (e.g. via cooked model nodes /
+  `Cook_Model_Node`; runtime named-socket query APIs are landed). The Asset Type/variation
+  rules can select a named socket as an anchor or align a placement's socket to a terrain/
+  parent socket with offset/rotation constraints, validating socket existence and reporting
+  missing sockets.
+- The full **constraint socket model** (socket authoring data, socket catalog,
+  compatibility/connection rules, occupancy/clearance, modular assembly/attachment
+  descriptors) has not landed. Define the PCG rule/interface now (constraint references,
+  socket names, offsets, acceptance/rejection sampling and diagnostics) and implement
+  compatibility/occupancy/attachment solving in Phase 8/13 only after the socket
+  authoring/catalog model lands. Do not embed socket rules in PCG or invent an incompatible
+  socket catalog.
+- Constraint failures must drop the placement with a counted reason diagnostic and appear
+  in ghost/debug output (e.g. rejected by socket/slope/spacing).
+
+## 10. Persistent output, commit, bake and runtime
+
+### Ownership and reconciliation
+
+- Store bounds/generator records in `.blevel`; they are authoring objects, not MapDB
+  anchors.
+- Show bounds/generators in the merged Hierarchy tab and edit them in the PCG details
+  panel.
+- Keep `graph_path`/graph source relative to the project or asset root, under
+  `assets/graphs/pcg/` (or asset-root graph paths); graph asset IDs come from the asset DB.
+- Keep parameter overrides and manual overrides keyed by stable IDs; store manual
+  overrides bounds-local so moving a bounds carries them.
 - Persist a stable-ID ↔ committed entity mapping in `.blevel`; validate entity indices on
   load because MapDB recycles them.
-- Record the last evaluated source hash so an unchanged graph/inputs can skip work.
-- On regeneration, reconcile by stable ID:
-  - preserve pinned items,
-  - preserve valid manual transforms/replacements,
-  - remove stale items only under the explicit output policy,
-  - report conflicts when a source change invalidates an override.
-
-## 10. Preview, commit and bake
-
-### Preview
-
-- Draw generated points as line crosses, bounds and normals in a dedicated PCG overlay line
-  layer (`overlay_layer_lines_set`), not the level tool's layer 0.
-- Draw asset geometry through the locked non-debug layered preview mesh
-  (`overlay_layer_mesh_set`), not the terrain triangle slot.
-- Respect the overlay budget; do not allocate one mesh per point.
-- Show point count, density, attribute summary and node timings.
-- Show input/source IDs and diagnostics.
-- Preview must never mutate committed output.
+- Record last evaluated source hash (graph, parameters, bounds, seed, terrain/splat/spline
+  revisions, asset dependency hashes) so unchanged inputs skip work.
+- On regeneration reconcile by stable ID: preserve pinned items, preserve valid manual
+  transforms/replacements, remove stale items only under explicit output policy, report
+  conflicts when a source change invalidates an override.
 
 ### Commit
 
 Current safe commit paths:
 
-- Small bounded sets: create MapDB entities through the editor's entity ABI, with
-  `Asset_ID` plus source, and persist the stable-ID ↔ entity mapping in `.blevel`.
-- Larger sets: wait for a batched PCG instance representation or generated asset cooking.
+- Small bounded sets (`LEVEL_PCG_COMMIT_CAP` and editor entity budget): create MapDB
+  entities through MapDB/editor APIs with `asset_id` and `asset_source`, persist stable-ID
+  ↔ entity mapping in `.blevel`, include the chosen variant asset and transform.
+- Larger sets: wait for a batched PCG instance representation; generated asset output can
+  use the landed public cook API.
 
-Do not silently create thousands of MapDB entities. The current ECS/GPU path is one
-entity per instance and has a finite entity budget. Entity indices are recycled, so they
-must never be the persistent identity.
+Do not silently create thousands of MapDB entities. The ECS/GPU path is one entity per
+instance with a finite entity budget; entity indices are recycled and must never be the
+persistent identity.
 
 ### Bake
 
-Bake is blocked on the glTF-independent cook API. The `.bmesh`, `.bmodel`, `.bsk` and
-`.banim` writers are private to `Tools/asset_converter` and coupled to glTF conversion
-types. Extract them into a reusable cook library with cooked-mesh inputs, reuse
-`Asset_Pipeline_Settings`, and add a shared container writer before implementing bake.
+The glTF-independent cook API has landed (`Tools/asset_cook`, shared container writer,
+quantization/optimization/LOD/meshlets); PCG bake (`PCG_Bake.odin`) already merges
+instanced source geometry through it to `.bmesh` + `.bmodel`. Extend bake to honor variant
+assets, object-pipeline output and bounds-local output paths/policy; keep baking explicit
+and separate from preview/ghost.
+
+### Runtime, streaming and partitioning
+
+- Keep authoring provenance out of runtime packages.
+- Use instancing for repeated static geometry when an entity-less runtime representation
+  exists; the current BF_GPU indirect path is ECS/chunk-driven, so batch PCG instance
+  output/streaming is separate work.
+- Treat runtime graph execution as opt-in and future work: editor-time generation and
+  bake remain the default. When runtime-landed, support generation triggers on load, load
+  budgets and partitioned/cell-local regeneration; editor evaluator/caching must already be
+  deterministic and tile-friendly.
 
 ## 11. Incremental generation and caching
 
 First version:
 
-- Cache per generator by graph text hash, parameter values, seed and input revision.
-- Re-evaluate the whole graph when the hash changes.
+- Cache per bounds instance by graph text/asset hash, parameter values, seed, bounds shape/
+  transform and input revisions (terrain, splat, spline, asset dependencies, subgraphs).
+- Re-evaluate the whole graph when the hash changes; debounce drag/parameter edits.
 - Keep per-node output caches only if they are cheap to invalidate correctly.
+- Cancel superseded jobs and install results only when their token/hash matches.
 
 Later:
 
 - Add spatial tiles and node locality declarations (`point_local`,
   `neighborhood_dependent`, `global`, `stateful`).
-- Invalidate only affected tiles for spline/terrain edits.
+- Invalidate only affected tiles for spline/terrain/splat edits; partition ghost/preview
+  and eventually runtime output spatially.
+- Do not implement fine-grained caching before the basic evaluator is deterministic and
+  tested.
 
-Do not implement fine-grained caching before the basic evaluator is deterministic and
-tested.
-
-## 12. Runtime and memory
-
-- Keep authoring provenance out of runtime packages.
-- Use instancing for repeated static geometry when a runtime representation exists. The
-  current BF_GPU indirect path is ECS/chunk-driven; an entity-less batch source is
-  separate work.
-- Do not create one ECS entity per point.
-- Partition generated output spatially when chunk/streaming support is added.
-- Treat runtime graph execution as opt-in and future work. Most level generation is
-  editor-time and baked.
-
-## 13. Diagnostics
+## 12. Diagnostics
 
 Graph panel:
 
-- typed pins and rejected connections,
-- per-node status, timings and output counts,
-- warnings/errors,
-- input resolution failures,
-- cancellation state.
+- typed pins and rejected connections with reasons,
+- per-node status, timings, output counts and per-pipeline/per-layer counts,
+- warnings/errors for missing inputs, unknown splat layer names, missing sockets/assets,
+  subgraph cycles, parameter type mismatches,
+- input resolution failures and cancellation state,
+- node debug views / attribute display.
 
-Viewport:
+Bounds Inspector / viewport:
 
-- generated points and IDs,
-- normals and bounds,
-- density/attribute visualization where affordable,
-- selected asset,
-- spline samples and frames when splines exist,
-- failures for missing inputs or graph load errors.
+- bounds ID/name, graph asset, seed, status and source hash,
+- generated points/placements, IDs, normals/bounds, density/attribute visualization where
+  affordable,
+- selected asset/variant, splat layer tint and per-pipeline colors,
+- spacing guide and applied ghost stats (shown vs total, clipped, rejected by filter/splat/
+  socket/spacing),
+- diagnostics for missing inputs, graph load errors, missing variant/socket metadata and
+  budget truncation.
 
 Every node should report why it dropped or rejected input.
 
-## 14. Implementation phases
+## 13. Implementation phases
 
 ### Phase 0 — Decisions
 
 - PCG is owned by `BF_Editor_Level` in the same package; no separate module or subpackage.
-- `.blevel` is the editor-only generator-record store, including the stable-ID ↔ committed
-  entity mapping.
-- Generators appear in the merged level Hierarchy tab; no MapDB anchor entities.
-- One `Editor_Job` per generator.
-- Add the PCG tests to the `BF_Editor_Level` test package and that package to
+- `.blevel` is the editor-only bounds/generator-record store, including stable-ID ↔
+  committed entity mapping and overrides.
+- Bounds/generators appear in the merged level Hierarchy tab; no MapDB anchor entities.
+- One `Editor_Job` per bounds instance/generator.
+- Add PCG tests to the `BF_Editor_Level` test package; the package is already listed in
   `Project/rbs/test_runner.odin`.
+- Graph assets use `Asset_Type.PCG_Graph` and `.bgraph` text source (`kind="PCG"`); no new
+  binary graph format.
+- Ghosts are non-destructive preview output; commit/bake are explicit or policy-driven.
 
-### Phase 1 — Graph foundation
+### Phase 1 — Graph foundation [landed v1]
 
-- PCG graph kind, `pcg_graph` tool panel and node catalog.
-- Editable node constants via `Graph_Config_Entry` (node body + Inspector), with
-  `hidden_in_body` and `preview`/`preview_size` thumbnails.
-- Typed connections and validation.
-- Data registry for point sets and references.
-- Deterministic RNG.
-- Graph save/load under `assets/graphs/pcg/` and diagnostics.
+- [done] PCG graph kind, `pcg_graph` tool panel and node catalog.
+- [done] Editable node constants via `Graph_Config_Entry` (node body + Inspector).
+- [done] Typed scalar/structured connections and validation.
+- [done] Data registry for point sets/references.
+- [done] Deterministic RNG and graph save/load under `assets/graphs/pcg/` + diagnostics.
+- Remaining: user parameters/graph parameters, subgraph assets/interfaces, expanded node
+  metadata (categories, spacing hints, preview cost), full UE5-style catalog (§5).
 
-### Phase 2 — Point and spatial data
+### Phase 2 — Point and spatial data [landed v1, expanding]
 
-- Point/attribute storage.
-- Terrain/level/spline/volume inputs.
-- Sampling, filtering and transform nodes.
-- Bounds and density visualization.
+- [done] Point/attribute storage, terrain/spline inputs, sampling/filter/transform nodes,
+  bounds and density visualization basics.
+- Remaining: spatial index/tiling for spacing/cluster, 3D volume inputs, surface/mesh
+  sampling, set operations, attribute schema/inspector, expanded samplers and filters.
 
-### Phase 3 — Generator records and preview
+### Phase 3 — Generator records and preview [landed v1, evolving to bounds]
 
-- `.blevel` generator records and string table as needed.
-- Merged Hierarchy rows and a PCG details panel.
-- Parameter overrides.
-- Dedicated line layer and layered preview mesh.
-- `EDITOR_ACCESS_LEVEL_PCG` ordering and per-generator `Editor_Job` gating.
-- Last-status and source-hash tracking.
+- [done] `.blevel` generator records and extras/overrides sections.
+- [done] Merged Hierarchy rows and PCG details panel basics.
+- [done] Parameter overrides/selection, line/mesh preview layers, `EDITOR_ACCESS_LEVEL_PCG`
+  ordering and per-generator `Editor_Job` gating, status/source-hash tracking.
+- Remaining: migrate records to PCG bounds objects with shapes/transforms/gizmo/drag-drop;
+  add spacing/applied ghost previews and debug modes (§7); multi-bounds selection/duplicate
+  actions.
 
-### Phase 4 — Distribution and bounded commit
+### Phase 4 — Distribution and bounded commit [landed v1]
 
-- Asset/model selection by `Asset_ID` plus source.
-- Scatter, cluster and spacing.
-- Small committed MapDB entity output with a `.blevel` stable-ID mapping.
-- Stable IDs and basic reconciliation.
+- [done] Asset/model selection by `Asset_ID` + source, scatter/cluster/spacing basics, small
+  committed MapDB entity output with `.blevel` stable-ID mapping, stable IDs and basic
+  reconciliation, asset bake through `Tools/asset_cook`.
+- Remaining: Asset Type input pipeline domain, variation rules, prefab/actor placement
+  integration, explicit Apply/Commit UX for bounds, larger-set batch output.
 
-### Phase 5 — Spline workflows
+### Phase 5 — Spline workflows [partial]
 
-- Spline sampling nodes.
-- Repeated mesh placement.
-- Spline-aligned distribution.
-- Spline output only after the spline model is stable.
+- [done] Spline model/persistence, spline input binding, Spline Points distance sampling.
+- Remaining: spline frames/orientation, count sampling, repeated mesh placement, spline
+  distribution, spline bounds/envelope, spline output only after stable output IDs.
 
-### Phase 6 — Foliage distribution
+### Phase 6 — Foliage distribution [partial]
 
-- Distribute baked `BF_Foliage` model assets.
-- Landscape/splat filters.
-- Per-point variation from stable point identity.
+- [done] `BF_Foliage` species authoring, deterministic seed streams, split trunk/branch
+  variation reuse, baked model output; PCG can distribute baked assets via generator model
+  asset lists.
+- Remaining: baked variation metadata contract, Asset Type foliage variation rules,
+  foliage seed-semantics stream selection, per-point variation verification, splat layer
+  routing for vegetation pipelines.
 
-### Phase 7 — Baking and runtime
+### Phase 7 — Baking and runtime [partial]
 
-- glTF-independent cook API shared with geometry and foliage.
-- Batched instance representation or generated mesh output.
-- Editor-only vs. runtime evaluation policy.
+- [done] glTF-independent cook API/shared container writer; PCG bake merge to
+  `.bmesh`/`.bmodel`.
+- Remaining: batched instance representation or generated mesh output; editor-only vs
+  runtime evaluation policy; streaming/partitioned runtime output.
 
 ### Phase 8 — Sockets and buildings (future)
 
-- Only after a socket model exists.
-- Greedy assembly first.
-- Constraint-driven rooms/buildings later with bounded search and partial-failure
-  diagnostics.
+- Only after a socket authoring model exists (runtime named-socket attachment/resolution is
+  already landed).
+- Constraint/socket placement rules in PCG (named socket anchors, offsets, acceptance/
+  rejection diagnostics) once the contract/metadata exists.
+- Greedy modular assembly first; constraint-driven rooms/buildings later with bounded
+  search and partial-failure diagnostics.
 
 ### Phase 9 — Hardening
 
-- Cache invalidation.
-- Large-level budgets.
-- Cancellation and recovery.
-- Performance benchmarks.
-- Serialization migration and regression tests.
+- Cache invalidation, large-level budgets, cancellation and recovery, performance
+  benchmarks, serialization migration and regression tests.
 
-## 15. Acceptance criteria
+### Phase 10 — PCG graph asset type and drivable bounds [landed v1]
 
-- PCG graphs round-trip through `.bgraph` with typed connections and node constants that
-  are editable in the node body and the Inspector.
-- Invalid connections are rejected with a reason.
-- Identical inputs and seeds produce identical outputs regardless of worker order.
-- Stable generated IDs survive unrelated graph changes; the documentation states which
-  samplers cannot preserve IDs when density changes.
-- Generator records and the stable-ID ↔ committed entity mapping persist in `.blevel`.
-- Generators appear in the level Hierarchy tab without MapDB anchor entities.
-- Preview does not mutate committed output and uses non-debug layered preview slots.
-- Commit does not create unbounded MapDB entities and preserves `Asset_ID` plus source.
+- [done] `Core.Asset_Type.PCG_Graph`, `UI_Asset_Kind.PCG_Graph`, `Asset_Record`
+  source hash/version metadata and shared `.bgraph` metadata parser (kind/version/name/
+  description/hash/node count/subgraphs/dependencies with string unescaping).
+- [done] `BF_Editor` browser header-based PCG graph classification, Graphs filter,
+  node-graph thumbnail, placeable/drop dispatch, drag-hover hook (API v24) and drop
+  position extraction; extension `set_asset_drop_handler`/`set_asset_drag_handler`
+  handle `.bgraph` drops and draw the bounds drag ghost.
+- [done] Bounds shapes Box/Sphere/Capsule/Spline/Terrain Region with local AABB +
+  transform world AABB, gizmo edits, duplicate/delete, name/seed/shape controls, status
+  display, Hierarchy "PCG Bounds" group, `.blevel` section 23 persistence and legacy
+  generator migration.
+- [done] Multiple bounds and multiple graph assets per level; graph asset DB
+  registration with subgraph/dependency refs, combined hash and cycle rejection;
+  generation source hash includes graph and parameter hashes; graph-change scan/refresh
+  re-evaluates all referencing bounds; undo/redo coverage for bounds edits.
+- Remaining: exposed graph parameter editing/override UI and reset; bounds multi-select
+  beyond the active record; dedicated handles for spline/terrain-region bounds (extent is
+  derived from the existing spline/terrain input).
+
+### Phase 11 — Ghost previews (spacing and applied output)
+
+- Implement ghost state/overlay assembly on PCG layers with bounds ghost, spacing guides
+  (grid/lattice, min-spacing discs, spline ticks from sampler metadata) and applied-output
+  ghost (variation/asset placements, splat/pipeline tint, excluded/clipped/rejected marks).
+- Add interactive debounced updates during bounds drag/scale and graph/parameter edits,
+  stale-result handling, overlay budgets/subsampling, ghost toggles/eye and cleanup.
+- Keep ghosts strictly separate from committed entities; add tests for ghost content,
+  bounds clipping, pipeline/layer coloring and no mutation of committed state.
+- Add renderer ghost-preview path only if alpha-blended textured ghosts are required.
+
+### Phase 12 — Splat layer routing
+
+- Implement `PCG_Splat_Layer_Mask` with multi-layer selection, base-layer wildcard, invert,
+  layer-name resolution and unknown-layer diagnostics.
+- Upgrade Splat Filter to accept point sets/object pipelines, add Splat Layer Route fan-out
+  with named outputs and per-pipeline layer tags; preview/debug/layer stats; splat revision
+  invalidation; tests for base wildcard, multiple layers, exclude, missing terrain, renamed
+  layers and per-pipeline isolation.
+
+### Phase 13 — Asset Type inputs, variation rules and foliage/socket handoff
+
+- Add Asset Type graph input node and object-pipeline pin domain; route through placement,
+  variation, splat routes, filters, transforms and outputs within applied bounds; keep
+  existing point-set workflows working.
+- Implement variation rules (weighted variant pick, transform ranges, align/project, density
+  scaling, deterministic seed streams) and per-instance overrides; add graph/pipeline
+  inspector stats and ghost variation preview.
+- Define and implement the cooked foliage variation metadata contract with `BF_Foliage`
+  (or keep manual variant lists as fallback until landed); verify PCG never parses species.
+- Define constraint/socket rule interface and diagnostics; implement terrain/surface
+  constraints now and named-socket anchoring where cooked model node metadata exists; defer
+  compatibility/occupancy/modular assembly until the socket authoring/catalog model lands.
+
+### Phase 14 — UE5 graph UX parity and node catalog expansion
+
+- User parameters/graph parameters exposed in the bounds Inspector with override
+  validation/reset; graph asset metadata/dependencies/description/version.
+- Subgraph assets with typed interfaces, cycle rejection and inline/open UX; control flow
+  (branch/switch/bounded loops).
+- Expanded UE5-style node catalog (object/asset, samplers, filters, set ops, transforms,
+  outputs, debug), type checking/conversion diagnostics and per-node debug/attribute views.
+- Graph editing quality-of-life: node search/categories, comments/regions, reroutes,
+  copy/paste, live preview/stats, graph validation report, documentation/tooltips.
+- End-to-end tests and benchmarks across graph asset, bounds, ghost, splat route, variation
+  and commit/bake workflows.
+
+## 14. Acceptance criteria
+
+- PCG graphs round-trip through `.bgraph` with typed connections and node constants editable
+  in the node body and Inspector; graph assets are addressable via `Asset_Type.PCG_Graph`
+  with persistent source/asset IDs and browser discoverability.
+- Invalid connections, subgraph cycles and unknown splat layers/sockets are rejected with a
+  reason.
+- Dragging a PCG graph asset into the level creates a PCG bounds instance; multiple bounds
+  and multiple graph assets can coexist in a level; duplicating/transforming/deleting bounds
+  works with undo/redo and independent seeds/parameters.
+- Preview ghosts show bounds, sampling spacing guides and the graph's applied placements/
+  variations within the bounds, update on edits/drag, and never mutate committed output.
+- Each object pipeline can be routed through splat layers with a multi-layer mask (multiple
+  layers, base = any/unpainted, include/exclude); only matching terrain layers pass; layer
+  names resolve from the level; splat edits invalidate affected results; per-pipeline/layer
+  counts are visible.
+- An Asset Type input with variation rules routes through placement/filter/splat/transform
+  nodes and places assets procedurally on terrain inside the applied bounds; identical
+  inputs/seeds produce identical picks/transforms regardless of worker order.
+- Foliage distribution consumes baked `BF_Foliage` assets and (when available) asset-side
+  variation metadata using the shared deterministic seed semantics; PCG has no species
+  concept and never reads `.bspecies`.
+- Constraint/socket placement interface and diagnostics are defined and terrain/surface
+  constraints work; full socket compatibility/occupancy waits for the socket authoring/
+  catalog model and no PCG code path depends on nonexistent data.
+- Identical inputs and seeds produce identical outputs regardless of worker order; stable
+  generated IDs survive unrelated graph changes and document which samplers cannot preserve
+  IDs when density changes.
+- Bounds/generator records, graph asset references, overrides and stable-ID ↔ committed
+  entity mappings persist in `.blevel`; bounds appear in the Hierarchy tab without MapDB
+  anchor entities.
+- Commit does not create unbounded MapDB entities and preserves `Asset_ID` plus source;
+  bake calls the cook API directly; preview does not mutate committed output and uses
+  non-debug layered preview slots.
 - Spline sampling calls the level extension's canonical spline code directly.
-- Foliage distribution uses baked model assets from `BF_Foliage`; PCG has no species
-  concept.
-- One `Editor_Job` runs per generator and gates `BF_Editor_Level.PCGStep` through its
-  external node.
-- No PCG code path depends on a nonexistent module or socket system.
+- One `Editor_Job` runs per bounds instance/generator and gates `BF_Editor_Level.PCGStep`
+  through its external node; workers do not touch level/MapDB/UI state; superseded jobs
+  cannot overwrite newer results.
+- Full UE5-style UX coverage: bounds shapes/gizmo/Inspector, multi-bounds actions, preview/
+  debug toggles, graph asset drag/drop with ghost, user parameter overrides, graph editing
+  and diagnostics, per-pipeline/layer stats, generation triggers/invalidation, and bounded
+  budgets.
 
-## 16. Decisions locked and remaining
+## 15. Decisions locked and remaining
 
 Locked:
 
 1. PCG is part of `BF_Editor_Level` in the same package; there is no `BF_PCG` module or
    PCG subpackage for v1.
-2. Generator records and stable-ID ↔ entity mappings live in the editor-only `.blevel`
-   sidecar; generators are shown via the merged level Hierarchy tab.
-3. `BF_Foliage` owns species; PCG distributes baked assets only.
-4. One `Editor_Job` per generator, each using its own BF_DAG external node and the shared
-   `Core/editor_job.odin` helper.
-5. Preview meshes use the non-debug layered preview ABI, not the terrain triangle slot.
-6. PCG asset selection uses `Asset_ID` plus persistent source; MapDB must carry `Asset_ID`.
+2. PCG graphs are an asset type (`Core.Asset_Type.PCG_Graph`) backed by `.bgraph` source
+   (`kind="PCG"`); multiple graph assets and multiple bounds instances per level are
+   allowed. `BF_Editor` routes graph drops to the level extension.
+3. Bounds/generator records, graph references, overrides and stable-ID ↔ entity mappings
+   live in the editor-only `.blevel` sidecar; bounds/generators show via the merged level
+   Hierarchy tab; no MapDB anchor entities.
+4. Bounds instances are the primary level authoring object; one active graph instance per
+   bounds in v1 (extensible to multiple components later); existing generator records
+   migrate.
+5. Preview ghosts (bounds, spacing guides and applied output) are non-destructive,
+   layered-overlay/preview output; commit/bake are explicit/policy-driven.
+6. Splat routing is part of object pipelines: multi-layer mask, base layer means
+   any/unpainted, include/exclude, layer-name resolution and invalidation.
+7. Asset Type inputs drive object pipelines with variation rules; assets are referenced by
+   `Asset_ID` + source; `BF_Foliage` owns species and PCG consumes baked assets/metadata.
+8. One `Editor_Job` per bounds instance/generator, each using its own BF_DAG external node
+   and shared `Core/editor_job.odin` helper.
+9. Preview meshes/ghosts use the non-debug layered preview ABI, not the terrain triangle
+   slot.
+10. PCG asset selection uses `Asset_ID` plus persistent source; MapDB entity descriptors
+    carry both and `.bmap` persists them in `ENTITY_ASSETS`.
 
 Remaining:
 
 1. Batched runtime instance representation: new ECS component, GPU instance buffer, or
-   generated merged mesh.
-2. Whether PCG graphs become asset DB entries or stay path-referenced `.bgraph` files.
-3. Which manual-override operations ship first and how they are selected in the UI.
-4. The per-sampler stable-ID policy when density or distribution parameters change.
+   generated merged mesh; streaming/partitioned runtime generation.
+2. Cooked `BF_Foliage` variation metadata/manifest format and split trunk/branch variant-set
+   representation.
+3. Socket authoring data model, catalog, compatibility/occupancy rules and constraint
+   descriptors needed for full modular/constraint socket placement.
+4. Bounds shape set: box, sphere, capsule, spline and terrain region landed; spline and
+   terrain-region bounds derive extents from their existing inputs until dedicated
+   handles are needed.
+5. Per-sampler stable-ID policy and override rebasing when density/distribution/bounds
+   transform changes.
+6. Graph parameter exposure format and whether subgraphs are separate assets only or also
+   inline collapsed nodes.
+7. Renderer ghost-preview capability for alpha-blended textured ghosts beyond line/mesh
+   overlay proxies.
+8. Manual-override operations that ship first and their UI selection (multi-select,
+   drag/transform, replace variant).

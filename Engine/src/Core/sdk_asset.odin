@@ -27,6 +27,7 @@ Asset_Type :: enum u8 {
 	Audio,
 	Physics_Shape,
 	World,
+	PCG_Graph,
 }
 
 Model_Asset :: struct {

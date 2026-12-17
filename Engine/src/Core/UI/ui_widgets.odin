@@ -35,6 +35,7 @@ UI_Asset_Kind :: enum u32 {
 	Graph,
 	Collision,
 	Species,
+	PCG_Graph,
 }
 
 UI_WIDGET_HEADER_HEIGHT :: f32(24)

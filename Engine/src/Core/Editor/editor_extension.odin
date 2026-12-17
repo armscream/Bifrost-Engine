@@ -6,7 +6,7 @@ import UI "../UI"
 import Core ".."
 
 EDITOR_EXTENSION_POINT_SERVICE_NAME :: "BF_Editor.ExtensionPoint"
-EDITOR_EXTENSION_POINT_VERSION      :: u32(23)
+EDITOR_EXTENSION_POINT_VERSION      :: u32(24)
 
 @(private)
 editor_extension_point :: proc() -> ^Editor_Extension_Point {
@@ -125,6 +125,16 @@ Editor_Asset_Drop_Handler :: proc "c" (
 	source: Editor_String,
 	position: [3]f32,
 ) -> bool
+
+// Editor_Asset_Drag_Handler reports the viewport hit while a placeable asset is
+// dragged from the Asset Browser. `active` is false when the drag leaves the
+// viewport or ends; `position` is the world drop position when active.
+Editor_Asset_Drag_Handler :: proc "c" (
+	user: rawptr,
+	source: Editor_String,
+	position: [3]f32,
+	active: bool,
+)
 
 Editor_Viewport_Info :: struct {
 	rect:       [4]f32,
@@ -281,6 +291,14 @@ Editor_Extension_Point :: struct {
 		instance: rawptr,
 		user: rawptr,
 		handler: Editor_Asset_Drop_Handler,
+	) -> bool,
+
+	// set_asset_drag_handler registers one handler for the per-frame drag hover
+	// position so an extension can draw a world-space drop ghost before release.
+	set_asset_drag_handler: proc "c" (
+		instance: rawptr,
+		user: rawptr,
+		handler: Editor_Asset_Drag_Handler,
 	) -> bool,
 
 	// get_camera_pose reports the viewport camera position and target so a tool

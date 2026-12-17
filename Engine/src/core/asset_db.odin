@@ -13,13 +13,17 @@ Asset_Load_State :: enum u8 {
 }
 
 Asset_Record :: struct {
-	id:         Asset_ID,
-	type:       Asset_Type,
-	source:     string, // normalized, relative to the asset root
-	state:      Asset_Load_State,
-	refs:       []Asset_ID, // model -> meshes/materials, material -> textures
-	generation: u32,        // bumped whenever this record changes
-	error:      string,     // last failure message; empty on success
+	id:          Asset_ID,
+	type:        Asset_Type,
+	source:      string, // normalized, relative to the asset root
+	state:       Asset_Load_State,
+	refs:        []Asset_ID, // model -> meshes/materials, material -> textures
+	generation:  u32,        // bumped whenever this record changes
+	error:       string,     // last failure message; empty on success
+	// Authored source metadata for editor-owned assets (PCG graphs): hash of
+	// the source text plus declared subgraphs/dependencies in refs.
+	source_hash: u64,
+	version:     u32,
 }
 
 @(private)
@@ -244,6 +248,21 @@ asset_mark_failed :: proc(db: ^Asset_DB, id: Asset_ID, message: string) -> bool 
 	record.state = .Failed
 	if len(record.error) > 0 do delete(record.error, db.allocator)
 	record.error = len(message) > 0 ? strings.clone(message, db.allocator) : ""
+	asset_bump(db, record)
+	return true
+}
+
+asset_set_source_info :: proc(
+	db: ^Asset_DB,
+	id: Asset_ID,
+	source_hash: u64,
+	version: u32,
+) -> bool {
+	record := asset_get(db, id)
+	if record == nil do return false
+	if record.source_hash == source_hash && record.version == version do return true
+	record.source_hash = source_hash
+	record.version = version
 	asset_bump(db, record)
 	return true
 }
