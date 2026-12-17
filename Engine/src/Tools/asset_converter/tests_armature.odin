@@ -40,6 +40,77 @@ test_parse_cli_accepts_reimport_flags :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_parse_cli_accepts_create_armature_flags :: proc(t: ^testing.T) {
+	args, ok := parse_cli_args([]string {
+		"scene.gltf", "out.bmesh",
+		"--create-armature", "Hero",
+		"--armature-strip-prefix", "mixamorig1:",
+		"--armature-strip-suffix", "_bind",
+	})
+	testing.expect(t, ok, "create-armature flags should parse")
+	if !ok do return
+	testing.expect_value(t, args.create_armature, "Hero")
+	testing.expect_value(t, args.armature_prefix, "mixamorig1:")
+	testing.expect_value(t, args.armature_suffix, "_bind")
+
+	_, both_ok := parse_cli_args([]string {
+		"scene.gltf", "out.bmesh", "--armature", "rig.barm", "--create-armature", "Hero",
+	})
+	testing.expect(t, !both_ok, "assigning and creating an armature are mutually exclusive")
+}
+
+@(test)
+test_create_armature_strips_prefix_and_suffix :: proc(t: ^testing.T) {
+	dir, dir_err := os.temp_directory(context.allocator)
+	if dir_err != nil do return
+	defer delete(dir, context.allocator)
+
+	path, join_err := filepath.join({dir, "bf_asset_converter_create.barm"}, context.allocator)
+	if join_err != nil do return
+	defer {
+		delete(path, context.allocator)
+		_ = os.remove(path)
+	}
+
+	joints := make([]Skeleton_Joint, 3, context.allocator)
+	defer delete(joints)
+	joints[0] = Skeleton_Joint{name = "mixamorig1:Hips_bind"}
+	joints[1] = Skeleton_Joint{name = "mixamorig1:Spine_bind"}
+	joints[2] = Skeleton_Joint{name = "Root"}
+	skel := Skeleton_Input{name = "Source", id = 77, joints = joints}
+
+	res := create_armature_from_skeleton(&skel, path, "Hero", "mixamorig1:", "_bind")
+	testing.expect(t, res.ok, "armature creation should succeed")
+	if !res.ok do return
+	defer {
+		for name in res.owned do delete(name, context.allocator)
+		delete(res.owned)
+	}
+	testing.expect_value(t, joints[0].name, "Hips")
+	testing.expect_value(t, joints[0].alias_name, "mixamorig1:Hips_bind")
+	testing.expect_value(t, joints[1].name, "Spine")
+	testing.expect_value(t, joints[1].alias_name, "mixamorig1:Spine_bind")
+	testing.expect_value(t, joints[2].name, "Root")
+	testing.expect_value(t, joints[2].alias_name, "")
+	testing.expect_value(t, skel.name, "Hero")
+
+	data, read_err := os.read_entire_file(path, context.allocator)
+	if read_err != nil do return
+	defer delete(data, context.allocator)
+	view, parsed := Asset_Formats.barm_view_parse(data)
+	testing.expect(t, parsed, "the created armature should parse")
+	if !parsed do return
+	defer Asset_Formats.barm_view_destroy(&view)
+	testing.expect_value(t, Asset_Formats.barm_name(&view), "Hero")
+	testing.expect_value(t, Asset_Formats.barm_skeleton_id(&view), u64(77))
+	testing.expect_value(t, view.header.joint_count, u32(3))
+	testing.expect_value(t, len(view.renames), 2)
+	target, found := Asset_Formats.barm_rename_lookup(&view, "mixamorig1:Hips_bind")
+	testing.expect(t, found)
+	testing.expect_value(t, target, "Hips")
+}
+
+@(test)
 test_apply_armature_renames_matching_skeleton :: proc(t: ^testing.T) {
 	dir, dir_err := os.temp_directory(context.allocator)
 	if dir_err != nil do return

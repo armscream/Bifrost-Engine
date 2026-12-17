@@ -139,6 +139,21 @@ barm_strip_prefix_name :: proc(name, prefix: string) -> string {
 	return trimmed
 }
 
+// barm_strip_suffix_name removes `suffix` from the end of `name` when present.
+// An empty suffix, a non-match, or a result that would be empty returns `name`.
+barm_strip_suffix_name :: proc(name, suffix: string) -> string {
+	if len(suffix) == 0 || len(name) <= len(suffix) do return name
+	if !strings.has_suffix(name, suffix) do return name
+	trimmed := name[:len(name) - len(suffix)]
+	if len(trimmed) == 0 do return name
+	return trimmed
+}
+
+// barm_strip_affixes_name removes `prefix` then `suffix` from `name`.
+barm_strip_affixes_name :: proc(name, prefix, suffix: string) -> string {
+	return barm_strip_suffix_name(barm_strip_prefix_name(name, prefix), suffix)
+}
+
 // Barm_Rename_Spec is one rename handed to barm_write_file. Strings are
 // borrowed for the call.
 Barm_Rename_Spec :: struct {

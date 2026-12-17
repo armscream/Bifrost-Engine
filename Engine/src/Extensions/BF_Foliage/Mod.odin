@@ -161,10 +161,15 @@ module_activate :: proc(ctx: ^Core.Lib_Context) -> bool {
 	if EXT.ep == nil do return true
 	registered := 0
 	for def, i in FOLIAGE_PANEL_DEFS {
-		handle := foliage_add_tool(
-			def.key, def.title, def.menu, def.dock, def.default_on,
-			def.min_width, def.build,
-		)
+		handle: u64
+		if len(def.tab_host) > 0 && EXT.ep.api_version >= 25 && EXT.ep.add_tool_tab != nil {
+			handle = foliage_add_tool_tab(def.tab_host, def.key, def.title, def.build)
+		} else {
+			handle = foliage_add_tool(
+				def.key, def.title, def.menu, def.dock, def.default_on,
+				def.min_width, def.build,
+			)
+		}
 		EXT.handles[i] = handle
 		if handle == 0 {
 			log.warnf("[BF_Foliage] failed to register the %s panel", def.title)
@@ -212,6 +217,21 @@ find_service :: proc(reg: ^Core.Service_Registry, name: string) -> rawptr {
 		return Core.service_get(reg, handle)
 	}
 	return nil
+}
+
+@(private)
+foliage_add_tool_tab :: proc(
+	host_key, key, title: string,
+	build: CoreEditor.Editor_Tool_Build,
+) -> u64 {
+	desc := CoreEditor.Editor_Tool_Tab_Desc {
+		host_key = foliage_editor_string(host_key),
+		key      = foliage_editor_string(key),
+		title    = foliage_editor_string(title),
+		build    = build,
+		user     = rawptr(&EXT),
+	}
+	return EXT.ep.add_tool_tab(EXT.ep, &desc)
 }
 
 @(private)

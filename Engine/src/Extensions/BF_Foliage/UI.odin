@@ -34,6 +34,9 @@ Foliage_Panel_Def :: struct {
 	key:        string,
 	title:      string,
 	menu:       string,
+	// Non-empty tab_host registers the page as a tab of an existing editor
+	// tool (the Inspector) instead of a standalone dock tool.
+	tab_host:   string,
 	dock:       CoreEditor.Editor_Dock,
 	default_on: bool,
 	min_width:  f32,
@@ -51,6 +54,7 @@ FOLIAGE_PANEL_DEFS := [FOLIAGE_PANEL_COUNT]Foliage_Panel_Def {
 	{
 		kind = .Inspector, key = "foliage_inspector",
 		title = "Foliage Inspector", menu = "Foliage Inspector",
+		tab_host = "inspector",
 		dock = .Right, default_on = false, min_width = 280,
 		build = foliage_build_inspector_panel,
 	},
@@ -214,6 +218,9 @@ FOLIAGE_EDITOR_STATE :: struct {
 	preview_check:    u64,
 	skeleton_check:   u64,
 	sockets_check:    u64,
+	constraint_enabled_check: u64,
+	constraint_style_combo:   u64,
+	constraint_style_last:    i32,
 
 	show_preview:       bool,
 	show_skeleton:      bool,
@@ -283,11 +290,23 @@ foliage_variant_clear :: proc() {
 }
 
 foliage_panel_visible :: proc() -> bool {
-	w := foliage_widgets()
-	if w == nil || w.get_visible == nil || EXT.ui_ctx == nil do return false
 	for panel in FOLIAGE_EDITOR.panels {
 		if panel == 0 do continue
-		if w.get_visible(w.instance, EXT.ui_ctx, panel) do return true
+		if foliage_widget_visible(panel) do return true
+	}
+	return false
+}
+
+// foliage_preview_tool_visible reports the dedicated foliage tool panels. The
+// Foliage Inspector lives as a tab of the built-in Inspector, so its page can
+// stay shown after the generator tool itself is closed; it must not keep the
+// map-free preview mode alive on its own.
+foliage_preview_tool_visible :: proc() -> bool {
+	for def in FOLIAGE_PANEL_DEFS {
+		if def.kind == .Inspector do continue
+		panel := FOLIAGE_EDITOR.panels[int(def.kind)]
+		if panel == 0 do continue
+		if foliage_widget_visible(panel) do return true
 	}
 	return false
 }
@@ -295,7 +314,11 @@ foliage_panel_visible :: proc() -> bool {
 @(private)
 foliage_widget_visible :: proc(widget: u64) -> bool {
 	w := foliage_widgets()
-	if w == nil || w.get_visible == nil || widget == 0 || EXT.ui_ctx == nil do return false
+	if w == nil || widget == 0 || EXT.ui_ctx == nil do return false
+	if w.api_version >= 43 && w.get_shown != nil {
+		return w.get_shown(w.instance, EXT.ui_ctx, widget)
+	}
+	if w.get_visible == nil do return false
 	return w.get_visible(w.instance, EXT.ui_ctx, widget)
 }
 
@@ -516,6 +539,30 @@ foliage_uint_slider_row :: proc(
 	append(&FOLIAGE_EDITOR.uint_binds, FOLIAGE_SLIDER_U32 {
 		widget = slider, readout = readout, value = value, format = format,
 	})
+}
+
+@(private)
+foliage_curve_editor :: proc(
+	parent: u64, key, label_text: string, curve: ^Foliage_Curve,
+) {
+	if curve == nil do return
+	foliage_label(parent, fmt.tprintf("foliage.%s.label", key), label_text, &FOLIAGE_LABEL_STYLE)
+	for row_index in 0 ..< 2 {
+		row := foliage_hbox(parent, fmt.tprintf("foliage.%s.row.%d", key, row_index), &FOLIAGE_ROW_STYLE)
+		for slot in 0 ..< 4 {
+			point := row_index * 4 + slot
+			opts := CoreUI.UI_Slider_Opts {
+				min = 0, max = 2, value = curve.points[point], step = 0.01,
+			}
+			slider := foliage_slider(
+				row, fmt.tprintf("foliage.%s.%d", key, point), &FOLIAGE_CONTROL_STYLE, &opts,
+			)
+			foliage_tip(slider, "Curve profile sample: 0 = base, 7 = tip. 1.0 is neutral.")
+			append(&FOLIAGE_EDITOR.float_binds, FOLIAGE_SLIDER_F32 {
+				widget = slider, readout = 0, value = &curve.points[point], format = "%.2f",
+			})
+		}
+	}
 }
 
 @(private)
@@ -760,6 +807,13 @@ foliage_controls_from_species :: proc() {
 	}
 	if FOLIAGE_EDITOR.sockets_check != 0 {
 		foliage_set_checked(FOLIAGE_EDITOR.sockets_check, FOLIAGE_EDITOR.show_sockets)
+	}
+	if FOLIAGE_EDITOR.constraint_enabled_check != 0 {
+		foliage_set_checked(FOLIAGE_EDITOR.constraint_enabled_check, species.constraints.enabled)
+	}
+	if FOLIAGE_EDITOR.constraint_style_combo != 0 {
+		FOLIAGE_EDITOR.constraint_style_last = i32(species.constraints.bone_style)
+		foliage_set_selected(FOLIAGE_EDITOR.constraint_style_combo, FOLIAGE_EDITOR.constraint_style_last)
 	}
 	if FOLIAGE_EDITOR.roots_check != 0 do foliage_set_checked(FOLIAGE_EDITOR.roots_check, species.roots.enabled)
 	if FOLIAGE_EDITOR.write_lods_check != 0 do foliage_set_checked(FOLIAGE_EDITOR.write_lods_check, species.output.write_lods)
@@ -1568,6 +1622,15 @@ foliage_sync_combos :: proc() -> bool {
 			foliage_set_selected(FOLIAGE_EDITOR.preview_lod_combo, FOLIAGE_EDITOR.preview_lod_last)
 		}
 	}
+	if idx := foliage_get_selected(FOLIAGE_EDITOR.constraint_style_combo); idx != FOLIAGE_EDITOR.constraint_style_last {
+		if idx >= 0 && idx <= i32(Foliage_Bone_Style.Relative) {
+			FOLIAGE_EDITOR.constraint_style_last = idx
+			FOLIAGE_EDITOR.species.constraints.bone_style = Foliage_Bone_Style(idx)
+			changed = true
+		} else {
+			foliage_set_selected(FOLIAGE_EDITOR.constraint_style_combo, FOLIAGE_EDITOR.constraint_style_last)
+		}
+	}
 	return changed
 }
 
@@ -1621,6 +1684,13 @@ foliage_sync_checks :: proc() -> bool {
 		if on != FOLIAGE_EDITOR.show_sockets {
 			FOLIAGE_EDITOR.show_sockets = on
 			FOLIAGE_EDITOR.buffers_dirty = true
+		}
+	}
+	if FOLIAGE_EDITOR.constraint_enabled_check != 0 {
+		on := foliage_get_checked(FOLIAGE_EDITOR.constraint_enabled_check)
+		if on != FOLIAGE_EDITOR.species.constraints.enabled {
+			FOLIAGE_EDITOR.species.constraints.enabled = on
+			changed = true
 		}
 	}
 	for param in 0 ..< FOLIAGE_PARAMETER_COUNT {
@@ -1823,6 +1893,7 @@ foliage_reframe_pressed :: proc "c" (user: rawptr, widget: u64) {
 foliage_step :: proc(_: rawptr) {
 	if !FOLIAGE_EDITOR.built do return
 	visible := foliage_panel_visible()
+	preview_tool_visible := foliage_preview_tool_visible()
 	viewport_active := true
 	if EXT.ep != nil && EXT.ep.viewport_active != nil {
 		viewport_active = EXT.ep.viewport_active(EXT.ep.instance)
@@ -1833,7 +1904,7 @@ foliage_step :: proc(_: rawptr) {
 		if FOLIAGE_EDITOR.preview_dirty do foliage_validate_and_report()
 	}
 
-	want_mode := visible && FOLIAGE_EDITOR.show_preview && viewport_active
+	want_mode := preview_tool_visible && FOLIAGE_EDITOR.show_preview && viewport_active
 	if want_mode {
 		if !FOLIAGE_EDITOR.mode_active do foliage_enter_viewport_mode()
 		if FOLIAGE_EDITOR.mode_active {
@@ -1873,7 +1944,7 @@ foliage_panel_begin :: proc(
 		FOLIAGE_EDITOR.show_skeleton = false
 		FOLIAGE_EDITOR.buffers_dirty = true
 		FOLIAGE_EDITOR.validation_ok = false
-		FOLIAGE_EDITOR.float_binds = make([dynamic]FOLIAGE_SLIDER_F32, 0, 48, EXT.allocator)
+		FOLIAGE_EDITOR.float_binds = make([dynamic]FOLIAGE_SLIDER_F32, 0, 128, EXT.allocator)
 		FOLIAGE_EDITOR.uint_binds = make([dynamic]FOLIAGE_SLIDER_U32, 0, 16, EXT.allocator)
 		FOLIAGE_EDITOR.preview_mesh_verts = make([dynamic]Core.Overlay_Line_Vertex, 0, 1024, EXT.allocator)
 		FOLIAGE_EDITOR.preview_line_verts = make([dynamic]Core.Overlay_Line_Vertex, 0, 256, EXT.allocator)
@@ -1999,14 +2070,19 @@ foliage_build_inspector_panel :: proc "c" (
 	foliage_centered_slider_row(column, "trunk_curvature", "Curvature", CoreUI.UI_Slider_Opts{min = 0, max = 1.5, value = FOLIAGE_EDITOR.species.trunk.curvature, step = 0.01}, "%.2f", &FOLIAGE_EDITOR.species.trunk.curvature)
 	foliage_centered_slider_row(column, "trunk_lean_x", "Lean X", CoreUI.UI_Slider_Opts{min = -2, max = 2, value = FOLIAGE_EDITOR.species.trunk.lean[0], step = 0.02}, "%.2f", &FOLIAGE_EDITOR.species.trunk.lean[0])
 	foliage_centered_slider_row(column, "trunk_lean_z", "Lean Z", CoreUI.UI_Slider_Opts{min = -2, max = 2, value = FOLIAGE_EDITOR.species.trunk.lean[1], step = 0.02}, "%.2f", &FOLIAGE_EDITOR.species.trunk.lean[1])
+	foliage_centered_slider_row(column, "trunk_height_var", "Stem height variation", CoreUI.UI_Slider_Opts{min = 0, max = 0.8, value = FOLIAGE_EDITOR.species.trunk.stem_height_variation, step = 0.01}, "%.2f", &FOLIAGE_EDITOR.species.trunk.stem_height_variation)
 	foliage_uint_slider_row(column, "trunk_segments", "Segments", CoreUI.UI_Slider_Opts{min = 1, max = 24, value = f32(FOLIAGE_EDITOR.species.trunk.segments), step = 1}, "%.0f", &FOLIAGE_EDITOR.species.trunk.segments)
 	foliage_uint_slider_row(column, "trunk_stems", "Stems", CoreUI.UI_Slider_Opts{min = 1, max = 20, value = f32(FOLIAGE_EDITOR.species.trunk.stem_count), step = 1}, "%.0f", &FOLIAGE_EDITOR.species.trunk.stem_count)
+	foliage_curve_editor(column, "trunk_radius_curve", "Trunk radius curve", &FOLIAGE_EDITOR.species.trunk.radius_curve)
 
 	foliage_group_label(column, "Roots")
 	FOLIAGE_EDITOR.roots_check = foliage_check(column, "foliage.roots", "Exposed roots", &FOLIAGE_CHECK_STYLE, FOLIAGE_EDITOR.species.roots.enabled)
 	foliage_centered_slider_row(column, "root_length", "Length", CoreUI.UI_Slider_Opts{min = 0, max = 10, value = FOLIAGE_EDITOR.species.roots.length, step = 0.05}, "%.2f m", &FOLIAGE_EDITOR.species.roots.length)
 	foliage_centered_slider_row(column, "root_radius", "Radius", CoreUI.UI_Slider_Opts{min = 0.001, max = 0.5, value = FOLIAGE_EDITOR.species.roots.radius, step = 0.002}, "%.3f m", &FOLIAGE_EDITOR.species.roots.radius)
 	foliage_centered_slider_row(column, "root_flare", "Flare", CoreUI.UI_Slider_Opts{min = 0, max = 1, value = FOLIAGE_EDITOR.species.roots.flare, step = 0.01}, "%.2f", &FOLIAGE_EDITOR.species.roots.flare)
+	foliage_centered_slider_row(column, "root_length_var", "Length variation", CoreUI.UI_Slider_Opts{min = 0, max = 0.8, value = FOLIAGE_EDITOR.species.roots.length_variation, step = 0.01}, "%.2f", &FOLIAGE_EDITOR.species.roots.length_variation)
+	foliage_centered_slider_row(column, "root_curl", "Curl", CoreUI.UI_Slider_Opts{min = 0, max = 1, value = FOLIAGE_EDITOR.species.roots.curl, step = 0.01}, "%.2f", &FOLIAGE_EDITOR.species.roots.curl)
+	foliage_centered_slider_row(column, "root_droop", "Droop", CoreUI.UI_Slider_Opts{min = 0, max = 2, value = FOLIAGE_EDITOR.species.roots.droop, step = 0.01}, "%.2f", &FOLIAGE_EDITOR.species.roots.droop)
 	foliage_uint_slider_row(column, "root_count", "Count", CoreUI.UI_Slider_Opts{min = 0, max = 20, value = f32(FOLIAGE_EDITOR.species.roots.count), step = 1}, "%.0f", &FOLIAGE_EDITOR.species.roots.count)
 
 	foliage_group_label(column, "Branches")
@@ -2020,7 +2096,19 @@ foliage_build_inspector_panel :: proc "c" (
 	foliage_centered_slider_row(column, "branch_curl", "Curl", CoreUI.UI_Slider_Opts{min = 0, max = 1, value = FOLIAGE_EDITOR.species.branches.curl, step = 0.01}, "%.2f", &FOLIAGE_EDITOR.species.branches.curl)
 	foliage_centered_slider_row(column, "branch_length_var", "Length variation", CoreUI.UI_Slider_Opts{min = 0, max = 0.8, value = FOLIAGE_EDITOR.species.branches.length_variation, step = 0.01}, "%.2f", &FOLIAGE_EDITOR.species.branches.length_variation)
 	foliage_centered_slider_row(column, "branch_angle_var", "Angle variation", CoreUI.UI_Slider_Opts{min = 0, max = 0.8, value = FOLIAGE_EDITOR.species.branches.angle_variation, step = 0.01}, "%.2f", &FOLIAGE_EDITOR.species.branches.angle_variation)
+	foliage_centered_slider_row(column, "branch_droop", "Droop", CoreUI.UI_Slider_Opts{min = 0, max = 1.5, value = FOLIAGE_EDITOR.species.branches.droop, step = 0.01}, "%.2f", &FOLIAGE_EDITOR.species.branches.droop)
+	foliage_centered_slider_row(column, "branch_gravity", "Gravity", CoreUI.UI_Slider_Opts{min = 0, max = 2, value = FOLIAGE_EDITOR.species.branches.gravity, step = 0.01}, "%.2f", &FOLIAGE_EDITOR.species.branches.gravity)
+	foliage_centered_slider_row(column, "branch_twist", "Twist", CoreUI.UI_Slider_Opts{min = -1, max = 1, value = FOLIAGE_EDITOR.species.branches.twist, step = 0.01}, "%.2f", &FOLIAGE_EDITOR.species.branches.twist)
+	foliage_centered_slider_row(column, "branch_up_bias", "Up bias", CoreUI.UI_Slider_Opts{min = -1, max = 1, value = FOLIAGE_EDITOR.species.branches.up_bias, step = 0.01}, "%.2f", &FOLIAGE_EDITOR.species.branches.up_bias)
+	foliage_centered_slider_row(column, "branch_start_radius", "Start radius ratio", CoreUI.UI_Slider_Opts{min = 0.1, max = 1, value = FOLIAGE_EDITOR.species.branches.start_radius_ratio, step = 0.01}, "%.2f", &FOLIAGE_EDITOR.species.branches.start_radius_ratio)
+	foliage_centered_slider_row(column, "branch_child_radius", "Child radius ratio", CoreUI.UI_Slider_Opts{min = 0.1, max = 1, value = FOLIAGE_EDITOR.species.branches.child_radius_ratio, step = 0.01}, "%.2f", &FOLIAGE_EDITOR.species.branches.child_radius_ratio)
+	foliage_centered_slider_row(column, "branch_prune", "Prune interior", CoreUI.UI_Slider_Opts{min = 0, max = 1, value = FOLIAGE_EDITOR.species.branches.prune_interior, step = 0.01}, "%.2f", &FOLIAGE_EDITOR.species.branches.prune_interior)
 	foliage_uint_slider_row(column, "branch_segments", "Segments", CoreUI.UI_Slider_Opts{min = 1, max = 8, value = f32(FOLIAGE_EDITOR.species.branches.segments), step = 1}, "%.0f", &FOLIAGE_EDITOR.species.branches.segments)
+	foliage_curve_editor(column, "branch_length_curve", "Branch length curve", &FOLIAGE_EDITOR.species.branches.length_curve)
+	foliage_curve_editor(column, "branch_angle_curve", "Branch angle curve", &FOLIAGE_EDITOR.species.branches.angle_curve)
+	foliage_curve_editor(column, "branch_curl_curve", "Branch curl curve", &FOLIAGE_EDITOR.species.branches.curl_curve)
+	foliage_curve_editor(column, "branch_droop_curve", "Branch droop curve", &FOLIAGE_EDITOR.species.branches.droop_curve)
+	foliage_curve_editor(column, "branch_radius_curve", "Branch radius curve", &FOLIAGE_EDITOR.species.branches.radius_curve)
 
 	foliage_group_label(column, "Foliage")
 	foliage_centered_slider_row(column, "leaf_density", "Density", CoreUI.UI_Slider_Opts{min = 0, max = 12, value = FOLIAGE_EDITOR.species.foliage.density, step = 0.05}, "%.2f / m", &FOLIAGE_EDITOR.species.foliage.density)
@@ -2030,6 +2118,14 @@ foliage_build_inspector_panel :: proc "c" (
 	foliage_uint_slider_row(column, "cards_per_cluster", "Cards per cluster", CoreUI.UI_Slider_Opts{min = 1, max = 8, value = f32(FOLIAGE_EDITOR.species.foliage.cards_per_cluster), step = 1}, "%.0f", &FOLIAGE_EDITOR.species.foliage.cards_per_cluster)
 	foliage_uint_slider_row(column, "leaf_start_depth", "Start branch depth", CoreUI.UI_Slider_Opts{min = 0, max = 4, value = f32(FOLIAGE_EDITOR.species.foliage.start_depth), step = 1}, "%.0f", &FOLIAGE_EDITOR.species.foliage.start_depth)
 	foliage_centered_slider_row(column, "leaf_droop", "Droop", CoreUI.UI_Slider_Opts{min = 0, max = 1, value = FOLIAGE_EDITOR.species.foliage.droop, step = 0.01}, "%.2f", &FOLIAGE_EDITOR.species.foliage.droop)
+	foliage_centered_slider_row(column, "leaf_width", "Leaf width", CoreUI.UI_Slider_Opts{min = 0.05, max = 0.95, value = FOLIAGE_EDITOR.species.foliage.leaf_width, step = 0.01}, "%.2f", &FOLIAGE_EDITOR.species.foliage.leaf_width)
+	foliage_centered_slider_row(column, "leaf_size_var", "Leaf variation", CoreUI.UI_Slider_Opts{min = 0, max = 0.8, value = FOLIAGE_EDITOR.species.foliage.leaf_size_variation, step = 0.01}, "%.2f", &FOLIAGE_EDITOR.species.foliage.leaf_size_variation)
+	foliage_centered_slider_row(column, "card_size_var", "Card variation", CoreUI.UI_Slider_Opts{min = 0, max = 0.8, value = FOLIAGE_EDITOR.species.foliage.card_size_variation, step = 0.01}, "%.2f", &FOLIAGE_EDITOR.species.foliage.card_size_variation)
+	foliage_centered_slider_row(column, "card_aspect", "Card aspect", CoreUI.UI_Slider_Opts{min = 0.25, max = 2, value = FOLIAGE_EDITOR.species.foliage.card_aspect, step = 0.01}, "%.2f", &FOLIAGE_EDITOR.species.foliage.card_aspect)
+	foliage_centered_slider_row(column, "card_tilt", "Card tilt", CoreUI.UI_Slider_Opts{min = -1, max = 1, value = FOLIAGE_EDITOR.species.foliage.card_tilt, step = 0.01}, "%.2f", &FOLIAGE_EDITOR.species.foliage.card_tilt)
+	foliage_centered_slider_row(column, "leaf_rotation_jitter", "Rotation jitter", CoreUI.UI_Slider_Opts{min = 0, max = 2, value = FOLIAGE_EDITOR.species.foliage.rotation_jitter, step = 0.01}, "%.2f", &FOLIAGE_EDITOR.species.foliage.rotation_jitter)
+	foliage_curve_editor(column, "leaf_droop_curve", "Leaf droop curve", &FOLIAGE_EDITOR.species.foliage.droop_curve)
+	foliage_curve_editor(column, "leaf_size_curve", "Leaf size curve", &FOLIAGE_EDITOR.species.foliage.size_curve)
 	foliage_centered_slider_row(column, "leaf_color_r", "Leaf colour R", CoreUI.UI_Slider_Opts{min = 0, max = 1, value = FOLIAGE_EDITOR.species.foliage.color[0], step = 0.01}, "%.2f", &FOLIAGE_EDITOR.species.foliage.color[0])
 	foliage_centered_slider_row(column, "leaf_color_g", "Leaf colour G", CoreUI.UI_Slider_Opts{min = 0, max = 1, value = FOLIAGE_EDITOR.species.foliage.color[1], step = 0.01}, "%.2f", &FOLIAGE_EDITOR.species.foliage.color[1])
 	foliage_centered_slider_row(column, "leaf_color_b", "Leaf colour B", CoreUI.UI_Slider_Opts{min = 0, max = 1, value = FOLIAGE_EDITOR.species.foliage.color[2], step = 0.01}, "%.2f", &FOLIAGE_EDITOR.species.foliage.color[2])
@@ -2108,6 +2204,33 @@ foliage_build_output_panel :: proc "c" (
 	foliage_centered_slider_row(column, "lod_distance_3", "LOD 3 start", CoreUI.UI_Slider_Opts{min = 0.1, max = 500, value = FOLIAGE_EDITOR.species.lod.distances[3], step = 0.5}, "%.1f m", &FOLIAGE_EDITOR.species.lod.distances[3])
 	foliage_uint_slider_row(column, "bone_limit", "Bone limit", CoreUI.UI_Slider_Opts{min = 1, max = 255, value = f32(FOLIAGE_EDITOR.species.animation.bone_limit), step = 1}, "%.0f", &FOLIAGE_EDITOR.species.animation.bone_limit)
 	foliage_centered_slider_row(column, "sway_amplitude", "Sway amplitude", CoreUI.UI_Slider_Opts{min = 0, max = 1, value = FOLIAGE_EDITOR.species.animation.sway_amplitude, step = 0.01}, "%.2f", &FOLIAGE_EDITOR.species.animation.sway_amplitude)
+
+	foliage_group_label(column, "Skeletal Constraints")
+	FOLIAGE_EDITOR.constraint_enabled_check = foliage_check(
+		column, "foliage.constraints", "Enable bone constraints", &FOLIAGE_CHECK_STYLE,
+		FOLIAGE_EDITOR.species.constraints.enabled,
+	)
+	foliage_tip(
+		FOLIAGE_EDITOR.constraint_enabled_check,
+		"Writes per-bone stiffness, swing/twist limits and breakability into the cooked .bSK rig.",
+	)
+	foliage_label(column, "foliage.constraint_style.label", "Bone style", &FOLIAGE_LABEL_STYLE)
+	constraint_style_names := [2]string{"Absolute", "Relative"}
+	constraint_style_items := make([]CoreUI.UI_Widget_String, 2, context.temp_allocator)
+	foliage_combo_items(constraint_style_names[:], constraint_style_items)
+	FOLIAGE_EDITOR.constraint_style_combo = foliage_combo(
+		column, "foliage.constraint_style", &FOLIAGE_CONTROL_STYLE, constraint_style_items,
+		i32(FOLIAGE_EDITOR.species.constraints.bone_style),
+	)
+	FOLIAGE_EDITOR.constraint_style_last = i32(FOLIAGE_EDITOR.species.constraints.bone_style)
+	foliage_centered_slider_row(column, "constraint_stiffness", "Stiffness", CoreUI.UI_Slider_Opts{min = 0, max = 1, value = FOLIAGE_EDITOR.species.constraints.stiffness, step = 0.01}, "%.2f", &FOLIAGE_EDITOR.species.constraints.stiffness)
+	foliage_centered_slider_row(column, "constraint_damping", "Damping", CoreUI.UI_Slider_Opts{min = 0, max = 1, value = FOLIAGE_EDITOR.species.constraints.damping, step = 0.01}, "%.2f", &FOLIAGE_EDITOR.species.constraints.damping)
+	foliage_centered_slider_row(column, "constraint_bend", "Bend limit", CoreUI.UI_Slider_Opts{min = 0, max = 180, value = FOLIAGE_EDITOR.species.constraints.bend_limit_deg, step = 1}, "%.0f deg", &FOLIAGE_EDITOR.species.constraints.bend_limit_deg)
+	foliage_centered_slider_row(column, "constraint_twist", "Twist limit", CoreUI.UI_Slider_Opts{min = 0, max = 180, value = FOLIAGE_EDITOR.species.constraints.twist_limit_deg, step = 1}, "%.0f deg", &FOLIAGE_EDITOR.species.constraints.twist_limit_deg)
+	foliage_centered_slider_row(column, "constraint_radial", "Radial scalar", CoreUI.UI_Slider_Opts{min = 0, max = 4, value = FOLIAGE_EDITOR.species.constraints.radial_scalar, step = 0.05}, "%.2f", &FOLIAGE_EDITOR.species.constraints.radial_scalar)
+	foliage_centered_slider_row(column, "constraint_length", "Length scalar", CoreUI.UI_Slider_Opts{min = 0, max = 4, value = FOLIAGE_EDITOR.species.constraints.length_scalar, step = 0.05}, "%.2f", &FOLIAGE_EDITOR.species.constraints.length_scalar)
+	foliage_centered_slider_row(column, "constraint_density", "Constraint density", CoreUI.UI_Slider_Opts{min = 0, max = 4, value = FOLIAGE_EDITOR.species.constraints.density, step = 0.05}, "%.2f", &FOLIAGE_EDITOR.species.constraints.density)
+	foliage_centered_slider_row(column, "constraint_breakable", "Breakable chance", CoreUI.UI_Slider_Opts{min = 0, max = 1, value = FOLIAGE_EDITOR.species.constraints.breakable_chance, step = 0.01}, "%.2f", &FOLIAGE_EDITOR.species.constraints.breakable_chance)
 
 	foliage_group_label(column, "Export")
 	row := foliage_hbox(column, "foliage.export.row", &FOLIAGE_ROW_STYLE)

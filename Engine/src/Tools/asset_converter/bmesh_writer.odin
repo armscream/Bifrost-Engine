@@ -79,6 +79,13 @@ Conversion_Settings :: struct {
 	// armature_path is an optional `.barm` file whose skeleton identity is
 	// validated and whose bone rename map is applied to the cooked rig.
 	armature_path: string,
+
+	// create_armature_name, when non-empty, writes a `.barm` under
+	// `<output root>/armatures` from the source skeleton and applies its renamed
+	// bone map. Mutually exclusive with armature_path.
+	create_armature_name:  string,
+	armature_strip_prefix: string,
+	armature_strip_suffix: string,
 }
 
 // merge_instance is one mesh usage in the scene: which glTF mesh and the
@@ -343,8 +350,13 @@ convert_asset :: proc(settings: Conversion_Settings) -> Conversion_Result {
 	// A skinned glTF cooks its geometry to `.bSKM` and its rig to a separate
 	// `.bSK`, mirroring the Unreal USkeletalMesh / USkeleton split.
 	skinned := len(doc.skins) > 0
-	if len(settings.armature_path) > 0 && !skinned {
+	creating_armature := len(settings.create_armature_name) > 0
+	if (len(settings.armature_path) > 0 || creating_armature) && !skinned {
 		result.message = "armature requires a skinned source"
+		return result
+	}
+	if len(settings.armature_path) > 0 && creating_armature {
+		result.message = "choose either an armature to assign or one to create"
 		return result
 	}
 
@@ -426,6 +438,38 @@ convert_asset :: proc(settings: Conversion_Settings) -> Conversion_Result {
 		if skel_ok {
 			if len(settings.armature_path) > 0 {
 				arm := apply_armature_to_skeleton(&skel_input, settings.armature_path)
+				if !arm.ok {
+					result.message = arm.message
+					delete(skel_input.joints)
+					return result
+				}
+				armature_owned = arm.owned
+				if len(arm.skeleton_name) > 0 do skel_stem = sanitize_asset_name(arm.skeleton_name)
+			} else if creating_armature {
+				armatures_dir, dir_err := filepath.join({root_dir, "armatures"}, context.allocator)
+				if dir_err != nil {
+					result.message = fmt.tprintf("could not join armatures dir: %v", dir_err)
+					delete(skel_input.joints)
+					return result
+				}
+				defer delete(armatures_dir)
+				if mk_err := os.make_directory_all(armatures_dir); mk_err != nil {
+					result.message = fmt.tprintf("could not create %q: %v", armatures_dir, mk_err)
+					delete(skel_input.joints)
+					return result
+				}
+				armature_name := fmt.tprintf("%s.barm", settings.create_armature_name)
+				armature_out, out_err := filepath.join({armatures_dir, armature_name}, context.allocator)
+				if out_err != nil {
+					result.message = fmt.tprintf("could not join armature path: %v", out_err)
+					delete(skel_input.joints)
+					return result
+				}
+				arm := create_armature_from_skeleton(
+					&skel_input, armature_out, settings.create_armature_name,
+					settings.armature_strip_prefix, settings.armature_strip_suffix,
+				)
+				delete(armature_out, context.allocator)
 				if !arm.ok {
 					result.message = arm.message
 					delete(skel_input.joints)

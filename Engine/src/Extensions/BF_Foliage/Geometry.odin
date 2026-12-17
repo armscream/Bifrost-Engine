@@ -353,8 +353,12 @@ foliage_append_full_leaves :: proc(
 	)
 	for i in 0 ..< count {
 		if !foliage_builder_check(b, 4, 4) do return
+		size_curve := foliage_curve_sample(&species.foliage.size_curve, anchor.t)
+		variation := species.foliage.leaf_size_variation
+		lo := f32(1) - variation
+		hi := f32(1) + variation
 		leaf_size := species.foliage.leaf_size * anchor.size_scale *
-			foliage_rng_range(&rng, 0.75, 1.25)
+			foliage_rng_range(&rng, lo, hi) * size_curve
 		if leaf_size <= 0.0005 do continue
 
 		growth := foliage_vec_norm(
@@ -372,7 +376,7 @@ foliage_append_full_leaves :: proc(
 			side = foliage_vec_norm(side)
 		}
 		yaw := anchor.rotation + f32(i) * 2.399_963_1 +
-			foliage_rng_signed(&rng) * 0.5
+			foliage_rng_signed(&rng) * species.foliage.rotation_jitter
 		side = foliage_vec_add(
 			foliage_vec_scale(side, math.cos(yaw)),
 			foliage_vec_scale(foliage_vec_cross(face_normal, side), math.sin(yaw)),
@@ -385,8 +389,8 @@ foliage_append_full_leaves :: proc(
 		base := foliage_vec_add(anchor.position, offset)
 		mid := foliage_vec_add(base, foliage_vec_scale(growth, leaf_size * 0.45))
 		tip := foliage_vec_add(base, foliage_vec_scale(growth, leaf_size))
-		left := foliage_vec_sub(mid, foliage_vec_scale(side, leaf_size * 0.32))
-		right := foliage_vec_add(mid, foliage_vec_scale(side, leaf_size * 0.32))
+		left := foliage_vec_sub(mid, foliage_vec_scale(side, leaf_size * species.foliage.leaf_width))
+		right := foliage_vec_add(mid, foliage_vec_scale(side, leaf_size * species.foliage.leaf_width))
 		verts, indices := foliage_append_double_quad(
 			base, right, tip, left,
 			face_normal, growth, color, anchor.segment_id,
@@ -410,12 +414,32 @@ foliage_append_card_cluster :: proc(
 	)
 	for i in 0 ..< count {
 		if !foliage_builder_check(b, 4, 4) do return
+		size_curve := foliage_curve_sample(&species.foliage.size_curve, anchor.t)
+		variation := species.foliage.card_size_variation
+		lo := f32(1) - variation
+		hi := f32(1) + variation
+		if variation == 0.2 {
+			lo = 0.8
+			hi = 1.2
+		}
 		size := species.foliage.card_size * anchor.size_scale *
-			foliage_rng_range(&rng, 0.8, 1.2)
+			foliage_rng_range(&rng, lo, hi) * size_curve
 		if size <= 0.0005 do continue
 		up := foliage_vec_norm(
 			foliage_vec_add({0, 0.85, 0}, foliage_vec_scale(anchor.normal, 0.35)),
 		)
+		if species.foliage.card_tilt != 0 {
+			angle := species.foliage.card_tilt
+			c := math.cos(angle)
+			s := math.sin(angle)
+			axis := foliage_vec_norm(foliage_vec_cross(anchor.tangent, up))
+			if foliage_vec_len(axis) > 1e-4 {
+				up = foliage_vec_norm(foliage_vec_add(
+					foliage_vec_scale(up, c),
+					foliage_vec_scale(foliage_vec_cross(axis, up), s),
+				))
+			}
+		}
 		right := foliage_vec_cross(up, anchor.tangent)
 		if foliage_vec_len(right) <= 1e-4 do right = foliage_vec_perp(up)
 		right = foliage_vec_norm(right)
@@ -427,14 +451,15 @@ foliage_append_card_cluster :: proc(
 			),
 		)
 		half := size * 0.5
+		half_v := half * species.foliage.card_aspect
 		center := foliage_vec_add(
 			anchor.position,
 			foliage_vec_scale(anchor.normal, foliage_rng_signed(&rng) * size * 0.08),
 		)
-		p0 := foliage_vec_sub(foliage_vec_sub(center, foliage_vec_scale(rot_right, half)), foliage_vec_scale(up, half))
-		p1 := foliage_vec_sub(foliage_vec_add(center, foliage_vec_scale(rot_right, half)), foliage_vec_scale(up, half))
-		p2 := foliage_vec_add(foliage_vec_add(center, foliage_vec_scale(rot_right, half)), foliage_vec_scale(up, half))
-		p3 := foliage_vec_add(foliage_vec_sub(center, foliage_vec_scale(rot_right, half)), foliage_vec_scale(up, half))
+		p0 := foliage_vec_sub(foliage_vec_sub(center, foliage_vec_scale(rot_right, half)), foliage_vec_scale(up, half_v))
+		p1 := foliage_vec_sub(foliage_vec_add(center, foliage_vec_scale(rot_right, half)), foliage_vec_scale(up, half_v))
+		p2 := foliage_vec_add(foliage_vec_add(center, foliage_vec_scale(rot_right, half)), foliage_vec_scale(up, half_v))
+		p3 := foliage_vec_add(foliage_vec_sub(center, foliage_vec_scale(rot_right, half)), foliage_vec_scale(up, half_v))
 		normal := foliage_vec_norm(foliage_vec_cross(rot_right, up))
 		verts, indices := foliage_append_double_quad(
 			p0, p1, p2, p3, normal, rot_right, color, anchor.segment_id,

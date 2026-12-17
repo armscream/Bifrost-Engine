@@ -6,7 +6,7 @@ import UI "../UI"
 import Core ".."
 
 EDITOR_EXTENSION_POINT_SERVICE_NAME :: "BF_Editor.ExtensionPoint"
-EDITOR_EXTENSION_POINT_VERSION      :: u32(24)
+EDITOR_EXTENSION_POINT_VERSION      :: u32(25)
 
 @(private)
 editor_extension_point :: proc() -> ^Editor_Extension_Point {
@@ -63,6 +63,17 @@ Editor_Tool_Desc :: struct {
 	map_scope_include_count: u32,
 	map_scope_exclude:       [^]Editor_String,
 	map_scope_exclude_count: u32,
+}
+
+// Editor_Tool_Tab_Desc registers a page inside an existing tool host's tab
+// container. `host_key` names the host tool (`"inspector"` is supported); the
+// editor creates the page, labels it with `title`, and runs `build` on it.
+Editor_Tool_Tab_Desc :: struct {
+	host_key:  Editor_String,
+	key:       Editor_String,
+	title:     Editor_String,
+	build:     Editor_Tool_Build,
+	user:      rawptr,
 }
 
 Editor_Dialog_Callback :: proc "c" (
@@ -325,4 +336,11 @@ Editor_Extension_Point :: struct {
 		out: [^]u32,
 		capacity: u32,
 	) -> u32,
+
+	// add_tool_tab adds an extension page to an existing tabbed tool host. The
+	// returned handle is the page widget (0 on failure).
+	add_tool_tab: proc "c" (
+		instance: rawptr,
+		desc: ^Editor_Tool_Tab_Desc,
+	) -> u64,
 }

@@ -50,6 +50,7 @@ Foliage_Leaf_Anchor :: struct {
 	normal:     [3]f32,
 	tangent:    [3]f32,
 	direction:  [3]f32,
+	t:          f32,
 	size_scale: f32,
 	rotation:   f32,
 	depth:      u32,
@@ -175,17 +176,44 @@ foliage_build_segment_chain :: proc(
 				0,
 				math.cos(seed_phase * 1.3 + t0 * 2.4),
 			}
-			dir = foliage_vec_add(dir, foliage_vec_scale(noise, curl * 0.35))
+			curl_use := curl
+			if kind == .Branch {
+				curl_use = curl * foliage_curve_sample(&state.species.branches.curl_curve, t0)
+			}
+			dir = foliage_vec_add(dir, foliage_vec_scale(noise, curl_use * 0.35))
 			if droop > 0 {
-				dir = foliage_vec_add(dir, {0, -droop * t0, 0})
+				droop_use := droop
+				if kind == .Branch {
+					droop_use = droop * foliage_curve_sample(&state.species.branches.droop_curve, t0)
+				}
+				dir = foliage_vec_add(dir, {0, -droop_use * t0, 0})
+			}
+			if kind == .Branch && state.species.branches.gravity != 0 {
+				dir = foliage_vec_add(dir, {0, -state.species.branches.gravity * t0 * t0, 0})
 			}
 			dir = foliage_vec_norm(dir)
 		}
 		next := foliage_vec_add(pos, foliage_vec_scale(dir, seg_len))
 		base_r := base_radius + (tip_radius - base_radius) * t0
 		tip_r := base_radius + (tip_radius - base_radius) * t1
+		if kind == .Trunk {
+			base_r = base_r * foliage_curve_sample(&state.species.trunk.radius_curve, t0)
+			tip_r = tip_r * foliage_curve_sample(&state.species.trunk.radius_curve, t1)
+		} else if kind == .Branch {
+			base_r = base_r * foliage_curve_sample(&state.species.branches.radius_curve, t0)
+			tip_r = tip_r * foliage_curve_sample(&state.species.branches.radius_curve, t1)
+		}
 		normal := foliage_vec_perp(dir)
 		binormal := foliage_vec_norm(foliage_vec_cross(dir, normal))
+		if kind == .Branch && state.species.branches.twist != 0 {
+			tw := state.species.branches.twist * t0
+			c := math.cos(tw)
+			s := math.sin(tw)
+			n0 := normal
+			b0 := binormal
+			normal = foliage_vec_norm(foliage_vec_add(foliage_vec_scale(n0, c), foliage_vec_scale(b0, s)))
+			binormal = foliage_vec_norm(foliage_vec_add(foliage_vec_scale(b0, c), foliage_vec_scale(n0, -s)))
+		}
 		id := foliage_stable_id(
 			seed, state.species.generator_version, stream, parent, u32(i),
 		)
@@ -290,12 +318,21 @@ foliage_spawn_branches :: proc(
 		)
 		if foliage_vec_len(parent_dir) <= 1e-5 do parent_dir = {0, 1, 0}
 
+		if species.branches.prune_interior > 0 && depth == 1 && t_base > 0.25 && t_base < 0.75 {
+			prune_hash := foliage_hash_combine(
+				branch_seed, parent_id ~ (u64(branch_index + 1) * 0x9E37_79B9_7F4A_7C15),
+			)
+			if f32(prune_hash & 0xFFFF) / 65535.0 < species.branches.prune_interior do continue
+		}
+		angle_scale := foliage_curve_sample(&species.branches.angle_curve, t_base)
+		length_scale := foliage_curve_sample(&species.branches.length_curve, t_base)
+
 		rng := foliage_rng_init(
 			branch_seed, species.generator_version,
 			parent_stream_base + u64(depth) * 0x100 + u64(branch_index), parent_id,
 		)
 		angle_jitter := foliage_rng_signed(&rng) * species.branches.angle_variation * 25
-		angle_deg := clamp(species.branches.angle_deg + angle_jitter, 5, 88)
+		angle_deg := clamp((species.branches.angle_deg + angle_jitter) * angle_scale, 5, 88)
 		angle := angle_deg * math.PI / 180.0
 		u := foliage_vec_perp(parent_dir)
 		v := foliage_vec_norm(foliage_vec_cross(parent_dir, u))
@@ -311,20 +348,21 @@ foliage_spawn_branches :: proc(
 				foliage_vec_scale(radial, math.sin(angle)),
 			),
 		)
+		if species.branches.up_bias != 0 {
+			dir = foliage_vec_norm(foliage_vec_add(dir, {0, species.branches.up_bias, 0}))
+		}
 
 		parent_radius := species.trunk.radius
 		if depth > 1 {
 			parent_radius = species.trunk.radius * 0.45 * foliage_radius_at(species, 0.5)
 		}
-		base_radius := max(
-			parent_radius * (0.55 if depth == 1 else 0.5),
-			f32(0.003),
-		)
+		radius_ratio := depth == 1 ? species.branches.start_radius_ratio : species.branches.child_radius_ratio
+		base_radius := max(parent_radius * radius_ratio, f32(0.003))
 		variation := 1.0 + foliage_rng_signed(&rng) * species.branches.length_variation
-		length := max(parent_branch_length * species.branches.length_ratio * variation, f32(0.05))
+		length := max(parent_branch_length * species.branches.length_ratio * variation * length_scale, f32(0.05))
 		if depth == 1 {
 			remaining := species.trunk.height * max(1.0 - t_base, f32(0.1))
-			length = max(remaining * species.branches.length_ratio * variation, f32(0.08))
+			length = max(remaining * species.branches.length_ratio * variation * length_scale, f32(0.08))
 		}
 		tip_radius := max(base_radius * (1.0 - species.branches.taper), f32(0.001))
 
@@ -337,7 +375,7 @@ foliage_spawn_branches :: proc(
 			state, start, dir, length, base_radius, tip_radius,
 			species.branches.segments, .Branch, depth, order,
 			stream, branch_seed, parent_id, foliage_rng_unit(&rng) * 6.283,
-			species.branches.curl, 0.15 * f32(depth),
+			species.branches.curl, species.branches.droop * f32(depth),
 			&ids, &points,
 		) {
 			if state.segment_overflow do return
@@ -404,9 +442,10 @@ foliage_build_leaves :: proc(state: ^Foliage_Build_State) {
 			normal := foliage_vec_norm(
 				foliage_vec_add(radial, foliage_vec_scale(segment.direction, 0.25)),
 			)
+			droop_amount := species.foliage.droop * foliage_curve_sample(&species.foliage.droop_curve, t)
 			growth := foliage_vec_norm(
 				foliage_vec_add(
-					foliage_vec_add(radial, {0, -species.foliage.droop, 0}),
+					foliage_vec_add(radial, {0, -droop_amount, 0}),
 					foliage_vec_scale(segment.direction, 0.4),
 				),
 			)
@@ -421,6 +460,7 @@ foliage_build_leaves :: proc(state: ^Foliage_Build_State) {
 				normal     = normal,
 				tangent    = segment.direction,
 				direction  = growth,
+				t          = t,
 				size_scale = 0.75 + foliage_rng_unit(&rng) * 0.5,
 				rotation   = foliage_rng_unit(&rng) * 2 * math.PI,
 				depth      = segment.depth,
@@ -488,7 +528,7 @@ foliage_build_skeleton :: proc(
 
 		stem_height := species.trunk.height
 		if stem_count > 1 {
-			variation := 1.0 + foliage_rng_signed(&stem_rng) * 0.25
+			variation := 1.0 + foliage_rng_signed(&stem_rng) * species.trunk.stem_height_variation
 			stem_height *= variation
 			base.y = max(base.y, 0)
 		}
@@ -538,7 +578,7 @@ foliage_build_skeleton :: proc(
 				0.05,
 				math.sin(angle) * species.trunk.radius * 0.6,
 			}
-			length := species.roots.length * (1.0 + foliage_rng_signed(&rng) * 0.3)
+			length := species.roots.length * (1.0 + foliage_rng_signed(&rng) * species.roots.length_variation)
 			base_r := max(species.roots.radius * (1.0 + species.roots.flare), 0.002)
 			ids: [dynamic]u64
 			points: [dynamic][3]f32
@@ -548,7 +588,7 @@ foliage_build_skeleton :: proc(
 				&state, start, initial, length, base_r, base_r * 0.2,
 				max(species.roots.segments, u32(2)), .Root, 0, 0,
 				0x3500 + u64(i), trunk_seed, 0, foliage_rng_unit(&rng) * 6.283,
-				0.2, 0.4, &ids, &points,
+				species.roots.curl, species.roots.droop, &ids, &points,
 			) {
 				state.skeleton.root_count += 1
 			}

@@ -44,7 +44,7 @@ main :: proc() {
 
 	args, ok := parse_cli_args(os.args[1:])
 	if !ok {
-		fmt.eprintln("usage: asset_converter <source.gltf|.glb> <output.bmesh> [--project <project.toml>] [--merge-meshes] [--merge-by-material] [--no-cell-split] [--lod-count <n>] [--lod-simplification <0..1>] [--generate-tangents on|off] [--armature <file.barm>] [--self-test-meshopt]")
+		fmt.eprintln("usage: asset_converter <source.gltf|.glb> <output.bmesh> [--project <project.toml>] [--merge-meshes] [--merge-by-material] [--no-cell-split] [--lod-count <n>] [--lod-simplification <0..1>] [--generate-tangents on|off] [--armature <file.barm>] [--create-armature <name>] [--armature-strip-prefix <text>] [--armature-strip-suffix <text>] [--self-test-meshopt]")
 		os.exit(2)
 	}
 	run_cli(args)
@@ -59,6 +59,9 @@ Cli_Args :: struct {
 	lod_simplification: f32,
 	generate_tangents:  i8,
 	armature:           string,
+	create_armature:    string,
+	armature_prefix:    string,
+	armature_suffix:    string,
 }
 
 // parse_cli_args parses the positional source/output pair, an optional
@@ -66,7 +69,9 @@ Cli_Args :: struct {
 // optional `--no-cell-split` (default: split a merged cook into per-cell
 // BMODEL_Model entries), an optional `--lod-count n` that overrides the
 // project's baked LOD chain, optional pipeline overrides used by the editor's
-// Reimport dialog, and an optional `--armature <file.barm>`.
+// Reimport dialog, an optional `--armature <file.barm>`, and the create-armature
+// options (`--create-armature <name>`, `--armature-strip-prefix <text>`,
+// `--armature-strip-suffix <text>`).
 parse_cli_args :: proc(args: []string) -> (out: Cli_Args, ok: bool) {
 	positional: [dynamic]string
 	defer delete(positional)
@@ -119,6 +124,18 @@ parse_cli_args :: proc(args: []string) -> (out: Cli_Args, ok: bool) {
 			if i + 1 >= len(args) do return {}, false
 			out.armature = args[i + 1]
 			i += 2
+		case "--create-armature":
+			if i + 1 >= len(args) do return {}, false
+			out.create_armature = args[i + 1]
+			i += 2
+		case "--armature-strip-prefix":
+			if i + 1 >= len(args) do return {}, false
+			out.armature_prefix = args[i + 1]
+			i += 2
+		case "--armature-strip-suffix":
+			if i + 1 >= len(args) do return {}, false
+			out.armature_suffix = args[i + 1]
+			i += 2
 		case:
 			append(&positional, args[i])
 			i += 1
@@ -126,6 +143,7 @@ parse_cli_args :: proc(args: []string) -> (out: Cli_Args, ok: bool) {
 	}
 
 	if len(positional) < 2 do return {}, false
+	if len(out.armature) > 0 && len(out.create_armature) > 0 do return {}, false
 	out.source = positional[0]
 	out.output = positional[1]
 	return out, true
@@ -220,6 +238,9 @@ run_cli :: proc(args: Cli_Args) {
 		split_cells = args.split_cells,
 		import_source = import_source,
 		armature_path = args.armature,
+		create_armature_name = args.create_armature,
+		armature_strip_prefix = args.armature_prefix,
+		armature_strip_suffix = args.armature_suffix,
 	}
 
 	res := convert_asset(settings)

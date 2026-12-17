@@ -9,8 +9,9 @@ import "core:strings"
 import Core "../../Core"
 import CoreEditor "../../Core/Editor"
 
-FOLIAGE_SPECIES_SCHEMA_VERSION :: u32(3)
+FOLIAGE_SPECIES_SCHEMA_VERSION :: u32(4)
 FOLIAGE_GENERATOR_VERSION :: u32(1)
+FOLIAGE_CURVE_POINTS :: 8
 FOLIAGE_MAX_VARIANTS :: 8
 
 FOLIAGE_MAX_STEMS :: 64
@@ -85,6 +86,36 @@ Foliage_Asset_Kind :: enum u8 {
 	Texture,
 }
 
+// Foliage_Curve is a normalized 8-point profile sampled 0..1 along a stem,
+// branch or anchor. The identity profile is flat 1.0 so untouched curves leave
+// generated geometry unchanged.
+Foliage_Curve :: struct {
+	points: [FOLIAGE_CURVE_POINTS]f32,
+}
+
+foliage_curve_flat :: proc(value: f32) -> Foliage_Curve {
+	curve: Foliage_Curve
+	for i in 0 ..< FOLIAGE_CURVE_POINTS do curve.points[i] = value
+	return curve
+}
+
+foliage_curve_default :: proc() -> Foliage_Curve {
+	return foliage_curve_flat(1)
+}
+
+foliage_curve_sample :: proc(curve: ^Foliage_Curve, t: f32) -> f32 {
+	if curve == nil do return 1
+	tt := clamp(t, 0, 1)
+	if tt >= 1 do return curve.points[FOLIAGE_CURVE_POINTS - 1]
+	f := tt * f32(FOLIAGE_CURVE_POINTS - 1)
+	i := int(f)
+	if i < 0 do return curve.points[0]
+	if i >= FOLIAGE_CURVE_POINTS - 1 do return curve.points[FOLIAGE_CURVE_POINTS - 1]
+	a := curve.points[i]
+	b := curve.points[i + 1]
+	return a + (b - a) * (f - f32(i))
+}
+
 Foliage_Trunk :: struct {
 	height:     f32,
 	radius:     f32,
@@ -93,6 +124,8 @@ Foliage_Trunk :: struct {
 	curvature:  f32,
 	segments:   u32,
 	stem_count: u32,
+	radius_curve:          Foliage_Curve,
+	stem_height_variation: f32,
 }
 
 Foliage_Roots :: struct {
@@ -103,6 +136,9 @@ Foliage_Roots :: struct {
 	flare:   f32,
 	spread:  f32,
 	segments: u32,
+	length_variation: f32,
+	curl:   f32,
+	droop:  f32,
 }
 
 Foliage_Branches :: struct {
@@ -117,6 +153,18 @@ Foliage_Branches :: struct {
 	length_variation:   f32,
 	angle_variation:    f32,
 	segments:           u32,
+	length_curve:       Foliage_Curve,
+	angle_curve:        Foliage_Curve,
+	curl_curve:         Foliage_Curve,
+	droop_curve:        Foliage_Curve,
+	radius_curve:       Foliage_Curve,
+	droop:              f32,
+	gravity:            f32,
+	twist:              f32,
+	up_bias:            f32,
+	start_radius_ratio: f32,
+	child_radius_ratio: f32,
+	prune_interior:     f32,
 }
 
 Foliage_Leaves :: struct {
@@ -129,6 +177,14 @@ Foliage_Leaves :: struct {
 	start_depth:      u32,
 	droop:            f32,
 	color:            [3]f32,
+	droop_curve:     Foliage_Curve,
+	size_curve:      Foliage_Curve,
+	leaf_width:      f32,
+	leaf_size_variation: f32,
+	card_size_variation: f32,
+	card_aspect:     f32,
+	card_tilt:       f32,
+	rotation_jitter: f32,
 }
 
 Foliage_Asset_Ref :: struct {
@@ -164,9 +220,14 @@ Foliage_Parameter :: enum u8 {
 	Card_Size,
 	Leaf_Droop,
 	Leaf_Color,
+	Branch_Droop,
+	Branch_Gravity,
+	Leaf_Width,
+	Leaf_Variation,
+	Constraint_Stiffness,
 }
 
-FOLIAGE_PARAMETER_COUNT :: 21
+FOLIAGE_PARAMETER_COUNT :: 26
 FOLIAGE_PARAMETER_NAMES := [FOLIAGE_PARAMETER_COUNT]string {
 	"Trunk height",
 	"Trunk radius",
@@ -189,6 +250,11 @@ FOLIAGE_PARAMETER_NAMES := [FOLIAGE_PARAMETER_COUNT]string {
 	"Card size",
 	"Leaf droop",
 	"Leaf colour",
+	"Branch droop",
+	"Branch gravity",
+	"Leaf width",
+	"Leaf variation",
+	"Constraint stiffness",
 }
 
 Foliage_Parameter_Locks :: bit_set[Foliage_Parameter; u64]
@@ -211,6 +277,34 @@ foliage_species_migrate :: proc(species: ^Foliage_Species, from_version: u32) ->
 	}
 	if from_version < 3 {
 		species.modular = {}
+	}
+	if from_version < 4 {
+		species.constraints = foliage_default_constraints()
+		species.trunk.radius_curve = foliage_curve_default()
+		species.trunk.stem_height_variation = 0.25
+		species.roots.length_variation = 0.3
+		species.roots.curl = 0.2
+		species.roots.droop = 0.4
+		species.branches.length_curve = foliage_curve_default()
+		species.branches.angle_curve = foliage_curve_default()
+		species.branches.curl_curve = foliage_curve_default()
+		species.branches.droop_curve = foliage_curve_default()
+		species.branches.radius_curve = foliage_curve_default()
+		species.branches.droop = 0.15
+		species.branches.gravity = 0
+		species.branches.twist = 0
+		species.branches.up_bias = 0
+		species.branches.start_radius_ratio = 0.55
+		species.branches.child_radius_ratio = 0.5
+		species.branches.prune_interior = 0
+		species.foliage.droop_curve = foliage_curve_default()
+		species.foliage.size_curve = foliage_curve_default()
+		species.foliage.leaf_width = 0.32
+		species.foliage.leaf_size_variation = 0.25
+		species.foliage.card_size_variation = 0.2
+		species.foliage.card_aspect = 1
+		species.foliage.card_tilt = 0
+		species.foliage.rotation_jitter = 0.5
 	}
 	species.schema_version = FOLIAGE_SPECIES_SCHEMA_VERSION
 	return true
@@ -256,6 +350,41 @@ Foliage_Animation :: struct {
 	clip_frames:    u32,
 }
 
+Foliage_Bone_Style :: enum u8 {
+	Absolute,
+	Relative,
+}
+
+// Foliage_Constraints drives the per-bone constraint metadata written into
+// skeletal tree rigs (the `.bSK` CONSTRAINTS section).
+Foliage_Constraints :: struct {
+	enabled:           bool,
+	bone_style:        Foliage_Bone_Style,
+	stiffness:         f32, // 0..1
+	damping:           f32, // 0..1
+	bend_limit_deg:    f32,
+	twist_limit_deg:   f32,
+	radial_scalar:     f32,
+	length_scalar:     f32,
+	density:           f32,
+	breakable_chance:  f32, // 0..1
+}
+
+foliage_default_constraints :: proc() -> Foliage_Constraints {
+	return Foliage_Constraints {
+		enabled          = true,
+		bone_style       = .Relative,
+		stiffness        = 0.65,
+		damping          = 0.25,
+		bend_limit_deg   = 35,
+		twist_limit_deg  = 20,
+		radial_scalar    = 1.0,
+		length_scalar    = 1.0,
+		density          = 0.5,
+		breakable_chance = 0,
+	}
+}
+
 Foliage_Collision :: struct {
 	enabled:         bool,
 	capsule_radius:  f32,
@@ -290,6 +419,7 @@ Foliage_Species :: struct {
 	output:            Foliage_Output,
 	lod:               Foliage_LOD,
 	animation:         Foliage_Animation,
+	constraints:       Foliage_Constraints,
 	collision:         Foliage_Collision,
 	limits:            Foliage_Limits,
 }
@@ -355,6 +485,8 @@ foliage_species_default :: proc(
 			curvature  = 0.12,
 			segments   = 6,
 			stem_count = 1,
+			radius_curve = foliage_curve_default(),
+			stem_height_variation = 0.25,
 		},
 		roots = Foliage_Roots {
 			enabled  = true,
@@ -364,6 +496,9 @@ foliage_species_default :: proc(
 			flare    = 0.35,
 			spread   = 1.0,
 			segments = 3,
+			length_variation = 0.3,
+			curl  = 0.2,
+			droop = 0.4,
 		},
 		branches = Foliage_Branches {
 			levels           = 2,
@@ -377,6 +512,18 @@ foliage_species_default :: proc(
 			length_variation = 0.3,
 			angle_variation  = 0.25,
 			segments         = 3,
+			length_curve = foliage_curve_default(),
+			angle_curve  = foliage_curve_default(),
+			curl_curve   = foliage_curve_default(),
+			droop_curve  = foliage_curve_default(),
+			radius_curve = foliage_curve_default(),
+			droop              = 0.15,
+			gravity            = 0,
+			twist              = 0,
+			up_bias            = 0,
+			start_radius_ratio = 0.55,
+			child_radius_ratio = 0.5,
+			prune_interior     = 0,
 		},
 		foliage = Foliage_Leaves {
 			representation    = .Cards,
@@ -388,6 +535,14 @@ foliage_species_default :: proc(
 			start_depth       = 1,
 			droop             = 0.25,
 			color             = {0.24, 0.42, 0.16},
+			droop_curve      = foliage_curve_default(),
+			size_curve       = foliage_curve_default(),
+			leaf_width       = 0.32,
+			leaf_size_variation = 0.25,
+			card_size_variation = 0.2,
+			card_aspect      = 1.0,
+			card_tilt        = 0,
+			rotation_jitter  = 0.5,
 		},
 		parts = Foliage_Parts {
 			separate_trunk_branches = false,
@@ -407,6 +562,7 @@ foliage_species_default :: proc(
 			bone_limit     = 64,
 			clip_frames    = 8,
 		},
+		constraints = foliage_default_constraints(),
 		collision = Foliage_Collision {
 			enabled        = true,
 			capsule_radius = 0.35,
@@ -775,6 +931,32 @@ foliage_species_validate :: proc(
 			),
 			allocator,
 		)
+	}
+	if species.constraints.enabled {
+		if !(species.constraints.stiffness >= 0 && species.constraints.stiffness <= 1) {
+			foliage_validation_add(&validation, .Error, "constraint stiffness must be between 0 and 1", allocator)
+		}
+		if !(species.constraints.damping >= 0 && species.constraints.damping <= 1) {
+			foliage_validation_add(&validation, .Error, "constraint damping must be between 0 and 1", allocator)
+		}
+		if !(species.constraints.bend_limit_deg >= 0 && species.constraints.bend_limit_deg <= 180) {
+			foliage_validation_add(&validation, .Error, "constraint bend limit must be between 0 and 180 degrees", allocator)
+		}
+		if !(species.constraints.twist_limit_deg >= 0 && species.constraints.twist_limit_deg <= 180) {
+			foliage_validation_add(&validation, .Error, "constraint twist limit must be between 0 and 180 degrees", allocator)
+		}
+		if !(species.constraints.radial_scalar >= 0) {
+			foliage_validation_add(&validation, .Error, "constraint radial scalar cannot be negative", allocator)
+		}
+		if !(species.constraints.length_scalar >= 0) {
+			foliage_validation_add(&validation, .Error, "constraint length scalar cannot be negative", allocator)
+		}
+		if !(species.constraints.density >= 0) {
+			foliage_validation_add(&validation, .Error, "constraint density cannot be negative", allocator)
+		}
+		if !(species.constraints.breakable_chance >= 0 && species.constraints.breakable_chance <= 1) {
+			foliage_validation_add(&validation, .Warning, "constraint breakable chance will be clamped to 0..1", allocator)
+		}
 	}
 	if species.animation.enabled {
 		if species.animation.clip_frames < FOLIAGE_CLIP_FRAMES_MIN ||

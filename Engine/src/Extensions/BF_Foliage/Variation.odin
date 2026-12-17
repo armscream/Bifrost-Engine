@@ -174,6 +174,31 @@ foliage_variant_species :: proc(
 			out.foliage.color[channel] = clamp(out.foliage.color[channel] + delta, 0, 1)
 		}
 	}
+	if .Branch_Droop not_in locks {
+		out.branches.droop = foliage_variant_add(
+			out.branches.droop, foliage_variant_signed(base, index, .Branch_Droop), spread, 0.12, 0, 1,
+		)
+	}
+	if .Branch_Gravity not_in locks {
+		out.branches.gravity = foliage_variant_add(
+			out.branches.gravity, foliage_variant_signed(base, index, .Branch_Gravity), spread, 0.25, 0, 2,
+		)
+	}
+	if .Leaf_Width not_in locks {
+		out.foliage.leaf_width = foliage_variant_add(
+			out.foliage.leaf_width, foliage_variant_signed(base, index, .Leaf_Width), spread, 0.1, 0.05, 0.95,
+		)
+	}
+	if .Leaf_Variation not_in locks {
+		out.foliage.leaf_size_variation = foliage_variant_add(
+			out.foliage.leaf_size_variation, foliage_variant_signed(base, index, .Leaf_Variation), spread, 0.15, 0, 0.8,
+		)
+	}
+	if .Constraint_Stiffness not_in locks {
+		out.constraints.stiffness = foliage_variant_add(
+			out.constraints.stiffness, foliage_variant_signed(base, index, .Constraint_Stiffness), spread, 0.3, 0, 1,
+		)
+	}
 	return out
 }
 
@@ -188,4 +213,5 @@ foliage_species_adopt_variant_parameters :: proc(base, variant: ^Foliage_Species
 	base.roots = variant.roots
 	base.branches = variant.branches
 	base.foliage = variant.foliage
+	base.constraints = variant.constraints
 }

@@ -93,3 +93,13 @@ barm_strip_prefix_trims_only_matching_names :: proc(t: ^testing.T) {
 	testing.expect_value(t, barm_strip_prefix_name("mixamorig1:", "mixamorig1:"), "mixamorig1:")
 	testing.expect_value(t, barm_strip_prefix_name("mixamorig1:Hips", ""), "mixamorig1:Hips")
 }
+
+@(test)
+barm_strip_suffix_and_affixes_trim_matching_names :: proc(t: ^testing.T) {
+	testing.expect_value(t, barm_strip_suffix_name("Hips_bind", "_bind"), "Hips")
+	testing.expect_value(t, barm_strip_suffix_name("Hips", "_bind"), "Hips")
+	testing.expect_value(t, barm_strip_suffix_name("_bind", "_bind"), "_bind")
+	testing.expect_value(t, barm_strip_suffix_name("Hips_bind", ""), "Hips_bind")
+	testing.expect_value(t, barm_strip_affixes_name("mixamorig1:Hips_bind", "mixamorig1:", "_bind"), "Hips")
+	testing.expect_value(t, barm_strip_affixes_name("Hips", "mixamorig1:", "_bind"), "Hips")
+}

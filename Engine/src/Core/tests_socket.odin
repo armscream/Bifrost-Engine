@@ -10,7 +10,7 @@ import "core:testing"
 @(test)
 socket_attachment_lifecycle :: proc(t: ^testing.T) {
 	socket_registry_init()
-	defer socket_subsystem_destroy()
+	defer engine_socket_subsystem_destroy()
 
 	child := Entity_Handle(1)
 	target := Entity_Handle(2)

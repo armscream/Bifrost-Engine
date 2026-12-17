@@ -322,6 +322,38 @@ foliage_verify_check_skeleton :: proc(
 			return false
 		}
 	}
+	if len(skel_view.constraints) > 0 {
+		if len(skel_view.constraints) != result.joint_count {
+			foliage_verify_fail(state, "skeleton constraint table does not match joint count")
+			return false
+		}
+		for constraint, index in skel_view.constraints {
+			if constraint.flags > formats.BSK_CONSTRAINT_STYLE_RELATIVE {
+				foliage_verify_failf(state, "skeleton constraint %d has an unknown style flag", index)
+				return false
+			}
+			values := []f32{
+				constraint.stiffness, constraint.damping, constraint.bend_limit_deg,
+				constraint.twist_limit_deg, constraint.radial_scalar, constraint.length_scalar,
+				constraint.density, constraint.breakable_chance,
+			}
+			for value in values {
+				if !foliage_verify_finite(value) {
+					foliage_verify_failf(state, "skeleton constraint %d has a non-finite value", index)
+					return false
+				}
+			}
+			if constraint.stiffness < 0 || constraint.stiffness > 1 ||
+			   constraint.damping < 0 || constraint.damping > 1 ||
+			   constraint.breakable_chance < 0 || constraint.breakable_chance > 1 {
+				foliage_verify_failf(state, "skeleton constraint %d is out of range", index)
+				return false
+			}
+		}
+	} else if species.constraints.enabled {
+		foliage_verify_fail(state, "skeletal bake is missing the joint constraints section")
+		return false
+	}
 
 	if len(result.animation_path) == 0 || !species.animation.enabled do return true
 	anim_data, anim_err := os.read_entire_file(result.animation_path, state.allocator)

@@ -18,6 +18,29 @@ Only generated assets leave `BF_Foliage`:
 All paths are relative to the project asset root. Species presets themselves never leave
 the tool: they are not asset types, not stored in `.blevel`, and not known to PCG.
 
+## Inspector tab, generation curves and bone constraints
+
+The `Foliage Inspector` page is registered as a tab of the editor's built-in `Inspector`
+tool (extension point `add_tool_tab`, API version 25) rather than a separate right-hand
+tool. The dedicated foliage viewport exits when the dedicated foliage tools close; the
+Foliage Inspector tab alone never keeps map-free preview mode alive.
+
+Generation controls follow SpeedTree Modeler's value + curve + variance model:
+
+- `Foliage_Curve` is an 8-point 0..1 profile whose neutral value is flat `1.0`. Trunk
+  radius, branch length/angle/curl/droop/radius, and leaf droop/size profiles are curves;
+  untouched default silhouettes remain bit-identical to the previous generator.
+- Branch shape adds droop, gravity, twist, up-bias, start/child radius ratios, interior
+  pruning and independent length/angle variation. Leaves add width, size variation, card
+  aspect/tilt and rotation jitter. Roots expose length variation, curl and droop.
+- `.bspecies` schema v4 appends these fields to the existing sections and adds section 15
+  `FOLIAGE_SECTION_CONSTRAINTS`. v1/v2/v3 presets migrate with the neutral defaults.
+- Skeletal tree rigs write per-bone constraints into the additive `.bSK` section 9
+  `BSK_SECTION_CONSTRAINTS` (`BSK_Constraint`): bone style, stiffness, damping, bend/twist
+  limits, radial/length scalars, density and breakable chance. `Cook_Skeleton.constraints`
+  carries them through `cook_write_bsk`; `Bsk_View.constraints` and `bsk_joint_constraint`
+  read them back, and `foliage_verify_bake_outputs` validates the table against the rig.
+
 ## Sockets and modular assets
 
 Every generation builds a deterministic foliage socket catalog from the skeleton and leaf
@@ -27,7 +50,8 @@ and `leaf_cluster` at every leaf anchor. Socket names are stable (`<kind>_<owner
 use a frame whose local +Y axis is the growth/forward direction. The preview panel can
 draw these frames with the `Show socket frames` toggle.
 
-`Foliage_Modular_Attachment` entries (`.bspecies` section 14, schema v3) bind an
+`Foliage_Modular_Attachment` entries (`.bspecies` section 14, introduced in schema v3;
+current schema is v4) bind an
 asset-root-relative `.bmodel` to a socket kind (optionally filtered by exact socket name).
 At generation/bake time the model's cooked `.bmesh` slots are decoded and instanced at
 every matching socket; modular leaf geometry can replace procedural leaves (`replace_procedural`),

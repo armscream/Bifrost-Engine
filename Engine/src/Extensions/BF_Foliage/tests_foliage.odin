@@ -1924,3 +1924,187 @@ test_foliage_cook_writes_socket_nodes :: proc(t: ^testing.T) {
 		}
 	}
 }
+
+@(test)
+test_foliage_schema_v4_generation_roundtrip :: proc(t: ^testing.T) {
+	species := foliage_species_default(.Tree, context.allocator)
+	defer foliage_species_free(&species, context.allocator)
+	species.trunk.radius_curve.points[4] = 0.65
+	species.trunk.stem_height_variation = 0.42
+	species.roots.length_variation = 0.55
+	species.roots.curl = 0.35
+	species.roots.droop = 0.75
+	species.branches.length_curve.points[6] = 0.4
+	species.branches.angle_curve.points[2] = 1.3
+	species.branches.droop = 0.5
+	species.branches.gravity = 0.8
+	species.branches.twist = 0.25
+	species.branches.up_bias = -0.2
+	species.branches.start_radius_ratio = 0.7
+	species.branches.child_radius_ratio = 0.4
+	species.branches.prune_interior = 0.3
+	species.foliage.droop_curve.points[7] = 0.2
+	species.foliage.size_curve.points[1] = 1.4
+	species.foliage.leaf_width = 0.5
+	species.foliage.leaf_size_variation = 0.4
+	species.foliage.card_size_variation = 0.3
+	species.foliage.card_aspect = 1.5
+	species.foliage.card_tilt = 0.2
+	species.foliage.rotation_jitter = 0.9
+	species.constraints.stiffness = 0.42
+	species.constraints.damping = 0.17
+	species.constraints.bend_limit_deg = 72
+	species.constraints.twist_limit_deg = 33
+	species.constraints.radial_scalar = 1.7
+	species.constraints.length_scalar = 0.8
+	species.constraints.density = 2.2
+	species.constraints.breakable_chance = 0.15
+	species.constraints.bone_style = .Absolute
+
+	path := foliage_test_temp_path(t, "bf_foliage_v4.bspecies")
+	defer {
+		_ = os.remove(path)
+		delete(path, context.allocator)
+	}
+	testing.expect(t, foliage_species_save(path, &species, context.allocator))
+	loaded, ok := foliage_species_load(path, context.allocator)
+	testing.expect(t, ok)
+	if !ok do return
+	defer foliage_species_free(&loaded, context.allocator)
+	testing.expect_value(t, loaded.schema_version, FOLIAGE_SPECIES_SCHEMA_VERSION)
+	testing.expect_value(t, loaded.trunk.radius_curve, species.trunk.radius_curve)
+	testing.expect_value(t, loaded.trunk.stem_height_variation, species.trunk.stem_height_variation)
+	testing.expect_value(t, loaded.roots.length_variation, species.roots.length_variation)
+	testing.expect_value(t, loaded.roots.curl, species.roots.curl)
+	testing.expect_value(t, loaded.roots.droop, species.roots.droop)
+	testing.expect_value(t, loaded.branches.length_curve, species.branches.length_curve)
+	testing.expect_value(t, loaded.branches.angle_curve, species.branches.angle_curve)
+	testing.expect_value(t, loaded.branches.droop, species.branches.droop)
+	testing.expect_value(t, loaded.branches.gravity, species.branches.gravity)
+	testing.expect_value(t, loaded.branches.twist, species.branches.twist)
+	testing.expect_value(t, loaded.branches.up_bias, species.branches.up_bias)
+	testing.expect_value(t, loaded.branches.start_radius_ratio, species.branches.start_radius_ratio)
+	testing.expect_value(t, loaded.branches.child_radius_ratio, species.branches.child_radius_ratio)
+	testing.expect_value(t, loaded.branches.prune_interior, species.branches.prune_interior)
+	testing.expect_value(t, loaded.foliage.droop_curve, species.foliage.droop_curve)
+	testing.expect_value(t, loaded.foliage.size_curve, species.foliage.size_curve)
+	testing.expect_value(t, loaded.foliage.leaf_width, species.foliage.leaf_width)
+	testing.expect_value(t, loaded.foliage.leaf_size_variation, species.foliage.leaf_size_variation)
+	testing.expect_value(t, loaded.foliage.card_size_variation, species.foliage.card_size_variation)
+	testing.expect_value(t, loaded.foliage.card_aspect, species.foliage.card_aspect)
+	testing.expect_value(t, loaded.foliage.card_tilt, species.foliage.card_tilt)
+	testing.expect_value(t, loaded.foliage.rotation_jitter, species.foliage.rotation_jitter)
+	testing.expect_value(t, loaded.constraints, species.constraints)
+}
+
+@(test)
+test_foliage_curve_controls_change_geometry :: proc(t: ^testing.T) {
+	identity := foliage_curve_default()
+	testing.expect_value(t, foliage_curve_sample(&identity, 0), f32(1))
+	testing.expect_value(t, foliage_curve_sample(&identity, 0.5), f32(1))
+	testing.expect_value(t, foliage_curve_sample(&identity, 1), f32(1))
+
+	base_species := foliage_species_default(.Tree, context.allocator)
+	defer foliage_species_free(&base_species, context.allocator)
+	base_gen := foliage_generate(&base_species, context.allocator)
+	defer foliage_generation_free(&base_gen, context.allocator)
+	testing.expect(t, base_gen.ok)
+	if !base_gen.ok do return
+	base_hash, _ := foliage_test_silhouette(&base_gen, 0)
+
+	variant := foliage_species_default(.Tree, context.allocator)
+	defer foliage_species_free(&variant, context.allocator)
+	variant.branches.length_curve = foliage_curve_flat(0.5)
+	variant.branches.droop = 0.6
+	variant.branches.gravity = 0.8
+	variant.foliage.droop_curve = foliage_curve_flat(0.1)
+	variant_gen := foliage_generate(&variant, context.allocator)
+	defer foliage_generation_free(&variant_gen, context.allocator)
+	testing.expect(t, variant_gen.ok)
+	if !variant_gen.ok do return
+	variant_hash, _ := foliage_test_silhouette(&variant_gen, 0)
+	testing.expect(t, variant_hash != base_hash, "branch/leaf curves and droop change the silhouette")
+	testing.expect(t, len(variant_gen.skeleton.segments) == len(base_gen.skeleton.segments))
+	testing.expect(t, !foliage_test_segment_lists_equal(&variant_gen.skeleton, &base_gen.skeleton))
+}
+
+@(private)
+foliage_test_segment_lists_equal :: proc(a, b: ^Foliage_Skeleton) -> bool {
+	if len(a.segments) != len(b.segments) do return false
+	for seg, i in a.segments {
+		other := b.segments[i]
+		if seg.id != other.id do return false
+		for axis in 0 ..< 3 {
+			if seg.start[axis] != other.start[axis] || seg.end[axis] != other.end[axis] {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+@(test)
+test_foliage_skeletal_bake_writes_joint_constraints :: proc(t: ^testing.T) {
+	species := foliage_species_default(.Tree, context.allocator)
+	defer foliage_species_free(&species, context.allocator)
+	species.output.kind = .Skeletal
+	species.animation.enabled = true
+	species.animation.bone_limit = 32
+	species.lod.count = 2
+	species.constraints.enabled = true
+	species.constraints.bone_style = .Relative
+	species.constraints.stiffness = 0.4
+	species.constraints.damping = 0.15
+	species.constraints.bend_limit_deg = 50
+	species.constraints.twist_limit_deg = 25
+	species.constraints.radial_scalar = 1.5
+	species.constraints.length_scalar = 0.75
+	species.constraints.density = 2.0
+	species.constraints.breakable_chance = 0.2
+	generation := foliage_generate(&species, context.allocator)
+	defer foliage_generation_free(&generation, context.allocator)
+	testing.expect(t, generation.ok)
+	if !generation.ok do return
+
+	mesh_path := foliage_test_temp_path(t, "bf_foliage_constraints.bmesh")
+	model_path := foliage_test_temp_path(t, "bf_foliage_constraints.bmodel")
+	skel_path := foliage_test_temp_path(t, "bf_foliage_constraints.bSK")
+	defer {
+		for path in ([]string{mesh_path, model_path, skel_path}) {
+			_ = os.remove(path)
+			delete(path, context.allocator)
+		}
+	}
+	result := foliage_cook_bake(
+		&species, &generation, mesh_path, model_path, skel_path, "",
+		"bf_foliage_constraints", "foliage/meshes/bf_foliage_constraints.bmesh",
+		"foliage/skeletons/bf_foliage_constraints.bSK", context.allocator,
+	)
+	defer foliage_bake_result_free(&result, context.allocator)
+	testing.expect(t, result.ok, "skeletal constraints bake succeeds")
+	if !result.ok do return
+	verify := foliage_verify_bake_outputs(&species, &result, context.allocator)
+	defer foliage_output_verification_free(&verify, context.allocator)
+	testing.expectf(t, verify.ok, "constraint bake verifies: %s", verify.message)
+
+	if data, err := os.read_entire_file(skel_path, context.allocator); err == nil {
+		defer delete(data, context.allocator)
+		if view, parsed := formats.bsk_view_parse(data, context.allocator); parsed {
+			defer formats.bsk_view_destroy(&view)
+			testing.expect_value(t, len(view.constraints), result.joint_count)
+			for constraint, index in view.constraints {
+				testing.expectf(t, abs(constraint.stiffness - 0.4) < 1e-5, "constraint %d stiffness", index)
+				testing.expectf(t, abs(constraint.damping - 0.15) < 1e-5, "constraint %d damping", index)
+				testing.expectf(t, abs(constraint.bend_limit_deg - 50) < 1e-5, "constraint %d bend limit", index)
+				testing.expectf(t, abs(constraint.twist_limit_deg - 25) < 1e-5, "constraint %d twist limit", index)
+				testing.expectf(t, abs(constraint.radial_scalar - 1.5) < 1e-5, "constraint %d radial scalar", index)
+				testing.expectf(t, abs(constraint.length_scalar - 0.75) < 1e-5, "constraint %d length scalar", index)
+				testing.expectf(t, abs(constraint.density - 2.0) < 1e-5, "constraint %d density", index)
+				testing.expectf(t, abs(constraint.breakable_chance - 0.2) < 1e-5, "constraint %d breakable", index)
+				testing.expect_value(t, constraint.flags, formats.BSK_CONSTRAINT_STYLE_RELATIVE)
+				_, found := formats.bsk_joint_constraint(&view, index)
+				testing.expect(t, found)
+			}
+		}
+	}
+}

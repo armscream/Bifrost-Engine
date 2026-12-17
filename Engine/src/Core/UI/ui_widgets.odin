@@ -1,7 +1,7 @@
 package UI
 
 UI_WIDGET_SERVICE_NAME    :: "BF_UI.Widgets"
-UI_WIDGET_SERVICE_VERSION :: u32(42)
+UI_WIDGET_SERVICE_VERSION :: u32(43)
 
 UI_ICON_NONE :: u32(0)
 
@@ -35,6 +35,7 @@ UI_Asset_Kind :: enum u32 {
 	Graph,
 	Collision,
 	Species,
+	Splat_Layer,
 	PCG_Graph,
 }
 
@@ -99,6 +100,7 @@ UI_Widget_Style :: struct {
 	separation:      f32,
 	has_separation:  bool,
 	weight:         f32,
+	shrink_weight:  f32,
 	size_flags_h:   u32,
 	size_flags_v:   u32,
 	z_index:        i32,
@@ -5014,4 +5016,14 @@ UI_Widget_Service :: struct {
 		width, height: i32,
 	) -> bool,
 	texture_unregister_external: proc(instance: rawptr, ctx_raw: rawptr, id: u32),
+
+	// get_shown reports whether the widget is actually displayed: its own
+	// Visible flag, every ancestor's visibility, and the active tab of any
+	// tab container above it. get_visible only reads the widget's own flag.
+	get_shown: proc(instance: rawptr, ctx_raw: rawptr, widget: u64) -> bool,
+
+	// tree_set_selected_top selects a tree item and scrolls so the item's
+	// parent row sits at the top of the tree viewport, keeping the path above
+	// the leaf visible instead of scrolling it out of view.
+	tree_set_selected_top: proc(instance: rawptr, ctx_raw: rawptr, widget: u64, index: i32),
 }

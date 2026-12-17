@@ -28,6 +28,7 @@ FOLIAGE_SECTION_MATERIALS :: u32(11)
 FOLIAGE_SECTION_PARTS     :: u32(12)
 FOLIAGE_SECTION_VARIATION :: u32(13)
 FOLIAGE_SECTION_MODULAR   :: u32(14)
+FOLIAGE_SECTION_CONSTRAINTS :: u32(15)
 
 FOLIAGE_FILE_MAX_STRING :: u32(1 << 20)
 FOLIAGE_FILE_MAX_LODS :: u32(4)
@@ -73,6 +74,11 @@ foliage_writer_f32 :: proc(w: ^FOLIAGE_WRITER, value: f32) {
 foliage_writer_string :: proc(w: ^FOLIAGE_WRITER, value: string) {
 	foliage_writer_u32(w, u32(len(value)))
 	for i in 0 ..< len(value) do append(&w.buf, value[i])
+}
+
+@(private)
+foliage_writer_curve :: proc(w: ^FOLIAGE_WRITER, curve: ^Foliage_Curve) {
+	for i in 0 ..< FOLIAGE_CURVE_POINTS do foliage_writer_f32(w, curve.points[i])
 }
 
 @(private)
@@ -140,6 +146,13 @@ foliage_reader_string :: proc(r: ^FOLIAGE_READER, allocator: mem.Allocator) -> s
 }
 
 @(private)
+foliage_reader_curve :: proc(r: ^FOLIAGE_READER) -> Foliage_Curve {
+	curve: Foliage_Curve
+	for i in 0 ..< FOLIAGE_CURVE_POINTS do curve.points[i] = foliage_reader_f32(r)
+	return curve
+}
+
+@(private)
 foliage_writer_section :: proc(
 	sections: ^[dynamic]FOLIAGE_SECTION_BUFFER,
 	id: u32,
@@ -193,6 +206,8 @@ foliage_species_save :: proc(
 		foliage_writer_f32(&w, species.trunk.curvature)
 		foliage_writer_u32(&w, species.trunk.segments)
 		foliage_writer_u32(&w, species.trunk.stem_count)
+		foliage_writer_curve(&w, &species.trunk.radius_curve)
+		foliage_writer_f32(&w, species.trunk.stem_height_variation)
 		foliage_writer_section(&sections, FOLIAGE_SECTION_TRUNK, &w)
 	}
 	{
@@ -204,6 +219,9 @@ foliage_species_save :: proc(
 		foliage_writer_f32(&w, species.roots.flare)
 		foliage_writer_f32(&w, species.roots.spread)
 		foliage_writer_u32(&w, species.roots.segments)
+		foliage_writer_f32(&w, species.roots.length_variation)
+		foliage_writer_f32(&w, species.roots.curl)
+		foliage_writer_f32(&w, species.roots.droop)
 		foliage_writer_section(&sections, FOLIAGE_SECTION_ROOTS, &w)
 	}
 	{
@@ -219,6 +237,18 @@ foliage_species_save :: proc(
 		foliage_writer_f32(&w, species.branches.length_variation)
 		foliage_writer_f32(&w, species.branches.angle_variation)
 		foliage_writer_u32(&w, species.branches.segments)
+		foliage_writer_curve(&w, &species.branches.length_curve)
+		foliage_writer_curve(&w, &species.branches.angle_curve)
+		foliage_writer_curve(&w, &species.branches.curl_curve)
+		foliage_writer_curve(&w, &species.branches.droop_curve)
+		foliage_writer_curve(&w, &species.branches.radius_curve)
+		foliage_writer_f32(&w, species.branches.droop)
+		foliage_writer_f32(&w, species.branches.gravity)
+		foliage_writer_f32(&w, species.branches.twist)
+		foliage_writer_f32(&w, species.branches.up_bias)
+		foliage_writer_f32(&w, species.branches.start_radius_ratio)
+		foliage_writer_f32(&w, species.branches.child_radius_ratio)
+		foliage_writer_f32(&w, species.branches.prune_interior)
 		foliage_writer_section(&sections, FOLIAGE_SECTION_BRANCHES, &w)
 	}
 	{
@@ -234,6 +264,14 @@ foliage_species_save :: proc(
 		foliage_writer_f32(&w, species.foliage.color[0])
 		foliage_writer_f32(&w, species.foliage.color[1])
 		foliage_writer_f32(&w, species.foliage.color[2])
+		foliage_writer_curve(&w, &species.foliage.droop_curve)
+		foliage_writer_curve(&w, &species.foliage.size_curve)
+		foliage_writer_f32(&w, species.foliage.leaf_width)
+		foliage_writer_f32(&w, species.foliage.leaf_size_variation)
+		foliage_writer_f32(&w, species.foliage.card_size_variation)
+		foliage_writer_f32(&w, species.foliage.card_aspect)
+		foliage_writer_f32(&w, species.foliage.card_tilt)
+		foliage_writer_f32(&w, species.foliage.rotation_jitter)
 		foliage_writer_section(&sections, FOLIAGE_SECTION_FOLIAGE, &w)
 	}
 	{
@@ -261,6 +299,20 @@ foliage_species_save :: proc(
 		foliage_writer_u32(&w, species.animation.bone_limit)
 		foliage_writer_u32(&w, species.animation.clip_frames)
 		foliage_writer_section(&sections, FOLIAGE_SECTION_ANIMATION, &w)
+	}
+	{
+		w: FOLIAGE_WRITER
+		foliage_writer_bool(&w, species.constraints.enabled)
+		foliage_writer_u8(&w, u8(species.constraints.bone_style))
+		foliage_writer_f32(&w, species.constraints.stiffness)
+		foliage_writer_f32(&w, species.constraints.damping)
+		foliage_writer_f32(&w, species.constraints.bend_limit_deg)
+		foliage_writer_f32(&w, species.constraints.twist_limit_deg)
+		foliage_writer_f32(&w, species.constraints.radial_scalar)
+		foliage_writer_f32(&w, species.constraints.length_scalar)
+		foliage_writer_f32(&w, species.constraints.density)
+		foliage_writer_f32(&w, species.constraints.breakable_chance)
+		foliage_writer_section(&sections, FOLIAGE_SECTION_CONSTRAINTS, &w)
 	}
 	{
 		w: FOLIAGE_WRITER
@@ -390,6 +442,11 @@ foliage_species_load :: proc(
 		species.trunk.segments = foliage_reader_u32(&r)
 		species.trunk.stem_count = foliage_reader_u32(&r)
 		if !r.ok do parse_failed = true
+		if !parse_failed && schema_version >= 4 {
+			species.trunk.radius_curve = foliage_reader_curve(&r)
+			species.trunk.stem_height_variation = foliage_reader_f32(&r)
+			if !r.ok do parse_failed = true
+		}
 	}
 	if r := foliage_reader_section(&container, FOLIAGE_SECTION_ROOTS); r.ok {
 		species.roots.enabled = foliage_reader_bool(&r)
@@ -400,6 +457,12 @@ foliage_species_load :: proc(
 		species.roots.spread = foliage_reader_f32(&r)
 		species.roots.segments = foliage_reader_u32(&r)
 		if !r.ok do parse_failed = true
+		if !parse_failed && schema_version >= 4 {
+			species.roots.length_variation = foliage_reader_f32(&r)
+			species.roots.curl = foliage_reader_f32(&r)
+			species.roots.droop = foliage_reader_f32(&r)
+			if !r.ok do parse_failed = true
+		}
 	}
 	if r := foliage_reader_section(&container, FOLIAGE_SECTION_BRANCHES); r.ok {
 		species.branches.levels = foliage_reader_u32(&r)
@@ -414,6 +477,21 @@ foliage_species_load :: proc(
 		species.branches.angle_variation = foliage_reader_f32(&r)
 		species.branches.segments = foliage_reader_u32(&r)
 		if !r.ok do parse_failed = true
+		if !parse_failed && schema_version >= 4 {
+			species.branches.length_curve = foliage_reader_curve(&r)
+			species.branches.angle_curve = foliage_reader_curve(&r)
+			species.branches.curl_curve = foliage_reader_curve(&r)
+			species.branches.droop_curve = foliage_reader_curve(&r)
+			species.branches.radius_curve = foliage_reader_curve(&r)
+			species.branches.droop = foliage_reader_f32(&r)
+			species.branches.gravity = foliage_reader_f32(&r)
+			species.branches.twist = foliage_reader_f32(&r)
+			species.branches.up_bias = foliage_reader_f32(&r)
+			species.branches.start_radius_ratio = foliage_reader_f32(&r)
+			species.branches.child_radius_ratio = foliage_reader_f32(&r)
+			species.branches.prune_interior = foliage_reader_f32(&r)
+			if !r.ok do parse_failed = true
+		}
 	}
 	if r := foliage_reader_section(&container, FOLIAGE_SECTION_FOLIAGE); r.ok {
 		rep := foliage_reader_u8(&r)
@@ -430,6 +508,17 @@ foliage_species_load :: proc(
 		species.foliage.color[1] = foliage_reader_f32(&r)
 		species.foliage.color[2] = foliage_reader_f32(&r)
 		if !r.ok do parse_failed = true
+		if !parse_failed && schema_version >= 4 {
+			species.foliage.droop_curve = foliage_reader_curve(&r)
+			species.foliage.size_curve = foliage_reader_curve(&r)
+			species.foliage.leaf_width = foliage_reader_f32(&r)
+			species.foliage.leaf_size_variation = foliage_reader_f32(&r)
+			species.foliage.card_size_variation = foliage_reader_f32(&r)
+			species.foliage.card_aspect = foliage_reader_f32(&r)
+			species.foliage.card_tilt = foliage_reader_f32(&r)
+			species.foliage.rotation_jitter = foliage_reader_f32(&r)
+			if !r.ok do parse_failed = true
+		}
 	}
 	if r := foliage_reader_section(&container, FOLIAGE_SECTION_OUTPUT); r.ok {
 		kind := foliage_reader_u8(&r)
@@ -537,6 +626,26 @@ foliage_species_load :: proc(
 					locks  = transmute(Foliage_Parameter_Locks)locks_raw,
 				}
 			}
+		}
+	}
+	if schema_version >= 4 {
+		if r := foliage_reader_section(&container, FOLIAGE_SECTION_CONSTRAINTS); r.ok {
+			enabled := foliage_reader_bool(&r)
+			style := foliage_reader_u8(&r)
+			if style > u8(Foliage_Bone_Style.Relative) do parse_failed = true
+			species.constraints = Foliage_Constraints {
+				enabled          = enabled,
+				bone_style       = Foliage_Bone_Style(style),
+				stiffness        = foliage_reader_f32(&r),
+				damping          = foliage_reader_f32(&r),
+				bend_limit_deg   = foliage_reader_f32(&r),
+				twist_limit_deg  = foliage_reader_f32(&r),
+				radial_scalar    = foliage_reader_f32(&r),
+				length_scalar    = foliage_reader_f32(&r),
+				density          = foliage_reader_f32(&r),
+				breakable_chance = foliage_reader_f32(&r),
+			}
+			if !r.ok do parse_failed = true
 		}
 	}
 	if schema_version >= 3 {

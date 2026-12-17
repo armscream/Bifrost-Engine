@@ -194,6 +194,7 @@ foliage_cook_free_submeshes :: proc(
 @(private)
 Foliage_Rig :: struct {
 	joints:               []cook.Cook_Skeleton_Joint,
+	constraints:          []cook.Cook_Skeleton_Constraint,
 	joint_names:          []string,
 	joint_by_segment:     map[u64]u8,
 	lod_joint_by_segment: [FOLIAGE_MAX_LODS]map[u64]u8,
@@ -210,6 +211,7 @@ foliage_rig_destroy :: proc(rig: ^Foliage_Rig, allocator: mem.Allocator) {
 	}
 	if rig.joint_names != nil do delete(rig.joint_names, allocator)
 	if rig.joints != nil do delete(rig.joints, allocator)
+	if rig.constraints != nil do delete(rig.constraints, allocator)
 	delete(rig.joint_by_segment)
 	for &remap in rig.lod_joint_by_segment {
 		if remap != nil do delete(remap)
@@ -300,6 +302,25 @@ foliage_build_rig :: proc(
 		joint_by_segment[seg.id] = u8(clamp(int(joint), 0, 255))
 	}
 
+	constraints: []cook.Cook_Skeleton_Constraint
+	if species.constraints.enabled {
+		constraints = make([]cook.Cook_Skeleton_Constraint, joint_count, allocator)
+		c := species.constraints
+		for j in 0 ..< joint_count {
+			constraints[j] = cook.Cook_Skeleton_Constraint {
+				stiffness        = clamp(c.stiffness, 0, 1),
+				damping          = clamp(c.damping, 0, 1),
+				bend_limit_deg   = clamp(c.bend_limit_deg, 0, 180),
+				twist_limit_deg  = clamp(c.twist_limit_deg, 0, 180),
+				radial_scalar    = max(c.radial_scalar, 0),
+				length_scalar    = max(c.length_scalar, 0),
+				density          = max(c.density, 0),
+				breakable_chance = clamp(c.breakable_chance, 0, 1),
+				style            = u8(c.bone_style),
+			}
+		}
+	}
+
 	identity: quaternion128 = quaternion(w = 1, x = 0, y = 0, z = 0)
 	for j in 0 ..< joint_count {
 		i := bone_segments[j]
@@ -371,6 +392,7 @@ foliage_build_rig :: proc(
 	}
 
 	rig.joints = joints
+	rig.constraints = constraints
 	rig.joint_names = names
 	rig.joint_by_segment = joint_by_segment
 	rig.joint_count = joint_count
@@ -528,9 +550,10 @@ foliage_cook_bake :: proc(
 	}
 	if skinned {
 		if source := cook.cook_write_bsk(skeleton_path, cook.Cook_Skeleton {
-			name   = model_name_effective,
-			id     = rig.skeleton_id,
-			joints = rig.joints,
+			name        = model_name_effective,
+			id          = rig.skeleton_id,
+			joints      = rig.joints,
+			constraints = rig.constraints,
 		}); !source.ok {
 			foliage_cook_set_error(&result, source.message, allocator)
 			return result
@@ -749,9 +772,10 @@ foliage_cook_bake_split :: proc(
 	}
 	if skinned {
 		if source := cook.cook_write_bsk(skeleton_path, cook.Cook_Skeleton {
-			name   = model_name_effective,
-			id     = rig.skeleton_id,
-			joints = rig.joints,
+			name        = model_name_effective,
+			id          = rig.skeleton_id,
+			joints      = rig.joints,
+			constraints = rig.constraints,
 		}); !source.ok {
 			foliage_cook_set_error(&result, source.message, allocator)
 			return result

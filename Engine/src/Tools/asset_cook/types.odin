@@ -81,14 +81,30 @@ Cook_Skeleton_Joint :: struct {
 	alias_name:   string,
 }
 
+// Cook_Skeleton_Constraint is the optional per-joint procedural constraint
+// metadata written into `.bSK`'s additive CONSTRAINTS section.
+Cook_Skeleton_Constraint :: struct {
+	stiffness:        f32,
+	damping:          f32,
+	bend_limit_deg:   f32,
+	twist_limit_deg:  f32,
+	radial_scalar:    f32,
+	length_scalar:    f32,
+	density:          f32,
+	breakable_chance: f32,
+	style:            u8, // 0 absolute, 1 relative
+}
+
 // Cook_Skeleton is the cooked rig shared by a skinned mesh and its clips.
 // `joints` is borrowed by cook_write_bsk. `import_source` is the optional scene
-// path recorded for the editor's reimport lookup.
+// path recorded for the editor's reimport lookup. `constraints` is an optional
+// per-joint slice parallel to `joints`; nil omits the section.
 Cook_Skeleton :: struct {
 	name:          string,
 	id:            u64,
 	joints:        []Cook_Skeleton_Joint,
 	import_source: string,
+	constraints:   []Cook_Skeleton_Constraint,
 }
 
 // Cook_Convex_Hull is one convex collision hull handed to cook_write_bcol.

@@ -96,6 +96,30 @@ cook_write_bsk :: proc(output_path: string, skeleton: Cook_Skeleton) -> Write_Re
 			data = mem.slice_to_bytes(alias_offsets),
 		})
 	}
+	constraints: [dynamic]formats.BSK_Constraint
+	defer delete(constraints)
+	if len(skeleton.constraints) > 0 {
+		if len(skeleton.constraints) != len(skeleton.joints) {
+			return {false, fmt.tprintf("skeleton has %d constraints for %d joints", len(skeleton.constraints), len(skeleton.joints))}
+		}
+		for constraint in skeleton.constraints {
+			append(&constraints, formats.BSK_Constraint {
+				stiffness        = constraint.stiffness,
+				damping          = constraint.damping,
+				bend_limit_deg   = constraint.bend_limit_deg,
+				twist_limit_deg  = constraint.twist_limit_deg,
+				radial_scalar    = constraint.radial_scalar,
+				length_scalar    = constraint.length_scalar,
+				density          = constraint.density,
+				breakable_chance = constraint.breakable_chance,
+				flags            = constraint.style == 0 ? formats.BSK_CONSTRAINT_STYLE_ABSOLUTE : formats.BSK_CONSTRAINT_STYLE_RELATIVE,
+			})
+		}
+		append(&sections, formats.Container_Section_Data{
+			id = formats.BSK_SECTION_CONSTRAINTS,
+			data = mem.slice_to_bytes(constraints[:]),
+		})
+	}
 
 	if !formats.container_write_file(
 		output_path,

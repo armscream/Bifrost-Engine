@@ -29,7 +29,7 @@ import "base:runtime"
 BSK_MAGIC :: [4]u8{'B', 'S', 'K', 'E'}
 
 BSK_VERSION_MAJOR :: u32(1)
-BSK_VERSION_MINOR :: u32(1)
+BSK_VERSION_MINOR :: u32(2)
 BSK_VERSION_PATCH :: u32(0)
 
 BSK_VERSION :: u32(
@@ -58,6 +58,13 @@ BSK_SECTION_IMPORT_SOURCE :: u32(7)
 // pre-rename name. Socket lookups fall back to the alias so references that
 // predate an armature rename keep resolving.
 BSK_SECTION_JOINT_ALIASES :: u32(8)
+// CONSTRAINTS is additive: one BSK_Constraint per joint describing stiffness,
+// swing/twist limits, radial/length influence and breakability for procedural
+// tree/skeletal rigs. Readers without it see no constraint metadata.
+BSK_SECTION_CONSTRAINTS :: u32(9)
+
+BSK_CONSTRAINT_STYLE_ABSOLUTE :: u32(0)
+BSK_CONSTRAINT_STYLE_RELATIVE :: u32(1)
 
 BSK_JOINT_ROOT :: u32(0xFFFFFFFF)
 
@@ -90,6 +97,20 @@ BSK_Import_Source :: struct #packed {
 	source_offset: u32,
 }
 
+// BSK_Constraint is one joint's procedural constraint metadata. Limits are in
+// degrees so tools and runtime can share the authored values directly.
+BSK_Constraint :: struct #packed {
+	stiffness:        f32,
+	damping:          f32,
+	bend_limit_deg:   f32,
+	twist_limit_deg:  f32,
+	radial_scalar:    f32,
+	length_scalar:    f32,
+	density:          f32,
+	breakable_chance: f32,
+	flags:            u32,
+}
+
 // BSK_Transform is one joint's local TRS. `rotation` is a quaternion in
 // (x, y, z, w) order, matching glTF and the GPU animation layout.
 BSK_Transform :: struct #packed {
@@ -107,6 +128,7 @@ Bsk_View :: struct {
 	inverse_bind:       []BSK_Mat4,
 	joint_name_offsets: []u32,
 	joint_alias_offsets: []u32,
+	constraints:          []BSK_Constraint,
 	has_import_source:    bool,
 	import_source_offset: u32,
 	allocator:          runtime.Allocator,
@@ -169,6 +191,14 @@ bsk_view_parse :: proc(
 		view.joint_alias_offsets = make([]u32, count, allocator)
 		runtime.mem_copy(raw_data(view.joint_alias_offsets), raw_data(alias_bytes), len(alias_bytes))
 	}
+	if constraint_bytes := container_section(&container, BSK_SECTION_CONSTRAINTS); len(constraint_bytes) > 0 {
+		if len(constraint_bytes) != joint_count * size_of(BSK_Constraint) {
+			bsk_view_destroy(&view)
+			return {}, false
+		}
+		view.constraints = make([]BSK_Constraint, joint_count, allocator)
+		runtime.mem_copy(raw_data(view.constraints), raw_data(constraint_bytes), len(constraint_bytes))
+	}
 	return view, true
 }
 
@@ -199,6 +229,7 @@ bsk_view_destroy :: proc(view: ^Bsk_View) {
 	if view.inverse_bind != nil do delete(view.inverse_bind, view.allocator)
 	if view.joint_name_offsets != nil do delete(view.joint_name_offsets, view.allocator)
 	if view.joint_alias_offsets != nil do delete(view.joint_alias_offsets, view.allocator)
+	if view.constraints != nil do delete(view.constraints, view.allocator)
 	container_destroy(&view.container, view.allocator)
 	view^ = {}
 }
@@ -230,6 +261,13 @@ bsk_joint_name :: #force_inline proc(view: ^Bsk_View, joint: int) -> string {
 bsk_joint_alias :: #force_inline proc(view: ^Bsk_View, joint: int) -> string {
 	if view == nil || joint < 0 || joint >= len(view.joint_alias_offsets) do return ""
 	return string_at(view.strings, view.joint_alias_offsets[joint])
+}
+
+// bsk_joint_constraint returns the joint's constraint record when the rig
+// carries the additive CONSTRAINTS section.
+bsk_joint_constraint :: proc(view: ^Bsk_View, joint: int) -> (constraint: BSK_Constraint, ok: bool) {
+	if view == nil || joint < 0 || joint >= len(view.constraints) do return {}, false
+	return view.constraints[joint], true
 }
 
 // bsk_find_joint returns the joint index whose name matches, or -1.
