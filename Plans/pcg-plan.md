@@ -62,8 +62,8 @@ and parameter hashes drive re-evaluation of all referencing bounds on graph chan
 and migration, placement/duplication/undo, graph-change re-evaluation, metadata/subgraph/
 dependency/cycle handling, asset registration, browser kind/filter/thumbnail.
 
-Remaining relative to this plan: the wider node catalog, graph-panel parameter
-authoring/exposures and full validation report UI; the debug density heatmap, a
+Remaining relative to this plan: the wider node catalog, a full validation report panel and
+graph metadata inspector; the debug density heatmap, a
 richer attribute inspector UI and an alpha-blended renderer ghost path remain; bounds multi-select is limited
 to the selected record; some bounds shapes derive extent from existing spline/terrain
 inputs rather than dedicated editing handles; cooked foliage variant-set manifests are not
@@ -138,6 +138,20 @@ in graph undo; `For Loop` nodes, missing references/files, missing pins, unconne
 outputs and undeclared input passthroughs are rejected with diagnostics. Tests
 (`tests_pcg_subgraphs.odin`) cover expansion wiring/config/evaluation equivalence,
 passthrough, parameter carry-over and override precedence, error diagnostics and rollback.
+
+**Landed (2026-12-17, Phase 14 parameter authoring):** `PCG_Parameters.odin` adds
+metadata-backed graph parameter authoring helpers: deterministic definition reads,
+name/value/range validation, metadata replace/remove with stale suffix cleanup,
+unique-name generation, bool/int/float config scalar exposure and `$Name` reference
+rewriting on rename. `PCG_Graph_Parameters_UI.odin` adds graph-panel `Parameters...` and
+`Expose Config...` controls with a parameter picker, config picker and undo-wrapped
+Name/Default/Min/Max/Description editor rows (`Save`/`Delete`/`Cancel`) plus live
+summary status; exposed configs bind to the new parameter in one undoable edit and
+renaming updates `$Name` references. `PCG_Validation.odin` reports invalid parameter
+names, non-finite values, inverted min/max ranges and empty parameter metadata keys.
+Tests (`tests_pcg_parameters.odin`) cover definition read/write/remove/round-trip,
+conflicts and failed-edit atomicity, unique names, expose binding and deterministic
+evaluation, rename reference rewriting, delete diagnostics and validation errors.
 
 **Landed (2026-12-16, Phase 13):** `PCG_Asset_Pipelines.odin` adds the Asset Type input
 node (`asset_type` pin) with variant filtering, weighted/round-robin/stable-cell picks,
@@ -218,9 +232,9 @@ not yet exist.
 | Graph UI | CalcUI `NodeGraph` supports typed ports, node kinds, config values, serialization, copy/paste, reroute, regions, inspector and its own undo. `PCG_Graph.odin` registers the PCG kind and panel. | Reuse it. Do not build a second graph editor. Extend node metadata for categories, parameter exposure, preview hints and documentation. |
 | Graph values | `Graph_Value` supports Bool, Int, Float, Vec2, Vec3, Colour and String only. | Point sets, asset sets, surfaces, splines, volumes, meshes and subgraphs must be referenced out-of-band in the PCG data registry keyed by `Graph_Node_ID`. |
 | Graph files | Terrain/material/PCG graphs are `.bgraph` text files; PCG graphs save under `assets/graphs/pcg/` with `kind="PCG"`. | Keep `.bgraph` as the source format and register `kind="PCG"` files as the new PCG graph asset type; no separate binary graph format is required. |
-| Graph assets | `Core.Asset_Type.PCG_Graph` and `UI_Asset_Kind.PCG_Graph` exist; `.bgraph` `kind="PCG"` files parse shared metadata (version, name, description, source hash, node count, subgraphs, dependencies), register in the asset DB with combined hash/refs and cycle rejection, and are classified/thumbnailed/filtered by `BF_Editor`. Generators persist `graph_asset` plus path fallback. | Add parameter exposure/editing UI and graph metadata inspector on top of this asset type. |
+| Graph assets | `Core.Asset_Type.PCG_Graph` and `UI_Asset_Kind.PCG_Graph` exist; `.bgraph` `kind="PCG"` files parse shared metadata (version, name, description, source hash, node count, subgraphs, dependencies), register in the asset DB with combined hash/refs and cycle rejection, and are classified/thumbnailed/filtered by `BF_Editor`. Generators persist `graph_asset` plus path fallback; graph-panel parameter authoring/exposure UI landed. | Add a graph metadata inspector on top of this asset type. |
 | PCG kernel | Landed in `PCG.odin` and `PCG_Asset_Pipelines.odin`: deterministic point evaluation, point-set registry, typed heavy pins, per-node stats/diagnostics, Terrain Grid, Spline Points, Height/Slope/Splat filters, Random Transform, Scatter, Spacing/Probability filters, Asset Selection, Asset Type input, Place on Terrain, Splat Layer Route and PCG Output, bounded point counts and commit caps. | Extend this kernel; do not restart it. Add user parameters, subgraphs/control flow and the wider UE5-style node catalog. |
-| PCG authoring records | Landed in `.blevel` sections 11/12/17/23: bounds records with `graph_asset`/`graph_path`, shapes (Box/Sphere/Capsule/Spline/Terrain Region), local bounds + transform, seed, parameters, output policy, overrides and stable-ID/entity mappings. Legacy flat generator records migrate on load. | Keep the persistence and reconciliation machinery; add exposed parameter editing UI and dedicated spline/terrain-region handles. |
+| PCG authoring records | Landed in `.blevel` sections 11/12/17/23: bounds records with `graph_asset`/`graph_path`, shapes (Box/Sphere/Capsule/Spline/Terrain Region), local bounds + transform, seed, parameters, output policy, overrides and stable-ID/entity mappings. Legacy flat generator records migrate on load; bounds parameter override editing and graph-panel parameter authoring have landed. | Keep the persistence and reconciliation machinery; add dedicated spline/terrain-region handles. |
 | PCG preview | Phase 11 ghosts build bounds, spacing (grid/discs/spline ticks) and applied-output (pipeline/layer-tinted markers, clipped/rejected marks) buffers per bounds on overlay layers 2/2 with budgets, toggles, stale handling and cleanup; node/preview debug text includes compact attribute schema/sample summaries, but there is no density heatmap, richer attribute inspector UI or textured renderer ghost yet. | Add density heatmap/richer attribute views and an optional renderer ghost path; keep all previews non-destructive and bounded. |
 | Level document | `BF_MapDB` `.bmap` plus editor-only `.blevel` sidecar (terrain, regions, splat, brushes, splines, PCG, prefabs, decals). `Map_DB_Service_ABI` exposes entity transforms and component/system records. | PCG bounds/instances and graph overrides persist in `.blevel`; commit spawns MapDB entities with `asset_id`/`asset_source`. |
 | Terrain | Multi-region heightfields, tiled/paged generation, deformation deltas, splat-layer-id map with names and reserved base layer `0`, physics collider. `Core.Level_Service_ABI` exposes height/normal/splat queries. | Sample terrain directly inside `BF_Editor_Level`. Splat routing reads layer ids and layer names from the same snapshot; base layer means unpainted/any. |
@@ -705,7 +719,10 @@ the Inspector edits it. Do not hide constants behind unconnected pins only.
   config strings `$Name` or `${Name}` bind to the resolved parameter value during
   evaluation; unknown references are diagnostics. Bounds overrides are validated against
   the declarations, clamped to the declared range, unknown/invalid names are reported and
-  remain clearable/resettable from the bounds Inspector.
+  remain clearable/resettable from the bounds Inspector. The graph panel authors
+  declarations (`Parameters...` picker and Name/Default/Min/Max/Description editor rows)
+  and exposes selected node scalar configs (`Expose Config...`), rewriting `$Name`
+  references on rename; edits are undo-wrapped and validated by graph validation.
 
 Register a `PCG Graph` tool keyed `pcg_graph`, dock it as a `.Center` tab like the terrain
 graph, and save graphs under `assets/graphs/pcg/`. Opening a graph asset from the Asset
@@ -1276,7 +1293,7 @@ Every node should report why it dropped or rejected input.
   override authoring UI; full socket compatibility/occupancy and modular assembly; graph
   panel per-pipeline inspector beyond ghost stats.
 
-### Phase 14 — UE5 graph UX parity and node catalog expansion [in progress, parameters, subgraphs, inline expansion, node library, control flow, point attributes and second-wave catalog landed]
+### Phase 14 — UE5 graph UX parity and node catalog expansion [in progress, parameters, subgraphs, inline expansion, node library, control flow, point attributes, second-wave catalog and parameter authoring UI landed]
 
 - [done] Graph/user parameters: `.bgraph` metadata declarations (`parameter:Name` default
   plus optional `.min`/`.max`/`.description`), `$Name`/`${Name}` node config binding during
@@ -1342,13 +1359,23 @@ Every node should report why it dropped or rejected input.
   `Transform`, and validation checks cluster/spline/spacing/distance configuration.
   `tests_pcg_node_catalog.odin` covers registration, deterministic sampling/filtering/
   transforms, placement output, spacing hints and validation.
-- Remaining: graph-panel authoring UI for parameter declarations/exposures; remaining
-  node catalog gaps (surface/mesh sampling and mesh-to-points, texture/layer masks,
-  commit/bake output nodes, deeper spline/cluster distribution variants); richer
-  attribute inspector UI beyond the compact schema/sample debug text; graph editing
-  quality-of-life (full validation report panel, documentation/tooltips, live preview
-  surfacing beyond node stats); end-to-end tests and benchmarks across graph asset,
-  bounds, ghost, splat route, variation and commit/bake workflows.
+- [done] Graph-panel parameter authoring and exposure: `PCG_Parameters.odin` adds
+  deterministic metadata definition reads, name/value/range validation, replace/remove
+  with stale suffix cleanup, unique-name generation, bool/int/float config exposure and
+  `$Name` reference rewriting on rename. `PCG_Graph_Parameters_UI.odin` adds the
+  `Parameters...`/`Expose Config...` pickers and undo-wrapped editor rows
+  (Name/Default/Min/Max/Description, Save/Delete/Cancel) with live parameter summary
+  status. `PCG_Validation.odin` reports invalid names, non-finite values, inverted
+  ranges and empty metadata keys. `tests_pcg_parameters.odin` covers metadata authoring,
+  conflicts/failed-edit atomicity, unique names, expose binding/evaluation, rename
+  reference rewriting, delete diagnostics, save/parse round-trip and validation.
+- Remaining: remaining node catalog gaps (surface/mesh sampling and mesh-to-points,
+  texture/layer masks, commit/bake output nodes, deeper spline/cluster distribution
+  variants); richer attribute inspector UI beyond the compact schema/sample debug text;
+  graph editing quality-of-life (full validation report panel, graph metadata inspector,
+  documentation/tooltips, live preview surfacing beyond node stats); end-to-end tests and
+  benchmarks across graph asset, bounds, ghost, splat route, variation and commit/bake
+  workflows.
 
 ## 14. Acceptance criteria
 
@@ -1455,10 +1482,7 @@ Remaining:
    handles are needed.
 5. Per-sampler stable-ID policy and override rebasing when density/distribution/bounds
    transform changes.
-6. Subgraph inline-expand into the parent graph (separate assets, inline interface pins
-   and open/Back navigation have landed); graph-panel authoring UI for parameter
-   declarations/exposures (declaration format itself is locked above).
-7. Renderer ghost-preview capability for alpha-blended textured ghosts beyond line/mesh
+6. Renderer ghost-preview capability for alpha-blended textured ghosts beyond line/mesh
    overlay proxies.
-8. Manual-override operations that ship first and their UI selection (multi-select,
+7. Manual-override operations that ship first and their UI selection (multi-select,
    drag/transform, replace variant).
