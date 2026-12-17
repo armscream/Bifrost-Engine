@@ -24,6 +24,14 @@ PCG_Graph_Parameter :: struct {
 	have_max:      bool,
 }
 
+// A subgraph interface port is declared in `.bgraph` metadata as
+// `meta key="interface:input:Name" value="point_set"` or the matching
+// `interface:output:Name` key.
+PCG_Graph_Port :: struct {
+	name: string, // owned
+	type: string, // owned
+}
+
 PCG_Graph_Metadata :: struct {
 	is_pcg:       bool,
 	version:      u32,
@@ -34,6 +42,8 @@ PCG_Graph_Metadata :: struct {
 	subgraphs:    [dynamic]string, // owned `.bgraph` references
 	dependencies: [dynamic]string, // owned referenced asset sources
 	parameters:   [dynamic]PCG_Graph_Parameter, // owned
+	inputs:       [dynamic]PCG_Graph_Port, // owned interface inputs
+	outputs:      [dynamic]PCG_Graph_Port, // owned interface outputs
 }
 
 // pcg_graph_hash_bytes returns a stable FNV-1a 64-bit hash of graph text.
@@ -62,6 +72,16 @@ pcg_graph_metadata_destroy :: proc(
 		if len(parameter.description) > 0 do delete(parameter.description, allocator)
 	}
 	if meta.parameters != nil do delete(meta.parameters)
+	for &port in meta.inputs {
+		if len(port.name) > 0 do delete(port.name, allocator)
+		if len(port.type) > 0 do delete(port.type, allocator)
+	}
+	if meta.inputs != nil do delete(meta.inputs)
+	for &port in meta.outputs {
+		if len(port.name) > 0 do delete(port.name, allocator)
+		if len(port.type) > 0 do delete(port.type, allocator)
+	}
+	if meta.outputs != nil do delete(meta.outputs)
 	meta^ = {}
 }
 
@@ -78,6 +98,50 @@ pcg_graph_parameter_meta_name :: proc(key: string) -> (rest: string, ok: bool) {
 	if len(key) >= 6 && strings.equal_fold(key[:6], "param:") do return key[6:], true
 	if len(key) >= 10 && strings.equal_fold(key[:10], "parameter:") do return key[10:], true
 	return key, false
+}
+
+@(private)
+pcg_graph_interface_meta_name :: proc(key: string) -> (rest: string, output: bool, ok: bool) {
+	if len(key) >= 16 && strings.equal_fold(key[:16], "interface:input:") {
+		return key[16:], false, true
+	}
+	if len(key) >= 17 && strings.equal_fold(key[:17], "interface:output:") {
+		return key[17:], true, true
+	}
+	return key, false, false
+}
+
+@(private)
+pcg_graph_interface_port_get_or_add :: proc(
+	list: ^[dynamic]PCG_Graph_Port,
+	name: string,
+	allocator: mem.Allocator,
+) -> ^PCG_Graph_Port {
+	clean := strings.trim_space(name)
+	if len(clean) == 0 do return nil
+	for &port in list^ {
+		if strings.equal_fold(port.name, clean) do return &port
+	}
+	if list^ == nil {
+		list^ = make([dynamic]PCG_Graph_Port, 0, 2, allocator)
+	}
+	append(list, PCG_Graph_Port{name = strings.clone(clean, allocator)})
+	return &list^[len(list^) - 1]
+}
+
+@(private)
+pcg_graph_meta_apply_interface :: proc(
+	meta: ^PCG_Graph_Metadata,
+	rest, value: string,
+	output: bool,
+	allocator: mem.Allocator,
+) {
+	list := output ? &meta.outputs : &meta.inputs
+	port := pcg_graph_interface_port_get_or_add(list, rest, allocator)
+	if port == nil do return
+	port_type := strings.trim_space(value)
+	if len(port.type) > 0 do delete(port.type, allocator)
+	port.type = len(port_type) > 0 ? strings.clone(port_type, allocator) : ""
 }
 
 @(private)
@@ -276,6 +340,10 @@ pcg_graph_metadata_parse :: proc(
 			key, key_ok := pcg_graph_line_attr(line, "key")
 			value, value_ok := pcg_graph_line_attr(line, "value")
 			if !key_ok || !value_ok do continue
+			if rest, is_output, is_interface := pcg_graph_interface_meta_name(key); is_interface {
+				pcg_graph_meta_apply_interface(&meta, rest, value, is_output, allocator)
+				continue
+			}
 			if rest, is_param := pcg_graph_parameter_meta_name(key); is_param {
 				pcg_graph_meta_apply_parameter(&meta, rest, value, allocator)
 				continue
@@ -311,7 +379,8 @@ pcg_graph_metadata_parse :: proc(
 				if pcg_graph_is_graph_ref(value) ||
 				   strings.equal_fold(key, "Subgraph") ||
 				   strings.equal_fold(key, "Subgraph Asset") ||
-				   strings.equal_fold(key, "Graph Asset") {
+				   strings.equal_fold(key, "Graph Asset") ||
+				   strings.equal_fold(key, "Graph") {
 					pcg_graph_push_unique(&meta.subgraphs, value, allocator)
 				} else if pcg_graph_is_asset_ref(value) {
 					pcg_graph_push_unique(&meta.dependencies, value, allocator)

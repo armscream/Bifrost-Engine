@@ -5,7 +5,7 @@
 **Owner:** `Engine/src/Extensions/BF_Editor_Level` (extension) for authoring and evaluation
 **Host editor:** `Engine/src/Modules/BF_Editor`
 **Graph UI:** `BF_UI` + vendored CalcUI `NodeGraph`
-**Status:** current as of 2026-12-16.
+**Status:** current as of 2026-12-17.
 **Revised (2026-12-16):** full UE5-PCG-style authoring UX and feature target:
 
 - a PCG graph is a first-class **asset type** (dragged from the Asset Browser into a level
@@ -62,14 +62,33 @@ and parameter hashes drive re-evaluation of all referencing bounds on graph chan
 and migration, placement/duplication/undo, graph-change re-evaluation, metadata/subgraph/
 dependency/cycle handling, asset registration, browser kind/filter/thumbnail.
 
-Remaining relative to this plan: Phase 14 graph parameter editing UI, subgraphs/control
-flow and the wider node catalog; debug density heatmap/attribute inspector and an
+Remaining relative to this plan: Phase 14 control flow and the wider node catalog; debug
+density heatmap/attribute inspector and an
 alpha-blended renderer ghost path remain; bounds multi-select is limited to the selected
 record; some bounds shapes derive extent from existing spline/terrain inputs rather than
 dedicated editing handles; cooked foliage variant-set manifests are not emitted yet (PCG
 uses manual variant lists plus cooked model socket/provenance metadata); full socket
 compatibility/occupancy/modular assembly is deferred; and there is no batched runtime
 instance source.
+
+**Landed (2026-12-17, Phase 14 subgraphs):** `PCG_Subgraphs.odin` adds typed subgraph
+assets. `.bgraph` metadata declares interfaces as `meta key="interface:input:Name"
+value="<type>"` and `interface:output:Name` (supported types `point_set`,
+`object_pipeline`, `asset_type`); the shared `Asset_Formats.pcg_graph` parser
+populates `PCG_Graph_Metadata.inputs/outputs`. The `PCG Subgraph` node syncs its pins
+from the referenced graph in the panel/configure path, `Subgraph Input`/`Subgraph
+Output` interface nodes bind by `Name` through a `Value` pin, and nested evaluation
+is deterministic with shared registries, subgraph default parameter binding (outer
+same-name parameters override) and runtime cycle/nesting rejection. Diagnostics cover
+missing/unconnected subgraphs, unknown interface types, missing pins/output nodes and
+cycles. Worker job requests snapshot recursively collected subgraph texts plus the
+main graph path/source (`level_pcg_subgraphs_collect`); the shared parser also tracks
+node config `Graph`/`Subgraph` asset references. The PCG graph panel double-click
+opens a referenced subgraph, `Back` navigates history, status reports the declared
+interface, and opening/saving resets pin sync. Tests (`tests_pcg_subgraphs.odin`) cover
+interface metadata/catalog, nested deterministic evaluation with parameter overrides,
+missing/unconnected diagnostics, runtime cycle rejection, disk pin sync and recursive
+text collection.
 
 **Landed (2026-12-16, Phase 13):** `PCG_Asset_Pipelines.odin` adds the Asset Type input
 node (`asset_type` pin) with variant filtering, weighted/round-robin/stable-cell picks,
@@ -621,8 +640,17 @@ seed, preview defaults, parameter declarations, description and graph version.
 Use `node_graph_set_connection_policy` and a type-compatibility callback, following
 `Graph.odin` and `Material_Graph.odin`. Represent structured types with strings and
 validate conversions explicitly. Add the object-pipeline/asset-type conversions and
-subgraph interface type substitution. Reject invalid connections with a reason shown on the
-pin/graph inspector; reject cycles and subgraph cycles.
+subgraph interface type substitution. Reject invalid connections with a reason shown on
+the pin/graph inspector; reject cycles and subgraph cycles.
+
+Landed subgraph interface format: `.bgraph` metadata keys `interface:input:<Name>` and
+`interface:output:<Name>` carry the pin type (`point_set`, `object_pipeline`,
+`asset_type`). A `PCG Subgraph` node exposes those pins with that type; inside the
+subgraph asset, `Subgraph Input`/`Subgraph Output` nodes select the matching interface
+port by their `Name` config and carry data through their `Value` pin. Node evaluation
+binds interface inputs to the calling graph's wires, shares point-set/asset-type
+registries, and propagates declared subgraph parameter defaults with outer same-name
+parameters overriding them.
 
 ### Evaluation
 
@@ -1164,7 +1192,7 @@ Every node should report why it dropped or rejected input.
   override authoring UI; full socket compatibility/occupancy and modular assembly; graph
   panel per-pipeline inspector beyond ghost stats.
 
-### Phase 14 — UE5 graph UX parity and node catalog expansion [in progress, parameters landed]
+### Phase 14 — UE5 graph UX parity and node catalog expansion [in progress, parameters and subgraphs landed]
 
 - [done] Graph/user parameters: `.bgraph` metadata declarations (`parameter:Name` default
   plus optional `.min`/`.max`/`.description`), `$Name`/`${Name}` node config binding during
@@ -1174,10 +1202,18 @@ Every node should report why it dropped or rejected input.
   metadata (display name, description, node/dependency counts, version) shown in the graph
   status. Tests cover metadata parsing, resolve/clamp/invalid/reset, cache metadata and
   end-to-end parameter-bound evaluation (including missing-reference failure).
+- [done] Subgraph assets with typed interfaces, cycle rejection and open UX:
+  `interface:input:<Name>`/`interface:output:<Name>` `.bgraph` metadata, shared metadata
+  input/output port lists, dynamic `PCG Subgraph` pins, `Subgraph Input`/`Subgraph
+  Output` nodes, nested deterministic evaluation with parameter binding, missing/
+  unconnected/unknown-type diagnostics, runtime cycle and nesting rejection, recursive
+  subgraph snapshot in worker job requests, panel double-click open/Back history and
+  interface status, plus `tests_pcg_subgraphs.odin` coverage.
 - Remaining: graph-panel authoring UI for parameter declarations/exposures; subgraph
-  assets with typed interfaces, cycle rejection and inline/open UX; control flow
-  (branch/switch/bounded loops); expanded UE5-style node catalog (object/asset, samplers,
-  filters, set ops, transforms, outputs, debug), type checking/conversion diagnostics and
+  inline expansion into the parent graph (interface pins inline and open/Back navigation
+  landed); control flow (branch/switch/bounded loops); expanded UE5-style node catalog
+  (object/asset, samplers, filters, set ops, transforms, outputs, debug), type checking/
+  conversion diagnostics and
   per-node debug/attribute views; graph editing quality-of-life (node search/categories,
   comments/regions, reroutes, copy/paste, live preview/stats, graph validation report,
   documentation/tooltips); end-to-end tests and benchmarks across graph asset, bounds,
@@ -1257,6 +1293,11 @@ Locked:
     `.min`/`.max`/`.description`); node config strings `$Name`/`${Name}` bind to resolved
     values. Bounds overrides are validated/clamped at edit and evaluation time, with unknown
     or invalid overrides reported rather than applied.
+12. Subgraph interfaces live in `.bgraph` metadata (`interface:input:<Name>` /
+    `interface:output:<Name>` with `point_set`/`object_pipeline`/`asset_type` values).
+    `PCG Subgraph` pins mirror the interface; `Subgraph Input`/`Subgraph Output` nodes
+    select ports by `Name`; worker requests carry recursively collected subgraph texts;
+    missing, unconnected, invalid-type, over-nested and cyclic subgraphs are diagnostics.
 
 Remaining:
 
@@ -1272,9 +1313,9 @@ Remaining:
    handles are needed.
 5. Per-sampler stable-ID policy and override rebasing when density/distribution/bounds
    transform changes.
-6. Whether subgraphs are separate assets only or also inline collapsed nodes; graph-panel
-   authoring UI for parameter declarations/exposures (declaration format itself is locked
-   above).
+6. Subgraph inline-expand into the parent graph (separate assets, inline interface pins
+   and open/Back navigation have landed); graph-panel authoring UI for parameter
+   declarations/exposures (declaration format itself is locked above).
 7. Renderer ghost-preview capability for alpha-blended textured ghosts beyond line/mesh
    overlay proxies.
 8. Manual-override operations that ship first and their UI selection (multi-select,
