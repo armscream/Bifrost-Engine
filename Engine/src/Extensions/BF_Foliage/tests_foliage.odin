@@ -37,6 +37,28 @@ foliage_test_bounds_ok :: proc(generation: ^Foliage_Generation) -> bool {
 }
 
 @(test)
+test_foliage_panel_defs_are_distinct :: proc(t: ^testing.T) {
+	testing.expect_value(t, len(FOLIAGE_PANEL_DEFS), FOLIAGE_PANEL_COUNT)
+	seen := [FOLIAGE_PANEL_COUNT]bool{}
+	for def, i in FOLIAGE_PANEL_DEFS {
+		kind_index := int(def.kind)
+		testing.expect(t, kind_index >= 0 && kind_index < FOLIAGE_PANEL_COUNT)
+		if kind_index >= 0 && kind_index < FOLIAGE_PANEL_COUNT {
+			testing.expect(t, !seen[kind_index], "panel kinds are unique")
+			seen[kind_index] = true
+		}
+		testing.expect(t, len(def.key) > 0 && len(def.title) > 0 && len(def.menu) > 0)
+		testing.expect(t, def.build != nil, "panel has a build callback")
+		testing.expect(t, def.min_width > 0)
+		for other in FOLIAGE_PANEL_DEFS[:i] {
+			testing.expect(t, other.key != def.key, "panel keys are unique")
+			testing.expect(t, other.title != def.title, "panel titles are unique")
+		}
+	}
+	for present in seen do testing.expect(t, present, "every panel kind is registered")
+}
+
+@(test)
 test_foliage_species_profiles_validate :: proc(t: ^testing.T) {
 	for i in 0 ..< FOLIAGE_PROFILE_COUNT {
 		profile := Foliage_Profile(i)

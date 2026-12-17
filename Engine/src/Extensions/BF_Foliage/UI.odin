@@ -14,12 +14,59 @@ import CoreEditor "../../Core/Editor"
 import CoreUI "../../Core/UI"
 
 FOLIAGE_PAD :: f32(8)
-FOLIAGE_PANEL_MIN_W :: f32(260)
 FOLIAGE_HEADER :: CoreUI.UI_WIDGET_HEADER_HEIGHT
 FOLIAGE_PREVIEW_MESH_LAYER :: u32(3)
 FOLIAGE_PREVIEW_LINE_LAYER :: u32(3)
 FOLIAGE_PREVIEW_MESH_CAP :: 180000
 FOLIAGE_PREVIEW_LINE_CAP :: 60000
+
+Foliage_Panel :: enum u8 {
+	Presets,
+	Inspector,
+	Output,
+	Diagnostics,
+}
+
+FOLIAGE_PANEL_COUNT :: 4
+
+Foliage_Panel_Def :: struct {
+	kind:       Foliage_Panel,
+	key:        string,
+	title:      string,
+	menu:       string,
+	dock:       CoreEditor.Editor_Dock,
+	default_on: bool,
+	min_width:  f32,
+	build:      CoreEditor.Editor_Tool_Build,
+}
+
+@(private)
+FOLIAGE_PANEL_DEFS := [FOLIAGE_PANEL_COUNT]Foliage_Panel_Def {
+	{
+		kind = .Presets, key = "foliage_generator",
+		title = "Foliage Generator", menu = "Foliage Generator",
+		dock = .Top, default_on = false, min_width = 260,
+		build = foliage_build_presets_panel,
+	},
+	{
+		kind = .Inspector, key = "foliage_inspector",
+		title = "Foliage Inspector", menu = "Foliage Inspector",
+		dock = .Right, default_on = false, min_width = 280,
+		build = foliage_build_inspector_panel,
+	},
+	{
+		kind = .Output, key = "foliage_output",
+		title = "Foliage Output", menu = "Foliage Output",
+		dock = .Bottom, default_on = false, min_width = 280,
+		build = foliage_build_output_panel,
+	},
+	{
+		kind = .Diagnostics, key = "foliage_diagnostics",
+		title = "Foliage Diagnostics", menu = "Foliage Diagnostics",
+		dock = .Bottom, default_on = false, min_width = 240,
+		build = foliage_build_diagnostics_panel,
+	},
+}
 
 @(private)
 FOLIAGE_SCROLL_STYLE := CoreUI.UI_Widget_Style {
@@ -114,8 +161,9 @@ FOLIAGE_SLIDER_U32 :: struct {
 
 @(private)
 FOLIAGE_EDITOR_STATE :: struct {
-	panel:      u64,
-	built:      bool,
+	panels:      [FOLIAGE_PANEL_COUNT]u64,
+	initialized: bool,
+	built:       bool,
 	species:    Foliage_Species,
 	generation: Foliage_Generation,
 	next_id:    u64,
@@ -230,9 +278,12 @@ foliage_variant_clear :: proc() {
 
 foliage_panel_visible :: proc() -> bool {
 	w := foliage_widgets()
-	if w == nil || w.get_visible == nil || FOLIAGE_EDITOR.panel == 0 do return false
-	if EXT.ui_ctx == nil do return false
-	return w.get_visible(w.instance, EXT.ui_ctx, FOLIAGE_EDITOR.panel)
+	if w == nil || w.get_visible == nil || EXT.ui_ctx == nil do return false
+	for panel in FOLIAGE_EDITOR.panels {
+		if panel == 0 do continue
+		if w.get_visible(w.instance, EXT.ui_ctx, panel) do return true
+	}
+	return false
 }
 
 @(private)
@@ -1681,7 +1732,45 @@ foliage_group_label :: proc(parent: u64, text: string) {
 	foliage_tip(label, text)
 }
 
-foliage_build_panel :: proc "c" (
+@(private)
+foliage_panel_begin :: proc(
+	kind: Foliage_Panel,
+	panel: u64,
+	ui_ctx: rawptr,
+	widgets: ^CoreUI.UI_Widget_Service,
+) {
+	EXT.ui_ctx = ui_ctx
+	EXT.widgets = widgets
+	if !FOLIAGE_EDITOR.initialized {
+		FOLIAGE_EDITOR.initialized = true
+		FOLIAGE_EDITOR.next_id = 1
+		FOLIAGE_EDITOR.species = foliage_species_default(.Tree, EXT.allocator)
+		FOLIAGE_EDITOR.next_id += 1
+		FOLIAGE_EDITOR.species.id = CoreEditor.Level_Object_ID(FOLIAGE_EDITOR.next_id)
+		FOLIAGE_EDITOR.show_preview = true
+		FOLIAGE_EDITOR.show_skeleton = false
+		FOLIAGE_EDITOR.buffers_dirty = true
+		FOLIAGE_EDITOR.validation_ok = false
+		FOLIAGE_EDITOR.float_binds = make([dynamic]FOLIAGE_SLIDER_F32, 0, 48, EXT.allocator)
+		FOLIAGE_EDITOR.uint_binds = make([dynamic]FOLIAGE_SLIDER_U32, 0, 16, EXT.allocator)
+		FOLIAGE_EDITOR.preview_mesh_verts = make([dynamic]Core.Overlay_Line_Vertex, 0, 1024, EXT.allocator)
+		FOLIAGE_EDITOR.preview_line_verts = make([dynamic]Core.Overlay_Line_Vertex, 0, 256, EXT.allocator)
+	}
+	FOLIAGE_EDITOR.panels[int(kind)] = panel
+}
+
+@(private)
+foliage_panel_column :: proc(panel: u64, key: string) -> u64 {
+	scroll := foliage_scroll(
+		panel, fmt.tprintf("foliage.%s.scroll", key),
+		{FOLIAGE_PAD, FOLIAGE_PAD, -FOLIAGE_PAD, -FOLIAGE_PAD}, &FOLIAGE_SCROLL_STYLE,
+	)
+	if scroll == 0 do return 0
+	return foliage_vbox(scroll, fmt.tprintf("foliage.%s.column", key), &FOLIAGE_COLUMN_STYLE)
+}
+
+@(private)
+foliage_build_presets_panel :: proc "c" (
 	user: rawptr,
 	panel: u64,
 	ui_ctx: rawptr,
@@ -1689,32 +1778,9 @@ foliage_build_panel :: proc "c" (
 ) {
 	context = runtime.default_context()
 	_ = user
-	EXT.ui_ctx = ui_ctx
-	EXT.widgets = widgets
-	EXT.panel = panel
-
-	foliage_ui_free()
-	FOLIAGE_EDITOR.panel = panel
-	FOLIAGE_EDITOR.next_id = 1
-	FOLIAGE_EDITOR.species = foliage_species_default(.Tree, EXT.allocator)
-	FOLIAGE_EDITOR.next_id += 1
-	FOLIAGE_EDITOR.species.id = CoreEditor.Level_Object_ID(FOLIAGE_EDITOR.next_id)
-	FOLIAGE_EDITOR.show_preview = true
-	FOLIAGE_EDITOR.show_skeleton = false
-	FOLIAGE_EDITOR.buffers_dirty = true
-	FOLIAGE_EDITOR.validation_ok = false
-	FOLIAGE_EDITOR.float_binds = make([dynamic]FOLIAGE_SLIDER_F32, 0, 48, EXT.allocator)
-	FOLIAGE_EDITOR.uint_binds = make([dynamic]FOLIAGE_SLIDER_U32, 0, 16, EXT.allocator)
-	FOLIAGE_EDITOR.preview_mesh_verts = make([dynamic]Core.Overlay_Line_Vertex, 0, 1024, EXT.allocator)
-	FOLIAGE_EDITOR.preview_line_verts = make([dynamic]Core.Overlay_Line_Vertex, 0, 256, EXT.allocator)
-
-	scroll := foliage_scroll(panel, "foliage.scroll", {FOLIAGE_PAD, FOLIAGE_PAD, -FOLIAGE_PAD, -FOLIAGE_PAD}, &FOLIAGE_SCROLL_STYLE)
-	if scroll == 0 do return
-	column := foliage_vbox(scroll, "foliage.column", &FOLIAGE_COLUMN_STYLE)
+	foliage_panel_begin(.Presets, panel, ui_ctx, widgets)
+	column := foliage_panel_column(panel, "presets")
 	if column == 0 do return
-
-	FOLIAGE_EDITOR.status_label = foliage_label(column, "foliage.status", "Foliage: initializing", &FOLIAGE_NOTE_STYLE)
-	FOLIAGE_EDITOR.diag_label = foliage_label(column, "foliage.diagnostics", "", &FOLIAGE_NOTE_STYLE)
 
 	foliage_group_label(column, "Species Preset")
 	FOLIAGE_EDITOR.library_combo = foliage_combo(column, "foliage.library", &FOLIAGE_CONTROL_STYLE, nil, -1)
@@ -1724,16 +1790,33 @@ foliage_build_panel :: proc "c" (
 	foliage_button(row, "foliage.duplicate", "Duplicate", &FOLIAGE_CONTROL_STYLE, foliage_duplicate_pressed)
 	foliage_button(row, "foliage.save", "Save", &FOLIAGE_CONTROL_STYLE, foliage_save_pressed)
 	foliage_button(row, "foliage.delete", "Delete", &FOLIAGE_CONTROL_STYLE, foliage_delete_pressed)
-	row = foliage_hbox(column, "foliage.export.row", &FOLIAGE_ROW_STYLE)
-	foliage_button(row, "foliage.randomize", "Randomize Seed", &FOLIAGE_CONTROL_STYLE, foliage_randomize_pressed)
-	foliage_button(row, "foliage.bake", "Bake Model", &FOLIAGE_CONTROL_STYLE, foliage_bake_pressed)
-	row = foliage_hbox(column, "foliage.bake.cancel.row", &FOLIAGE_ROW_STYLE)
-	cancel_bake := foliage_button(row, "foliage.bake_cancel", "Cancel Bake", &FOLIAGE_CONTROL_STYLE, foliage_bake_cancel_pressed)
-	foliage_tip(cancel_bake, "Cancels a running foliage bake job and discards its result.")
-
 	FOLIAGE_EDITOR.species_name_box = foliage_labeled_text(column, "name", "Species name", FOLIAGE_EDITOR.species.name, 128)
 	FOLIAGE_EDITOR.output_name_box = foliage_labeled_text(column, "output_name", "Model name", FOLIAGE_EDITOR.species.output.name, 128)
 	FOLIAGE_EDITOR.seed_box = foliage_labeled_text(column, "seed", "Seed", "1337", 64)
+	row = foliage_hbox(column, "foliage.seed.row", &FOLIAGE_ROW_STYLE)
+	foliage_button(row, "foliage.randomize", "Randomize Seed", &FOLIAGE_CONTROL_STYLE, foliage_randomize_pressed)
+
+	foliage_label(column, "foliage.profile.label", "Profile", &FOLIAGE_LABEL_STYLE)
+	profile_items := make([]CoreUI.UI_Widget_String, FOLIAGE_PROFILE_COUNT, context.temp_allocator)
+	foliage_combo_items(FOLIAGE_PROFILE_NAMES[:], profile_items)
+	FOLIAGE_EDITOR.profile_combo = foliage_combo(
+		column, "foliage.profile", &FOLIAGE_CONTROL_STYLE, profile_items, i32(FOLIAGE_EDITOR.species.generator),
+	)
+	FOLIAGE_EDITOR.profile_last = i32(FOLIAGE_EDITOR.species.generator)
+}
+
+@(private)
+foliage_build_inspector_panel :: proc "c" (
+	user: rawptr,
+	panel: u64,
+	ui_ctx: rawptr,
+	widgets: ^CoreUI.UI_Widget_Service,
+) {
+	context = runtime.default_context()
+	_ = user
+	foliage_panel_begin(.Inspector, panel, ui_ctx, widgets)
+	column := foliage_panel_column(panel, "inspector")
+	if column == 0 do return
 
 	foliage_group_label(column, "Variants")
 	foliage_uint_slider_row(
@@ -1787,56 +1870,6 @@ foliage_build_panel :: proc "c" (
 		}
 	}
 
-	foliage_label(column, "foliage.profile.label", "Profile", &FOLIAGE_LABEL_STYLE)
-	profile_items := make([]CoreUI.UI_Widget_String, FOLIAGE_PROFILE_COUNT, context.temp_allocator)
-	foliage_combo_items(FOLIAGE_PROFILE_NAMES[:], profile_items)
-	FOLIAGE_EDITOR.profile_combo = foliage_combo(
-		column, "foliage.profile", &FOLIAGE_CONTROL_STYLE, profile_items, i32(FOLIAGE_EDITOR.species.generator),
-	)
-	FOLIAGE_EDITOR.profile_last = i32(FOLIAGE_EDITOR.species.generator)
-
-	foliage_label(column, "foliage.leaf_rep.label", "Foliage representation", &FOLIAGE_LABEL_STYLE)
-	leaf_items := make([]CoreUI.UI_Widget_String, len(FOLIAGE_LEAF_REP_NAMES), context.temp_allocator)
-	foliage_combo_items(FOLIAGE_LEAF_REP_NAMES[:], leaf_items)
-	FOLIAGE_EDITOR.leaf_rep_combo = foliage_combo(
-		column, "foliage.leaf_rep", &FOLIAGE_CONTROL_STYLE, leaf_items, i32(FOLIAGE_EDITOR.species.foliage.representation),
-	)
-	FOLIAGE_EDITOR.leaf_rep_last = i32(FOLIAGE_EDITOR.species.foliage.representation)
-
-	foliage_label(column, "foliage.output_kind.label", "Output", &FOLIAGE_LABEL_STYLE)
-	output_items := make([]CoreUI.UI_Widget_String, len(FOLIAGE_OUTPUT_KIND_NAMES), context.temp_allocator)
-	foliage_combo_items(FOLIAGE_OUTPUT_KIND_NAMES[:], output_items)
-	FOLIAGE_EDITOR.output_kind_combo = foliage_combo(
-		column, "foliage.output_kind", &FOLIAGE_CONTROL_STYLE, output_items, i32(FOLIAGE_EDITOR.species.output.kind),
-	)
-	FOLIAGE_EDITOR.output_kind_last = i32(FOLIAGE_EDITOR.species.output.kind)
-
-	FOLIAGE_EDITOR.preview_check = foliage_check(column, "foliage.preview", "Foliage editor viewport", &FOLIAGE_CHECK_STYLE, true)
-	foliage_tip(FOLIAGE_EDITOR.preview_check, "Switches the main viewport to the dedicated map-free foliage viewport with a ground plane and close-up framing while this tool is visible; exiting restores the level view and camera.")
-	FOLIAGE_EDITOR.skeleton_check = foliage_check(column, "foliage.skeleton", "Show skeleton lines", &FOLIAGE_CHECK_STYLE, false)
-	foliage_tip(FOLIAGE_EDITOR.skeleton_check, "Draws the generated branch skeleton on overlay line layer 3.")
-	camera_row := foliage_hbox(column, "foliage.camera.row", &FOLIAGE_ROW_STYLE)
-	foliage_button(camera_row, "foliage.reframe", "Reframe Camera", &FOLIAGE_CONTROL_STYLE, foliage_reframe_pressed)
-	foliage_tip(camera_row, "Frames the species close up again on the foliage ground plane.")
-	FOLIAGE_EDITOR.roots_check = foliage_check(column, "foliage.roots", "Exposed roots", &FOLIAGE_CHECK_STYLE, FOLIAGE_EDITOR.species.roots.enabled)
-	FOLIAGE_EDITOR.write_lods_check = foliage_check(column, "foliage.write_lods", "Write LOD chain", &FOLIAGE_CHECK_STYLE, FOLIAGE_EDITOR.species.output.write_lods)
-
-	foliage_label(column, "foliage.preview_lod.label", "Preview LOD", &FOLIAGE_LABEL_STYLE)
-	lod_names := [FOLIAGE_MAX_LODS]string{"LOD 0", "LOD 1", "LOD 2", "LOD 3"}
-	lod_items := make([]CoreUI.UI_Widget_String, FOLIAGE_MAX_LODS, context.temp_allocator)
-	foliage_combo_items(lod_names[:], lod_items)
-	FOLIAGE_EDITOR.preview_lod_combo = foliage_combo(column, "foliage.preview_lod", &FOLIAGE_CONTROL_STYLE, lod_items, 0)
-	FOLIAGE_EDITOR.preview_lod_last = 0
-	FOLIAGE_EDITOR.preview_lod = 0
-
-	foliage_group_label(column, "Output Parts")
-	FOLIAGE_EDITOR.parts_split_check = foliage_check(column, "foliage.parts_split", "Separate trunk/branch meshes", &FOLIAGE_CHECK_STYLE, FOLIAGE_EDITOR.species.parts.separate_trunk_branches)
-	foliage_tip(FOLIAGE_EDITOR.parts_split_check, "Cooks the trunk (including roots) and branches (including leaves) as separate reusable assets instead of one combined mesh.")
-	FOLIAGE_EDITOR.trunk_reuse_box = foliage_labeled_text(column, "trunk_reuse", "Trunk reuse", FOLIAGE_EDITOR.species.parts.trunk_reuse.source, 192)
-	foliage_tip(FOLIAGE_EDITOR.trunk_reuse_box, "Optional asset-root-relative baked trunk asset to reuse instead of regenerating it.")
-	FOLIAGE_EDITOR.branch_reuse_box = foliage_labeled_text(column, "branch_reuse", "Branch reuse", FOLIAGE_EDITOR.species.parts.branch_reuse.source, 192)
-	foliage_tip(FOLIAGE_EDITOR.branch_reuse_box, "Optional asset-root-relative baked branch asset to reuse instead of regenerating it.")
-
 	foliage_group_label(column, "Trunk")
 	foliage_centered_slider_row(column, "trunk_height", "Height", CoreUI.UI_Slider_Opts{min = 0.1, max = 30, value = FOLIAGE_EDITOR.species.trunk.height, step = 0.05}, "%.2f m", &FOLIAGE_EDITOR.species.trunk.height)
 	foliage_centered_slider_row(column, "trunk_radius", "Radius", CoreUI.UI_Slider_Opts{min = 0.005, max = 1, value = FOLIAGE_EDITOR.species.trunk.radius, step = 0.005}, "%.3f m", &FOLIAGE_EDITOR.species.trunk.radius)
@@ -1848,6 +1881,7 @@ foliage_build_panel :: proc "c" (
 	foliage_uint_slider_row(column, "trunk_stems", "Stems", CoreUI.UI_Slider_Opts{min = 1, max = 20, value = f32(FOLIAGE_EDITOR.species.trunk.stem_count), step = 1}, "%.0f", &FOLIAGE_EDITOR.species.trunk.stem_count)
 
 	foliage_group_label(column, "Roots")
+	FOLIAGE_EDITOR.roots_check = foliage_check(column, "foliage.roots", "Exposed roots", &FOLIAGE_CHECK_STYLE, FOLIAGE_EDITOR.species.roots.enabled)
 	foliage_centered_slider_row(column, "root_length", "Length", CoreUI.UI_Slider_Opts{min = 0, max = 10, value = FOLIAGE_EDITOR.species.roots.length, step = 0.05}, "%.2f m", &FOLIAGE_EDITOR.species.roots.length)
 	foliage_centered_slider_row(column, "root_radius", "Radius", CoreUI.UI_Slider_Opts{min = 0.001, max = 0.5, value = FOLIAGE_EDITOR.species.roots.radius, step = 0.002}, "%.3f m", &FOLIAGE_EDITOR.species.roots.radius)
 	foliage_centered_slider_row(column, "root_flare", "Flare", CoreUI.UI_Slider_Opts{min = 0, max = 1, value = FOLIAGE_EDITOR.species.roots.flare, step = 0.01}, "%.2f", &FOLIAGE_EDITOR.species.roots.flare)
@@ -1877,6 +1911,61 @@ foliage_build_panel :: proc "c" (
 	foliage_centered_slider_row(column, "leaf_color_r", "Leaf colour R", CoreUI.UI_Slider_Opts{min = 0, max = 1, value = FOLIAGE_EDITOR.species.foliage.color[0], step = 0.01}, "%.2f", &FOLIAGE_EDITOR.species.foliage.color[0])
 	foliage_centered_slider_row(column, "leaf_color_g", "Leaf colour G", CoreUI.UI_Slider_Opts{min = 0, max = 1, value = FOLIAGE_EDITOR.species.foliage.color[1], step = 0.01}, "%.2f", &FOLIAGE_EDITOR.species.foliage.color[1])
 	foliage_centered_slider_row(column, "leaf_color_b", "Leaf colour B", CoreUI.UI_Slider_Opts{min = 0, max = 1, value = FOLIAGE_EDITOR.species.foliage.color[2], step = 0.01}, "%.2f", &FOLIAGE_EDITOR.species.foliage.color[2])
+}
+
+@(private)
+foliage_build_output_panel :: proc "c" (
+	user: rawptr,
+	panel: u64,
+	ui_ctx: rawptr,
+	widgets: ^CoreUI.UI_Widget_Service,
+) {
+	context = runtime.default_context()
+	_ = user
+	foliage_panel_begin(.Output, panel, ui_ctx, widgets)
+	column := foliage_panel_column(panel, "output")
+	if column == 0 do return
+
+	foliage_group_label(column, "Output")
+	foliage_label(column, "foliage.leaf_rep.label", "Foliage representation", &FOLIAGE_LABEL_STYLE)
+	leaf_items := make([]CoreUI.UI_Widget_String, len(FOLIAGE_LEAF_REP_NAMES), context.temp_allocator)
+	foliage_combo_items(FOLIAGE_LEAF_REP_NAMES[:], leaf_items)
+	FOLIAGE_EDITOR.leaf_rep_combo = foliage_combo(
+		column, "foliage.leaf_rep", &FOLIAGE_CONTROL_STYLE, leaf_items, i32(FOLIAGE_EDITOR.species.foliage.representation),
+	)
+	FOLIAGE_EDITOR.leaf_rep_last = i32(FOLIAGE_EDITOR.species.foliage.representation)
+	foliage_label(column, "foliage.output_kind.label", "Output", &FOLIAGE_LABEL_STYLE)
+	output_items := make([]CoreUI.UI_Widget_String, len(FOLIAGE_OUTPUT_KIND_NAMES), context.temp_allocator)
+	foliage_combo_items(FOLIAGE_OUTPUT_KIND_NAMES[:], output_items)
+	FOLIAGE_EDITOR.output_kind_combo = foliage_combo(
+		column, "foliage.output_kind", &FOLIAGE_CONTROL_STYLE, output_items, i32(FOLIAGE_EDITOR.species.output.kind),
+	)
+	FOLIAGE_EDITOR.output_kind_last = i32(FOLIAGE_EDITOR.species.output.kind)
+	FOLIAGE_EDITOR.write_lods_check = foliage_check(column, "foliage.write_lods", "Write LOD chain", &FOLIAGE_CHECK_STYLE, FOLIAGE_EDITOR.species.output.write_lods)
+
+	foliage_group_label(column, "Viewport")
+	FOLIAGE_EDITOR.preview_check = foliage_check(column, "foliage.preview", "Foliage editor viewport", &FOLIAGE_CHECK_STYLE, FOLIAGE_EDITOR.show_preview)
+	foliage_tip(FOLIAGE_EDITOR.preview_check, "Switches the main viewport to the dedicated map-free foliage viewport with a ground plane and close-up framing while this panel is visible; exiting restores the level view and camera.")
+	FOLIAGE_EDITOR.skeleton_check = foliage_check(column, "foliage.skeleton", "Show skeleton lines", &FOLIAGE_CHECK_STYLE, FOLIAGE_EDITOR.show_skeleton)
+	foliage_tip(FOLIAGE_EDITOR.skeleton_check, "Draws the generated branch skeleton on overlay line layer 3.")
+	camera_row := foliage_hbox(column, "foliage.camera.row", &FOLIAGE_ROW_STYLE)
+	foliage_button(camera_row, "foliage.reframe", "Reframe Camera", &FOLIAGE_CONTROL_STYLE, foliage_reframe_pressed)
+	foliage_tip(camera_row, "Frames the species close up again on the foliage ground plane.")
+	foliage_label(column, "foliage.preview_lod.label", "Preview LOD", &FOLIAGE_LABEL_STYLE)
+	lod_names := [FOLIAGE_MAX_LODS]string{"LOD 0", "LOD 1", "LOD 2", "LOD 3"}
+	lod_items := make([]CoreUI.UI_Widget_String, FOLIAGE_MAX_LODS, context.temp_allocator)
+	foliage_combo_items(lod_names[:], lod_items)
+	FOLIAGE_EDITOR.preview_lod_combo = foliage_combo(column, "foliage.preview_lod", &FOLIAGE_CONTROL_STYLE, lod_items, 0)
+	FOLIAGE_EDITOR.preview_lod_last = 0
+	FOLIAGE_EDITOR.preview_lod = 0
+
+	foliage_group_label(column, "Output Parts")
+	FOLIAGE_EDITOR.parts_split_check = foliage_check(column, "foliage.parts_split", "Separate trunk/branch meshes", &FOLIAGE_CHECK_STYLE, FOLIAGE_EDITOR.species.parts.separate_trunk_branches)
+	foliage_tip(FOLIAGE_EDITOR.parts_split_check, "Cooks the trunk (including roots) and branches (including leaves) as separate reusable assets instead of one combined mesh.")
+	FOLIAGE_EDITOR.trunk_reuse_box = foliage_labeled_text(column, "trunk_reuse", "Trunk reuse", FOLIAGE_EDITOR.species.parts.trunk_reuse.source, 192)
+	foliage_tip(FOLIAGE_EDITOR.trunk_reuse_box, "Optional asset-root-relative baked trunk asset to reuse instead of regenerating it.")
+	FOLIAGE_EDITOR.branch_reuse_box = foliage_labeled_text(column, "branch_reuse", "Branch reuse", FOLIAGE_EDITOR.species.parts.branch_reuse.source, 192)
+	foliage_tip(FOLIAGE_EDITOR.branch_reuse_box, "Optional asset-root-relative baked branch asset to reuse instead of regenerating it.")
 
 	foliage_group_label(column, "LOD and Skeleton")
 	foliage_uint_slider_row(column, "lod_count", "LOD count", CoreUI.UI_Slider_Opts{min = 1, max = 4, value = f32(FOLIAGE_EDITOR.species.lod.count), step = 1}, "%.0f", &FOLIAGE_EDITOR.species.lod.count)
@@ -1886,6 +1975,34 @@ foliage_build_panel :: proc "c" (
 	foliage_uint_slider_row(column, "bone_limit", "Bone limit", CoreUI.UI_Slider_Opts{min = 1, max = 255, value = f32(FOLIAGE_EDITOR.species.animation.bone_limit), step = 1}, "%.0f", &FOLIAGE_EDITOR.species.animation.bone_limit)
 	foliage_centered_slider_row(column, "sway_amplitude", "Sway amplitude", CoreUI.UI_Slider_Opts{min = 0, max = 1, value = FOLIAGE_EDITOR.species.animation.sway_amplitude, step = 0.01}, "%.2f", &FOLIAGE_EDITOR.species.animation.sway_amplitude)
 
+	foliage_group_label(column, "Export")
+	row := foliage_hbox(column, "foliage.export.row", &FOLIAGE_ROW_STYLE)
+	foliage_button(row, "foliage.bake", "Bake Model", &FOLIAGE_CONTROL_STYLE, foliage_bake_pressed)
+	row = foliage_hbox(column, "foliage.bake.cancel.row", &FOLIAGE_ROW_STYLE)
+	cancel_bake := foliage_button(row, "foliage.bake_cancel", "Cancel Bake", &FOLIAGE_CONTROL_STYLE, foliage_bake_cancel_pressed)
+	foliage_tip(cancel_bake, "Cancels a running foliage bake job and discards its result.")
+}
+
+@(private)
+foliage_build_diagnostics_panel :: proc "c" (
+	user: rawptr,
+	panel: u64,
+	ui_ctx: rawptr,
+	widgets: ^CoreUI.UI_Widget_Service,
+) {
+	context = runtime.default_context()
+	_ = user
+	foliage_panel_begin(.Diagnostics, panel, ui_ctx, widgets)
+	column := foliage_panel_column(panel, "diagnostics")
+	if column == 0 do return
+
+	foliage_group_label(column, "Diagnostics")
+	FOLIAGE_EDITOR.status_label = foliage_label(column, "foliage.status", "Foliage: initializing", &FOLIAGE_NOTE_STYLE)
+	FOLIAGE_EDITOR.diag_label = foliage_label(column, "foliage.diagnostics", "", &FOLIAGE_NOTE_STYLE)
+}
+
+foliage_panels_ready :: proc() {
+	if !FOLIAGE_EDITOR.initialized do return
 	foliage_refresh_library()
 	foliage_controls_from_species()
 	FOLIAGE_EDITOR.built = true

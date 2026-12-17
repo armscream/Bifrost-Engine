@@ -5,10 +5,21 @@
 **Owner:** new `Engine/src/Extensions/BF_Foliage` extension
 **Consumes:** `BF_Editor`, `BF_UI`/CalcUI, `BF_GPU`, BF_DAG external jobs
 **Status:** current as of 2026-12-16. Phases 0–7 core path, the dedicated foliage
-editor viewport, split trunk/branch output, variant comparison with parameter locks,
-`.bspecies` schema v2 migration, and cancellable background generation/bake jobs
-are landed; remaining work is listed below.
+editor viewport, docked multi-panel workspace, split trunk/branch output, variant
+comparison with parameter locks, `.bspecies` schema v2 migration, and cancellable
+background generation/bake jobs are landed; remaining work is listed below.
 **Revised (2026-12-16):** SpeedTree Modeler-style UX: a dedicated foliage editor viewport mode (close-up framing, ground plane, restores the previous level view on exit) and a toggle for separate trunk/branch meshes that variations can reuse.
+**Landed (2026-12-16):** docked foliage panel workspace in `BF_Foliage`.
+- The monolithic panel is split into four dockable editor tools registered from one
+data-driven panel table: `Foliage Generator` (species library, names/seed, profile;
+`.Top`), `Foliage Inspector` (variants/locks and generation parameters; `.Right`),
+`Foliage Output` (output/leaf representation, viewport/skeleton controls, preview
+LOD, split/reuse, LOD/animation settings, bake/cancel; `.Bottom`), and
+`Foliage Diagnostics` (generation status and validation diagnostics; `.Bottom`).
+- All panels share the existing `FOLIAGE_EDITOR` state and widget bindings and are
+built from a single initialization path; the dedicated viewport mode is active when
+any foliage panel is visible and exits when all of them are hidden. Headless test
+guards distinct panel kinds, keys, titles, build callbacks and minimum widths.
 **Landed (2026-12-16):** cancellable background generation/bake jobs and generation
 metrics in `BF_Foliage`.
 - `Job.odin` adds a `BF_Foliage.JobStep` system (Update stage, editor domain) and two
@@ -433,6 +444,11 @@ Use the editor extension tool API and CalcUI widgets:
 - Output panel: combined vs separate trunk/branch mesh toggle, trunk/branch reuse slots,
   static/skeletal toggle and bake/export actions.
 - Generation diagnostics: label/terminal output.
+- Landed layout: `Foliage Generator` (presets/profile/names), `Foliage Inspector`
+  (variants/locks and growth parameters), `Foliage Output` (output, viewport, LOD and
+  bake controls) and `Foliage Diagnostics` are separate dockable editor tools;
+  all are optional Tools-menu panels and viewport mode follows any visible foliage
+  panel.
 - Variant/seed comparison: combo + buttons + preview.
 - Output/LOD settings: combo/check/slider rows.
 - Socket/modular view: future.
@@ -583,7 +599,7 @@ counts, generation time and LOD behavior.
 - [done] Tool panel registration and local UI wrappers.
 - [done] Dedicated foliage editor viewport mode: switch the main viewport, ground plane, close-up
   framing, and restore previous level view/camera on exit.
-- SpeedTree Modeler-style layout with the viewport dominant and docked panels.
+- [done] SpeedTree Modeler-style layout with the viewport dominant and docked panels.
 - [done] Species preset library, inspector and diagnostics.
 - [done] Seed/variant comparison and locked parameters.
 - [done] Combined vs separate trunk/branch mesh toggle and variation reuse slots.

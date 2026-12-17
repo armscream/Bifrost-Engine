@@ -96,14 +96,12 @@ EXT_STATE :: struct {
 	renderer:  ^Core.Renderer_Service_ABI,
 	ep:        ^CoreEditor.Editor_Extension_Point,
 	ui_ctx:    rawptr,
-	panel:     u64,
 	built:     bool,
-	handle:    u64,
+	handles:   [FOLIAGE_PANEL_COUNT]u64,
 }
 
 EXT := EXT_STATE{}
 
-FOLIAGE_TOOL_KEY :: "foliage_generator"
 
 module_load :: proc(ctx: ^Core.Lib_Context) -> bool {
 	_ = ctx
@@ -161,13 +159,20 @@ module_register :: proc(ctx: ^Core.Lib_Context) -> bool {
 module_activate :: proc(ctx: ^Core.Lib_Context) -> bool {
 	_ = ctx
 	if EXT.ep == nil do return true
-	EXT.handle = foliage_add_tool(
-		FOLIAGE_TOOL_KEY, "Foliage Generator", "Foliage Generator", .Top, false,
-		FOLIAGE_PANEL_MIN_W, foliage_build_panel,
-	)
-	if EXT.handle == 0 {
-		log.warn("[BF_Foliage] failed to register the Foliage Generator panel")
+	registered := 0
+	for def, i in FOLIAGE_PANEL_DEFS {
+		handle := foliage_add_tool(
+			def.key, def.title, def.menu, def.dock, def.default_on,
+			def.min_width, def.build,
+		)
+		EXT.handles[i] = handle
+		if handle == 0 {
+			log.warnf("[BF_Foliage] failed to register the %s panel", def.title)
+			continue
+		}
+		registered += 1
 	}
+	if registered > 0 do foliage_panels_ready()
 	return true
 }
 
