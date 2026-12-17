@@ -1056,8 +1056,12 @@ Every node should report why it dropped or rejected input.
 
 - [done] Point/attribute storage, terrain/spline inputs, sampling/filter/transform nodes,
   bounds and density visualization basics.
-- Remaining: spatial index/tiling for spacing/cluster, 3D volume inputs, surface/mesh
-  sampling, set operations, attribute schema/inspector, expanded samplers and filters.
+- Done in Phase 14: bounding-box `Volume Grid` sampling, `Level Sockets` sampler,
+  `Merge Points`/`Difference`/`Intersect` set operations, `Density Filter`,
+  `Transform Points`, `Project to Terrain` and explicit point-set/object-pipeline
+  conversion nodes.
+- Remaining: spatial index/tiling for spacing/cluster, mesh/surface sampling, attribute
+  schema/inspector, remaining samplers/filters.
 
 ### Phase 3 — Generator records and preview [landed v1, evolving to bounds]
 
@@ -1192,7 +1196,7 @@ Every node should report why it dropped or rejected input.
   override authoring UI; full socket compatibility/occupancy and modular assembly; graph
   panel per-pipeline inspector beyond ghost stats.
 
-### Phase 14 — UE5 graph UX parity and node catalog expansion [in progress, parameters and subgraphs landed]
+### Phase 14 — UE5 graph UX parity and node catalog expansion [in progress, parameters, subgraphs and node library landed]
 
 - [done] Graph/user parameters: `.bgraph` metadata declarations (`parameter:Name` default
   plus optional `.min`/`.max`/`.description`), `$Name`/`${Name}` node config binding during
@@ -1209,15 +1213,27 @@ Every node should report why it dropped or rejected input.
   unconnected/unknown-type diagnostics, runtime cycle and nesting rejection, recursive
   subgraph snapshot in worker job requests, panel double-click open/Back history and
   interface status, plus `tests_pcg_subgraphs.odin` coverage.
+- [done] Expanded node catalog, graph validation and node debug stats:
+  `PCG_Node_Library.odin` adds `Volume Grid`, `Level Sockets`, `Merge Points` (stable-ID
+  dedup), `Difference`/`Intersect` (spatial proximity), `Density Filter`,
+  `Transform Points` (offset/rotation/scale/density), `Project to Terrain` (offset/align),
+  explicit `To Point Set`/`To Object Pipeline` conversions and `Debug Tag`.
+  `PCG_Validation.odin` adds pure graph validation (unknown node types/parameters,
+  unconnected required inputs, pin type mismatches, missing/duplicate outputs, cycles,
+  unreachable nodes, subgraph output roots) with a graph-panel Validate toolbar action
+  and log summary; evaluation rejects mismatched wire types before running. Previews
+  persist per-node evaluation stats/diagnostics, the bounds panel shows node debug text
+  and the graph inspector exposes a Node Stats action. Tests cover catalog registration,
+  sampler/set/filter/transform/conversion/debug determinism, validation rules/types and
+  preview debug round-trip.
 - Remaining: graph-panel authoring UI for parameter declarations/exposures; subgraph
   inline expansion into the parent graph (interface pins inline and open/Back navigation
-  landed); control flow (branch/switch/bounded loops); expanded UE5-style node catalog
-  (object/asset, samplers, filters, set ops, transforms, outputs, debug), type checking/
-  conversion diagnostics and
-  per-node debug/attribute views; graph editing quality-of-life (node search/categories,
-  comments/regions, reroutes, copy/paste, live preview/stats, graph validation report,
-  documentation/tooltips); end-to-end tests and benchmarks across graph asset, bounds,
-  ghost, splat route, variation and commit/bake workflows.
+  landed); control flow (branch/switch/bounded loops); remaining node catalog gaps
+  (remaining samplers/filters/transforms/outputs); point attribute schema/inspector and
+  per-node attribute views; graph editing quality-of-life (full validation report panel,
+  documentation/tooltips, live preview surfacing beyond node stats); end-to-end tests and
+  benchmarks across graph asset, bounds, ghost, splat route, variation and commit/bake
+  workflows.
 
 ## 14. Acceptance criteria
 
