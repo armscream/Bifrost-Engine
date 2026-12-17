@@ -62,14 +62,30 @@ and parameter hashes drive re-evaluation of all referencing bounds on graph chan
 and migration, placement/duplication/undo, graph-change re-evaluation, metadata/subgraph/
 dependency/cycle handling, asset registration, browser kind/filter/thumbnail.
 
-Remaining relative to this plan: Phase 11 preview ghosts (spacing guides and applied-output
-ghost) are not implemented; the Splat Filter still accepts one layer on a point set rather
-than a multi-layer/base-wildcard route on an object pipeline; there is no Asset Type input
-node, variation-rule graph domain, or foliage/socket constraint contract in PCG; PCG graph
-parameters are persisted and hashed but have no exposed editing UI; bounds multi-select is
-limited to the selected record; some bounds shapes derive extent from existing spline/
-terrain inputs rather than dedicated editing handles; there is no socket authoring data
-model/catalog (only runtime named sockets); and there is no batched runtime instance source.
+Remaining relative to this plan: Phase 12 multi-layer/base-wildcard splat routing (the
+Splat Filter still accepts one layer on a point set); Phase 13 Asset Type inputs, variation
+rules and the foliage/socket constraint contract; Phase 14 graph parameter editing UI,
+subgraphs/control flow and the wider node catalog; debug density heatmap/attribute
+inspector and an alpha-blended renderer ghost path remain; bounds multi-select is limited
+to the selected record; some bounds shapes derive extent from existing spline/terrain
+inputs rather than dedicated editing handles; there is no socket authoring data
+model/catalog (only runtime named sockets); and there is no batched runtime instance
+source.
+
+**Landed (2026-12-16, Phase 11):** ghost previews now build separate transient per-bounds
+ghost state in `PCG_Ghosts.odin` with bounds shape lines (box/sphere/capsule/spline/terrain
+region), sampler spacing guides from evaluation sampler metadata (grid lattice,
+scatter/spacing discs, spline ticks), and applied-output ghosts tinted by pipeline/splat
+layer with deterministic subsampling, bounds clipping, rejected-point crosses and
+per-pipeline/layer stats. Evaluation records rejected points (height/slope/splat/spacing/
+probability), sampler hints and per-point splat layer/pipeline tags. Ghosts rebuild on
+result install, flag toggles and live bounds drags, mark stale while jobs/debounced edits
+run, keep the last completed preview and ghost during async evaluation, debounce drag
+re-evaluation, enforce overlay/mesh budgets, and clear on preview disable/delete/document
+reset. The PCG section exposes per-bounds Bounds/Spacing/Applied/Excluded/Density/Splat
+Mask toggles, Show all ghost bounds and a ghost stats readout. Tests cover ghost content/
+flags, clipping/rejections, pipeline/layer tints, budgets/determinism, no committed or
+preview mutation, drag/debounce and cleanup.
 
 **Landed (2026-12-14):** the shared foundations this plan depends on — the editor-only
 `.blevel` sidecar, `Core.Level_Object_ID` and the `Level_Service_ABI` terrain queries, the
@@ -122,7 +138,7 @@ not yet exist.
 | Graph assets | `Core.Asset_Type.PCG_Graph` and `UI_Asset_Kind.PCG_Graph` exist; `.bgraph` `kind="PCG"` files parse shared metadata (version, name, description, source hash, node count, subgraphs, dependencies), register in the asset DB with combined hash/refs and cycle rejection, and are classified/thumbnailed/filtered by `BF_Editor`. Generators persist `graph_asset` plus path fallback. | Add parameter exposure/editing UI and graph metadata inspector on top of this asset type. |
 | PCG kernel | Landed in `PCG.odin`: deterministic point evaluation, point-set registry, typed heavy pins, per-node stats/diagnostics, 11 node types (Terrain Grid, Spline Points, Height/Slope/Splat filters, Random Transform, Scatter, Spacing/Probability filters, Asset Selection, PCG Output), bounded point counts and commit caps. | Extend this kernel; do not restart it. Add object-pipeline and asset-type pin domains, multi-layer splat routing, the wider UE5-style node catalog, user parameters, subgraphs and control flow. |
 | PCG authoring records | Landed in `.blevel` sections 11/12/17/23: bounds records with `graph_asset`/`graph_path`, shapes (Box/Sphere/Capsule/Spline/Terrain Region), local bounds + transform, seed, parameters, output policy, overrides and stable-ID/entity mappings. Legacy flat generator records migrate on load. | Keep the persistence and reconciliation machinery; add exposed parameter editing UI and dedicated spline/terrain-region handles. |
-| PCG preview | Landed previews draw points, bounds and marker meshes on overlay layers 2/2; no spacing lattice/disc ghost and no ghost of the actual applied assets/variations. | Add dedicated spacing and applied-output ghost modes, per-bounds and per-pipeline filtering, with strict overlay budgets and never touching committed output. |
+| PCG preview | Phase 11 ghosts build bounds, spacing (grid/discs/spline ticks) and applied-output (pipeline/layer-tinted markers, clipped/rejected marks) buffers per bounds on overlay layers 2/2 with budgets, toggles, stale handling and cleanup; no density heatmap/attribute inspector or textured renderer ghost yet. | Add debug density/attribute views and an optional renderer ghost path; keep all previews non-destructive and bounded. |
 | Level document | `BF_MapDB` `.bmap` plus editor-only `.blevel` sidecar (terrain, regions, splat, brushes, splines, PCG, prefabs, decals). `Map_DB_Service_ABI` exposes entity transforms and component/system records. | PCG bounds/instances and graph overrides persist in `.blevel`; commit spawns MapDB entities with `asset_id`/`asset_source`. |
 | Terrain | Multi-region heightfields, tiled/paged generation, deformation deltas, splat-layer-id map with names and reserved base layer `0`, physics collider. `Core.Level_Service_ABI` exposes height/normal/splat queries. | Sample terrain directly inside `BF_Editor_Level`. Splat routing reads layer ids and layer names from the same snapshot; base layer means unpainted/any. |
 | Splines | Landed `Spline.odin` model and `.blevel` section 10; PCG has a Spline Points sampler and one spline input binding. | Expand spline sampling/frames/workflows; add spline bounds/volume routing after the existing model. |
@@ -446,7 +462,9 @@ PCG_Ghost_State :: struct {
 
 Ghost buffers are separate from committed entities and from the final preview point result;
 they are rebuilt when the bounds, graph, inputs or splat revision changes, and cleared when
-the bounds is hidden/deselected as configured.
+the bounds is hidden/deselected as configured. Landed in `PCG_Ghosts.odin`
+(`LEVEL_PCG_GHOST`/`LEVEL_PCG_GHOST_STATS`) with bounded line/mesh buffers and debounced
+stale-result handling.
 
 ### Generator records
 
@@ -997,9 +1015,8 @@ Every node should report why it dropped or rejected input.
 - [done] Merged Hierarchy rows and PCG details panel basics.
 - [done] Parameter overrides/selection, line/mesh preview layers, `EDITOR_ACCESS_LEVEL_PCG`
   ordering and per-generator `Editor_Job` gating, status/source-hash tracking.
-- Remaining: migrate records to PCG bounds objects with shapes/transforms/gizmo/drag-drop;
-  add spacing/applied ghost previews and debug modes (§7); multi-bounds selection/duplicate
-  actions.
+- Remaining: debug density heatmap/attribute inspector (§7); multi-bounds parameter
+  copy/paste; dedicated spline/terrain-region bounds handles.
 
 ### Phase 4 — Distribution and bounded commit [landed v1]
 
@@ -1066,16 +1083,22 @@ Every node should report why it dropped or rejected input.
   beyond the active record; dedicated handles for spline/terrain-region bounds (extent is
   derived from the existing spline/terrain input).
 
-### Phase 11 — Ghost previews (spacing and applied output)
+### Phase 11 — Ghost previews (spacing and applied output) [landed v1]
 
-- Implement ghost state/overlay assembly on PCG layers with bounds ghost, spacing guides
-  (grid/lattice, min-spacing discs, spline ticks from sampler metadata) and applied-output
-  ghost (variation/asset placements, splat/pipeline tint, excluded/clipped/rejected marks).
-- Add interactive debounced updates during bounds drag/scale and graph/parameter edits,
-  stale-result handling, overlay budgets/subsampling, ghost toggles/eye and cleanup.
-- Keep ghosts strictly separate from committed entities; add tests for ghost content,
-  bounds clipping, pipeline/layer coloring and no mutation of committed state.
-- Add renderer ghost-preview path only if alpha-blended textured ghosts are required.
+- [done] Ghost state/overlay assembly on PCG layers with bounds ghost (box/sphere/capsule/
+  spline/terrain region), spacing guides (grid lattice, min-spacing discs, spline ticks
+  from sampler metadata) and applied-output ghost (pipeline/splat-layer tint, clipped and
+  rejected marks, deterministic subsampling and per-pipeline/layer stats).
+- [done] Interactive debounced updates during bounds drag/scale and stale-result handling,
+  keeping the last completed preview/ghost while jobs run; overlay/mesh budgets, per-bounds
+  Bounds/Spacing/Applied/Excluded/Density/Splat Mask toggles, Show all ghost bounds, stats
+  readout and cleanup on preview disable/delete/document reset.
+- [done] Ghosts stay separate from committed entities; tests cover ghost content, flags,
+  bounds clipping, rejected marks, pipeline/layer tints, budgets/determinism, no mutation
+  of committed/preview state, drag/debounce and cleanup.
+- Remaining: renderer ghost-preview path only if alpha-blended textured ghosts are
+  required (line/mesh overlay proxies are the landed fallback); density heatmap/attribute
+  inspector debug views.
 
 ### Phase 12 — Splat layer routing
 
