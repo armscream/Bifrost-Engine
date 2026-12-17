@@ -720,6 +720,8 @@ emit_terrain_prologue :: proc(
 			needs_bindless = true
 		}
 	}
+	// Textured terrain decals always need the bindless sampler set.
+	needs_bindless = true
 
 	// POM/SPOM sample a height field and march the surface UV along the view
 	// vector. The height function uses explicit-LOD sampling because it is called
@@ -751,6 +753,8 @@ emit_terrain_prologue :: proc(
 	fmt.sbprintln(out, "layout(buffer_reference, std430) readonly buffer TerrainHeightBuffer { float data[]; };")
 	fmt.sbprintln(out, "layout(buffer_reference, std430) readonly buffer TerrainNodeBuffer { TerrainNode data[]; };")
 	fmt.sbprintln(out, "layout(buffer_reference, std430) readonly buffer TerrainDecalBuffer { uint data[]; };")
+	fmt.sbprintln(out, "struct TerrainDecalEntry { vec4 center_rot; vec4 normal_depth; vec4 params; };")
+	fmt.sbprintln(out, "layout(buffer_reference, std430) readonly buffer TerrainDecalListBuffer { TerrainDecalEntry data[]; };")
 	fmt.sbprintln(out, "layout(buffer_reference, std430) readonly buffer TerrainSplatBuffer { uint data[]; };")
 	fmt.sbprintln(out, "layout(buffer_reference, std430) readonly restrict buffer TerrainRootBuffer {")
 	fmt.sbprintln(out, "    TerrainHeightBuffer heights;")
@@ -765,6 +769,9 @@ emit_terrain_prologue :: proc(
 	fmt.sbprintln(out, "    TerrainSplatBuffer splat;")
 	fmt.sbprintln(out, "    vec4 splat_info;") // origin.x, origin.z, width, height
 	fmt.sbprintln(out, "    vec4 splat_params;") // span, active_layer, layer_count, unused
+	fmt.sbprintln(out, "    TerrainDecalListBuffer decal_list;")
+	fmt.sbprintln(out, "    uvec2 pad3;")
+	fmt.sbprintln(out, "    vec4 decal_list_info;") // x = textured decal count
 	fmt.sbprintln(out, "};")
 	fmt.sbprintln(out, "layout(push_constant) uniform PushConstants {")
 	fmt.sbprintln(out, "    TerrainRootBuffer terrain;")
@@ -1071,6 +1078,32 @@ emit_terrain_fragment :: proc(m: ^Material, allocator := context.allocator) -> s
 	fmt.sbprintln(&out, "        vec2 bf_dn = bf_decal.rg * 2.0 - 1.0;")
 	fmt.sbprintln(&out, "        bf_N = normalize(bf_N + vec3(bf_dn.x, 0.0, bf_dn.y) * bf_decal.a);")
 	fmt.sbprintln(&out, "        bf_base *= 1.0 - bf_decal.b * bf_decal.a * 0.25;")
+	fmt.sbprintln(&out, "    }")
+	// Textured-decals list, matching the prototype Terrain.frag.
+	fmt.sbprintln(&out, "    uint bf_dl_count = uint(pc.terrain.decal_list_info.x + 0.5);")
+	fmt.sbprintln(&out, "    for (uint bf_di = 0u; bf_di < bf_dl_count; ++bf_di) {")
+	fmt.sbprintln(&out, "        TerrainDecalEntry bf_e = pc.terrain.decal_list.data[bf_di];")
+	fmt.sbprintln(&out, "        vec2 bf_c = bf_e.center_rot.xy;")
+	fmt.sbprintln(&out, "        float bf_r = max(bf_e.center_rot.z, 1e-6);")
+	fmt.sbprintln(&out, "        float bf_rot = bf_e.center_rot.w;")
+	fmt.sbprintln(&out, "        vec2 bf_d = v_world.xz - bf_c;")
+	fmt.sbprintln(&out, "        float bf_cs = cos(bf_rot);")
+	fmt.sbprintln(&out, "        float bf_sn = sin(bf_rot);")
+	fmt.sbprintln(&out, "        vec2 bf_local = vec2(bf_d.x * bf_cs + bf_d.y * bf_sn, -bf_d.x * bf_sn + bf_d.y * bf_cs) / bf_r;")
+	fmt.sbprintln(&out, "        float bf_d2 = dot(bf_local, bf_local);")
+	fmt.sbprintln(&out, "        if (bf_d2 >= 1.0) continue;")
+	fmt.sbprintln(&out, "        float bf_fall = 1.0 - bf_d2;")
+	fmt.sbprintln(&out, "        float bf_sh = clamp(bf_e.params.x, 0.0, 1.0);")
+	fmt.sbprintln(&out, "        if (bf_sh > 0.0) bf_fall = pow(bf_fall, 1.0 - 0.85 * bf_sh);")
+	fmt.sbprintln(&out, "        bf_fall = bf_fall * bf_fall * (3.0 - 2.0 * bf_fall);")
+	fmt.sbprintln(&out, "        float bf_w = clamp(bf_e.normal_depth.w, 0.0, 1.0) * bf_fall;")
+	fmt.sbprintln(&out, "        if (bf_w <= 0.0) continue;")
+	fmt.sbprintln(&out, "        uint bf_tex = floatBitsToUint(bf_e.params.y);")
+	fmt.sbprintln(&out, "        vec4 bf_tx = vec4(1.0, 1.0, 1.0, 1.0);")
+	fmt.sbprintln(&out, "        if (bf_tex != 0xFFFFFFFFu) bf_tx = bf_texture(bf_tex, bf_local * 0.5 + 0.5);")
+	fmt.sbprintln(&out, "        bf_N = normalize(bf_N + vec3(bf_e.normal_depth.x, 0.0, bf_e.normal_depth.y) * bf_w);")
+	fmt.sbprintln(&out, "        bf_base = mix(bf_base, bf_tx.rgb, clamp(bf_w * bf_tx.a, 0.0, 1.0));")
+	fmt.sbprintln(&out, "        bf_base *= 1.0 - clamp(bf_e.normal_depth.z, 0.0, 1.0) * bf_w * 0.25;")
 	fmt.sbprintln(&out, "    }")
 
 	fmt.sbprintln(&out, "    vec3 bf_eye = vec3(pc.eye_xy, pc.eye_z);")

@@ -234,6 +234,42 @@ Renderer_Service_ABI :: struct {
 	// Split-view panes, appended so the ABI is never reordered. A zero count
 	// restores the legacy single clipped scene pass.
 	set_view_panes: proc(panes: [^]Renderer_View_Pane, count: u32),
+	// Per-region terrain decals and textured decals, appended so the ABI is never
+	// reordered. The `_at` entries address a terrain renderer instance (0 is the
+	// active region); textured marks store a bindless texture index and blend the
+	// sampled albedo over the normal-depth mark.
+	terrain_decals_configure_at: proc(
+		index: u32,
+		origin_x: f32,
+		origin_z: f32,
+		span: f32,
+		resolution: u32,
+	) -> bool,
+	terrain_decal_stamp_shaped_at: proc(
+		index: u32,
+		world_x: f32,
+		world_z: f32,
+		radius: f32,
+		normal_x: f32,
+		normal_z: f32,
+		depth: f32,
+		strength: f32,
+		shoulder: f32,
+	) -> bool,
+	terrain_decal_stamp_textured_at: proc(
+		index: u32,
+		world_x: f32,
+		world_z: f32,
+		radius: f32,
+		rotation: f32,
+		normal_x: f32,
+		normal_z: f32,
+		depth: f32,
+		strength: f32,
+		shoulder: f32,
+		texture_index: u32,
+	) -> bool,
+	terrain_decals_clear_at: proc(index: u32),
 }
 
 @(private)
@@ -409,6 +445,64 @@ engine_terrain_decal_stamp_shaped :: proc(
 engine_terrain_decals_clear :: proc() {
 	svc := renderer_service()
 	if svc != nil && svc.terrain_decals_clear != nil do svc.terrain_decals_clear()
+}
+
+engine_terrain_decals_configure_at :: proc(
+	index: u32,
+	origin_x, origin_z, span: f32,
+	resolution: u32,
+) -> bool {
+	svc := renderer_service()
+	if svc == nil do return false
+	if svc.terrain_decals_configure_at != nil {
+		return svc.terrain_decals_configure_at(index, origin_x, origin_z, span, resolution)
+	}
+	if index == 0 && svc.terrain_decals_configure != nil {
+		return svc.terrain_decals_configure(origin_x, origin_z, span, resolution)
+	}
+	return false
+}
+
+engine_terrain_decal_stamp_shaped_at :: proc(
+	index: u32,
+	world_x, world_z, radius, normal_x, normal_z, depth, strength, shoulder: f32,
+) -> bool {
+	svc := renderer_service()
+	if svc == nil do return false
+	if svc.terrain_decal_stamp_shaped_at != nil {
+		return svc.terrain_decal_stamp_shaped_at(
+			index, world_x, world_z, radius, normal_x, normal_z, depth, strength, shoulder,
+		)
+	}
+	if index == 0 && svc.terrain_decal_stamp_shaped != nil {
+		return svc.terrain_decal_stamp_shaped(
+			world_x, world_z, radius, normal_x, normal_z, depth, strength, shoulder,
+		)
+	}
+	return false
+}
+
+engine_terrain_decal_stamp_textured_at :: proc(
+	index: u32,
+	world_x, world_z, radius, rotation, normal_x, normal_z, depth, strength, shoulder: f32,
+	texture_index: u32,
+) -> bool {
+	svc := renderer_service()
+	if svc == nil || svc.terrain_decal_stamp_textured_at == nil do return false
+	return svc.terrain_decal_stamp_textured_at(
+		index, world_x, world_z, radius, rotation, normal_x, normal_z, depth, strength,
+		shoulder, texture_index,
+	)
+}
+
+engine_terrain_decals_clear_at :: proc(index: u32) {
+	svc := renderer_service()
+	if svc == nil do return
+	if svc.terrain_decals_clear_at != nil {
+		svc.terrain_decals_clear_at(index)
+	} else if index == 0 && svc.terrain_decals_clear != nil {
+		svc.terrain_decals_clear()
+	}
 }
 
 engine_renderer_debug_settings :: proc(out: ^Renderer_Debug_Settings) -> bool {
