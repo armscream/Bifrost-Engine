@@ -271,9 +271,10 @@ a module boundary that will not exist.
 
 The plan must avoid assuming a spline authoring model, a batched instance path, a foliage
 variation metadata format or a socket authoring/catalog model exist unless the row in §2
-says they have landed. Runtime named-socket attachment/resolution has landed, as has the
-spline model; socket authoring/compatibility data and cooked foliage variation metadata do
-not yet exist.
+says they have landed. Runtime named-socket attachment/resolution, the spline model,
+editor socket authoring/rules, cooked `.bvar` foliage variation manifests and merged-mesh
+partitioned bake output have landed; full modular socket assembly and entity-less ECS/GPU
+batch instancing remain future work.
 
 ## 2. What exists and what does not
 
@@ -284,18 +285,18 @@ not yet exist.
 | Graph files | Terrain/material/PCG graphs are `.bgraph` text files; PCG graphs save under `assets/graphs/pcg/` with `kind="PCG"`. | Keep `.bgraph` as the source format and register `kind="PCG"` files as the new PCG graph asset type; no separate binary graph format is required. |
 | Graph assets | `Core.Asset_Type.PCG_Graph` and `UI_Asset_Kind.PCG_Graph` exist; `.bgraph` `kind="PCG"` files parse shared metadata (version, name, description, source hash, node count, subgraphs, dependencies), register in the asset DB with combined hash/refs and cycle rejection, and are classified/thumbnailed/filtered by `BF_Editor`. Generators persist `graph_asset` plus path fallback; graph-panel parameter authoring/exposure UI and the graph metadata editor landed. | Keep using the shared metadata keys; graph info editing stays on the panel, not the asset DB. |
 | PCG kernel | Landed in `PCG.odin` and `PCG_Asset_Pipelines.odin`: deterministic point evaluation, point-set registry, typed heavy pins, per-node stats/diagnostics, Terrain Grid, Spline Points, Height/Slope/Splat filters, Random Transform, Scatter, Spacing/Probability filters, Asset Selection, Asset Type input, Place on Terrain, Splat Layer Route and PCG Output, bounded point counts and commit caps. | Extend this kernel; do not restart it. Add user parameters, subgraphs/control flow and the wider UE5-style node catalog. |
-| PCG authoring records | Landed in `.blevel` sections 11/12/17/23: bounds records with `graph_asset`/`graph_path`, shapes (Box/Sphere/Capsule/Spline/Terrain Region), local bounds + transform, seed, parameters, output policy, overrides and stable-ID/entity mappings. Legacy flat generator records migrate on load; bounds parameter override editing and graph-panel parameter authoring have landed. | Keep the persistence and reconciliation machinery; add dedicated spline/terrain-region handles. |
-| PCG preview | Phase 11 ghosts build bounds, spacing (grid/discs/spline ticks) and applied-output (pipeline/layer-tinted markers, clipped/rejected marks) buffers per bounds on overlay layers 2/2 with budgets, toggles, stale handling and cleanup; previews own the attribute store for the bounds Inspector's per-column stats/sample picker. Density heatmap and textured renderer ghost paths remain. | Add the density heatmap and optional renderer ghost path; keep all previews non-destructive and bounded. |
+| PCG authoring records | Landed in `.blevel` sections 11/12/17/23/24/29/30: bounds records with `graph_asset`/`graph_path`, shapes (Box/Sphere/Capsule/Spline/Terrain Region), local bounds + transform, seed, parameters, output/runtime policy, partition cell size, asset variant tags, overrides and stable-ID/entity mappings. Legacy flat generator records migrate on load; bounds parameter override editing, dedicated shape handles (including spline width/height and terrain inset), manual override select/transform/variant/delete UI and graph-panel parameter authoring have landed. | Keep the persistence and reconciliation machinery; override transforms are rebased when bounds move/rotate/scale. |
+| PCG preview | Phase 11 ghosts build bounds, spacing (grid/discs/spline ticks), bounded XZ density heatmap and applied-output (pipeline/layer-tinted markers, clipped/rejected marks) buffers per bounds on overlay layers 2/2 with budgets, toggles, stale handling and cleanup; previews own the attribute store for the bounds Inspector's per-column stats/sample picker. Textured renderer ghost paths remain optional. | Keep all previews non-destructive and bounded; add a renderer ghost path only if alpha-blended textured ghosts become a requirement. |
 | Level document | `BF_MapDB` `.bmap` plus editor-only `.blevel` sidecar (terrain, regions, splat, brushes, splines, PCG, prefabs, decals). `Map_DB_Service_ABI` exposes entity transforms and component/system records. | PCG bounds/instances and graph overrides persist in `.blevel`; commit spawns MapDB entities with `asset_id`/`asset_source`. |
 | Terrain | Multi-region heightfields, tiled/paged generation, deformation deltas, splat-layer-id map with names and reserved base layer `0`, physics collider. `Core.Level_Service_ABI` exposes height/normal/splat queries. | Sample terrain directly inside `BF_Editor_Level`. Splat routing reads layer ids and layer names from the same snapshot; base layer means unpainted/any. |
 | Splines | Landed `Spline.odin` model and `.blevel` section 10; PCG has a Spline Points sampler and one spline input binding. | Expand spline sampling/frames/workflows; add spline bounds/volume routing after the existing model. |
-| Foliage | `BF_Foliage` extension is scaffolded and bakes `.bmodel`/`.bmesh`/skeletal assets from tool-local `.bspecies` presets with deterministic seed streams, Randomize Seed and split trunk/branch variation reuse. Baked models carry named socket nodes and provenance. There is no cooked variation-set manifest yet. | PCG consumes baked assets through manual variant lists and reads cooked model socket nodes/provenance; it never reads `.bspecies`. Foliage seed semantics match `Rng.odin`; variant-set manifests can replace manual lists when emitted. |
-| Sockets | Runtime named-socket attach/detach/query/world-transform and editor socket authoring (`Sockets.odin`, `.blevel` section 19, connection rules, UI) landed. Cooked model nodes expose named sockets; PCG snapshots level sockets and `.bmodel` nodes for anchoring. Full occupancy/modular assembly remains deferred. | PCG anchors placements to named level sockets and asset socket nodes with existence diagnostics; full compatibility/occupancy solving waits for the remaining socket catalog work. |
+| Foliage | `BF_Foliage` bakes `.bmodel`/`.bmesh`/skeletal assets from tool-local `.bspecies` presets with deterministic seed streams, Randomize Seed and split trunk/branch variation reuse. Baked models carry named socket nodes and provenance. Bakes emit/merge cooked `.bvar` variation manifests beside model output (combined and split trunk/branch entries). | PCG selects baked assets by `Asset_ID` + source, expands `.bvar` manifests into tagged variant assets (`split`, `part:trunk/branch`, `variant:` and variant tags), and never reads `.bspecies`. Foliage seed semantics match `Rng.odin`. |
+| Sockets | Runtime named-socket attach/detach/query/world-transform and editor socket authoring (`Sockets.odin`, `.blevel` section 19, connection rules, UI) landed. Cooked model nodes expose named sockets; PCG snapshots level sockets and `.bmodel` nodes for anchoring and enforces occupancy/connection limits, accept/reject tags, scale bounds and angle limits during placement. Full modular assembly/catalog solving remains deferred. | PCG anchors placements to named level sockets and asset socket nodes with existence diagnostics and rule-based rejections; greedy modular assembly waits for the remaining socket catalog work. |
 | Asset Browser/drop | Browser recognizes `.bmodel`, `.bprefab`, `.bgraph` (PCG graphs classified from header as `.PCG_Graph`) and other types. Host places `.bmodel` directly, `.bprefab` and `.PCG_Graph` through the extension drop handler; drag shows a label ghost and calls the drag-hover hook. | Extend drag-hover/applied ghost rendering (Phase 11); route other inputs as they land. |
 | Editor extension API | v24: tools, dialogs/log, viewport rect/pointer/active, external gizmo, pick provider, entity ops, sidecar IO, external undo bridge, hotkeys, map-free preview mode, frame/camera, inspector focus, refresh asset browser, viewport press handler, asset drop handler, asset drag handler. | Use these hooks; no host drag-hover addition remains for Phase 10. |
 | Preview | Non-debug layered line and mesh overlays (0–7): terrain mesh 0/brush 1, PCG mesh/line 2, foliage 3. | Ghosts use PCG layers with bounded vertex budgets. If translucent textured ghost geometry is required, add a small renderer ghost-preview capability instead of overloading committed entities. |
 | Scheduler | `BF_DAG` frame systems plus `Scheduler_Service.parallel_for`, external job/sync nodes and pre-frame hooks; `Core/editor_job.odin` external-node helper landed. | Per-bounds/per-generator jobs run on workers and gate `BF_Editor_Level.PCGStep`; workers never touch level state, MapDB or UI. |
-| Instance output | Everything visible is a MapDB entity streamed to ECS/GPU; BF_GPU has ECS/chunk-driven indirect instancing with no entity-less batch source. | Committed points remain bounded; runtime/partitioned batch instances and GPU generation remain later phases. |
+| Instance output | Everything visible is a MapDB entity streamed to ECS/GPU; BF_GPU has ECS/chunk-driven indirect instancing with no entity-less batch source. PCG bake can emit deterministic XZ cell batches (`.bmesh`/`.bmodel` per cell) plus a `.bpcg` text manifest, and runtime code can parse/load/index those batches; bounds records persist editor/runtime policy and partition cell size. | Small commits remain bounded MapDB entities; larger/runtime output uses partitioned generated meshes and `.bpcg` manifests. Entity-less ECS/GPU instance buffers remain a later phase. |
 | Asset writers | Public glTF-independent `Tools/asset_cook` (`cook_write_bmesh`, `cook_write_bmodel`/`groups`, `cook_write_bsk`, `cook_write_banim`, quantization/optimization/LOD/meshlets), shared container writer. | PCG bake calls the cook API directly; no writer extraction remains. |
 
 ## 3. Architecture
@@ -1112,8 +1113,10 @@ Current safe commit paths:
 - Small bounded sets (`LEVEL_PCG_COMMIT_CAP` and editor entity budget): create MapDB
   entities through MapDB/editor APIs with `asset_id` and `asset_source`, persist stable-ID
   ↔ entity mapping in `.blevel`, include the chosen variant asset and transform.
-- Larger sets: wait for a batched PCG instance representation; generated asset output can
-  use the landed public cook API.
+- Larger/runtime sets: bake generated merged-mesh output directly through the landed public
+  cook API. Setting `partition_cell_size > 0` on a bounds emits deterministic XZ cell
+  batches (one `.bmesh`/`.bmodel` pair per cell) plus a `.bpcg` text manifest that runtime
+  code can parse/load/index; `runtime_policy` persists editor-only vs runtime intent.
 
 Do not silently create thousands of MapDB entities. The ECS/GPU path is one entity per
 instance with a finite entity budget; entity indices are recycled and must never be the
@@ -1122,21 +1125,23 @@ persistent identity.
 ### Bake
 
 The glTF-independent cook API has landed (`Tools/asset_cook`, shared container writer,
-quantization/optimization/LOD/meshlets); PCG bake (`PCG_Bake.odin`) already merges
-instanced source geometry through it to `.bmesh` + `.bmodel`. Extend bake to honor variant
-assets, object-pipeline output and bounds-local output paths/policy; keep baking explicit
-and separate from preview/ghost.
+quantization/optimization/LOD/meshlets); PCG bake (`PCG_Bake.odin`) merges instanced
+source geometry through it to `.bmesh` + `.bmodel`, honors variant assets and
+object-pipeline output, and supports deterministic XZ partitioned batches with `.bpcg`
+manifests when `partition_cell_size > 0`. Keep baking explicit and separate from
+preview/ghost.
 
 ### Runtime, streaming and partitioning
 
 - Keep authoring provenance out of runtime packages.
 - Use instancing for repeated static geometry when an entity-less runtime representation
-  exists; the current BF_GPU indirect path is ECS/chunk-driven, so batch PCG instance
-  output/streaming is separate work.
+  exists; the current BF_GPU indirect path is ECS/chunk-driven, so entity-less PCG instance
+  buffering remains separate work. Partitioned generated-mesh batches and `.bpcg` manifest
+  loading/indexing have landed as the streaming/runtime consume path.
 - Treat runtime graph execution as opt-in and future work: editor-time generation and
-  bake remain the default. When runtime-landed, support generation triggers on load, load
-  budgets and partitioned/cell-local regeneration; editor evaluator/caching must already be
-  deterministic and tile-friendly.
+  bake remain the default. Bounds persist `runtime_policy` (`Editor_Only`,
+  `Bake_For_Runtime`, `Runtime_Opt_In`) and `partition_cell_size`; load budgets and
+  cell-local regeneration can consume the `.bpcg` manifest.
 
 ## 11. Incremental generation and caching
 
@@ -1208,68 +1213,85 @@ Every node should report why it dropped or rejected input.
 - Remaining: user parameters/graph parameters, subgraph assets/interfaces, expanded node
   metadata (categories, spacing hints, preview cost), full UE5-style catalog (§5).
 
-### Phase 2 — Point and spatial data [landed v1, expanding]
+### Phase 2 — Point and spatial data [landed v1]
 
 - [done] Point/attribute storage, terrain/spline inputs, sampling/filter/transform nodes,
   bounds and density visualization basics.
-- Done in Phase 14: bounding-box `Volume Grid` sampling, `Level Sockets` sampler,
-  `Merge Points`/`Difference`/`Intersect` set operations, `Density Filter`,
-  `Transform Points`, `Project to Terrain`, explicit point-set/object-pipeline
-  conversion nodes, cooked mesh `Surface Sampler`/`Mesh to Points`, and the typed
-  columnar attribute store with `Set Attribute` / `Attribute Filter` nodes plus
-  node/preview attribute debug text.
-- Remaining: spatial index/tiling for spacing/cluster, remaining samplers/filters.
+- [done] Bounding-box `Volume Grid` sampling, `Level Sockets` sampler, `Merge Points`/
+  `Difference`/`Intersect` set operations, `Density Filter`, `Transform Points`,
+  `Project to Terrain`, explicit point-set/object-pipeline conversion nodes, cooked mesh
+  `Surface Sampler`/`Mesh to Points`, and the typed columnar attribute store with
+  `Set Attribute` / `Attribute Filter` nodes plus node/preview attribute debug text.
+- [done] Per-sampler stable-ID policy: `LEVEL_PCG_SAMPLER_HINT.id_stable` marks grid/
+  spline/mesh/socket/scatter/cluster samplers whose point IDs survive unrelated count/
+  density changes; scatter uses attempt identity and cluster uses cluster/point identity
+  so growing counts preserves earlier point IDs.
+- Remaining (hardening): spatial index/tiling for spacing/cluster, tile-local caching.
 
-### Phase 3 — Generator records and preview [landed v1, evolving to bounds]
+### Phase 3 — Generator records and preview [landed v1]
 
 - [done] `.blevel` generator records and extras/overrides sections.
 - [done] Merged Hierarchy rows and PCG details panel basics.
 - [done] Parameter overrides/selection, line/mesh preview layers, `EDITOR_ACCESS_LEVEL_PCG`
   ordering and per-generator `Editor_Job` gating, status/source-hash tracking.
-- Remaining: debug density heatmap (§7); multi-bounds parameter copy/paste; dedicated
-  spline/terrain-region bounds handles.
+- [done] Debug density heatmap ghost (bounded XZ cells, density stats, `.Density` toggle).
+- [done] Dedicated bounds shape handles (`level_pcg_bounds_adjust_shape_handle`/
+  `level_pcg_bounds_handle_text`) wired to the panel for box extents, sphere radius,
+  capsule radius/half-height, spline width/height and terrain-region inset margin.
+- Remaining: multi-bounds parameter copy/paste.
 
 ### Phase 4 — Distribution and bounded commit [landed v1]
 
 - [done] Asset/model selection by `Asset_ID` + source, scatter/cluster/spacing basics, small
   committed MapDB entity output with `.blevel` stable-ID mapping, stable IDs and basic
   reconciliation, asset bake through `Tools/asset_cook`.
-- Remaining: Asset Type input pipeline domain, variation rules, prefab/actor placement
-  integration, explicit Apply/Commit UX for bounds, larger-set batch output.
+- [done] Asset Type input pipeline domain, variation rules and explicit Commit Generator UX
+  landed in Phase 13; larger/runtime output uses generated partitioned bake batches in
+  Phase 7.
+- Remaining: prefab/actor placement integration.
 
-### Phase 5 — Spline workflows [partial]
+### Phase 5 — Spline workflows [landed v1]
 
 - [done] Spline model/persistence, spline input binding, Spline Points distance and count
   sampling with local frames/orientation, spline bounds/envelope.
-- Done in Phase 14: repeated object placement and spline distribution via
-  `Place on Terrain` `Spline` method (plus cluster placement method).
-- Remaining: spline output only after stable output IDs.
+- [done] Repeated object placement and spline distribution via `Place on Terrain`
+  `Spline` method (plus cluster placement method).
+- [done] Spline sampler reports stable IDs (`id_stable`), so spline output reconciles by
+  stable ID like other samplers.
 
-### Phase 6 — Foliage distribution [partial]
+### Phase 6 — Foliage distribution [landed v1]
 
 - [done] `BF_Foliage` species authoring, deterministic seed streams, split trunk/branch
   variation reuse, baked model output; PCG can distribute baked assets via generator model
   asset lists.
-- Done in Phase 13: Asset Type foliage variation rules, foliage seed-semantics stream
-  selection, splat layer routing and socket anchoring for vegetation pipelines.
-- Remaining: cooked variation-set manifest emitted by `BF_Foliage` (manual variant lists
-  remain the fallback), per-point variation verification metadata.
+- [done] Asset Type foliage variation rules, foliage seed-semantics stream selection, splat
+  layer routing and socket anchoring for vegetation pipelines.
+- [done] Cooked `.bvar` variation-set manifest emitted/merged by `BF_Foliage` bakes
+  (`Shared/Asset_Formats/foliage_variants.odin`, `BF_Foliage/Variants_Manifest.odin`); PCG
+  asset addition detects `.bvar` and expands combined variants or split trunk/branch parts
+  into tagged model assets while persisting tags in `.blevel` section 29.
+- Remaining: per-point variation verification metadata.
 
-### Phase 7 — Baking and runtime [partial]
+### Phase 7 — Baking and runtime [landed v1]
 
 - [done] glTF-independent cook API/shared container writer; PCG bake merge to
   `.bmesh`/`.bmodel`.
-- Remaining: batched instance representation or generated mesh output; editor-only vs
-  runtime evaluation policy; streaming/partitioned runtime output.
+- [done] Generated merged-mesh output for larger/runtime sets: setting
+  `partition_cell_size` groups points into deterministic XZ cells, bakes one
+  `.bmesh`/`.bmodel` pair per cell and writes a `.bpcg` text manifest.
+- [done] `PCG_Runtime.odin` parses/loads `.bpcg` manifests and indexes batches by cell or
+  world position; bounds persist `runtime_policy` (`Editor_Only`/`Bake_For_Runtime`/
+  `Runtime_Opt_In`) and `partition_cell_size` in `.blevel` section 30.
+- Remaining (future): entity-less ECS/GPU instance-buffer batching.
 
 ### Phase 8 — Sockets and buildings (future)
 
-- Only after a socket authoring model exists (runtime named-socket attachment/resolution is
-  already landed).
-- Constraint/socket placement rules in PCG (named socket anchors, offsets, acceptance/
-  rejection diagnostics) once the contract/metadata exists.
-- Greedy modular assembly first; constraint-driven rooms/buildings later with bounded
-  search and partial-failure diagnostics.
+- [done] Socket authoring/rules landed (`Sockets.odin`/`Sockets_UI.odin`), and PCG
+  placement enforces named-socket anchors plus occupancy/connection limits, accept/reject
+  tags, scale bounds and orientation limits with `.Socket` rejections and diagnostics.
+- Remaining (future): full socket catalog/constraint descriptors and greedy modular
+  assembly; constraint-driven rooms/buildings later with bounded search and partial-failure
+  diagnostics.
 
 ### Phase 9 — Hardening
 
@@ -1289,20 +1311,22 @@ Every node should report why it dropped or rejected input.
   transform world AABB, gizmo edits, duplicate/delete, name/seed/shape controls, status
   display, Hierarchy "PCG Bounds" group, `.blevel` section 23 persistence and legacy
   generator migration.
+- [done] Dedicated shape handles for box/sphere/capsule/spline width-height and terrain
+  territory inset margin, wired to the bounds panel (`Adjust Handle`).
 - [done] Multiple bounds and multiple graph assets per level; graph asset DB
   registration with subgraph/dependency refs, combined hash and cycle rejection;
   generation source hash includes graph and parameter hashes; graph-change scan/refresh
   re-evaluates all referencing bounds; undo/redo coverage for bounds edits.
-- Remaining: bounds multi-select beyond the active record; dedicated handles for
-  spline/terrain-region bounds (extent is derived from the existing spline/terrain input).
-  Graph parameter override UI and reset landed in Phase 14.
+- Remaining: bounds multi-select beyond the active record. Graph parameter override UI
+  and reset landed in Phase 14.
 
 ### Phase 11 — Ghost previews (spacing and applied output) [landed v1]
 
 - [done] Ghost state/overlay assembly on PCG layers with bounds ghost (box/sphere/capsule/
   spline/terrain region), spacing guides (grid lattice, min-spacing discs, spline ticks
-  from sampler metadata) and applied-output ghost (pipeline/splat-layer tint, clipped and
-  rejected marks, deterministic subsampling and per-pipeline/layer stats).
+  from sampler metadata), bounded XZ density heatmap and applied-output ghost
+  (pipeline/splat-layer tint, clipped and rejected marks, deterministic subsampling and
+  per-pipeline/layer stats).
 - [done] Interactive debounced updates during bounds drag/scale and stale-result handling,
   keeping the last completed preview/ghost while jobs run; overlay/mesh budgets, per-bounds
   Bounds/Spacing/Applied/Excluded/Density/Splat Mask toggles, Show all ghost bounds, stats
@@ -1310,10 +1334,11 @@ Every node should report why it dropped or rejected input.
 - [done] Ghosts stay separate from committed entities; tests cover ghost content, flags,
   bounds clipping, rejected marks, pipeline/layer tints, budgets/determinism, no mutation
   of committed/preview state, drag/debounce and cleanup.
-- Done in Phase 14: richer attribute inspector UI (bounds panel attribute picker with
-  per-column stats/sample) and preview-persisted attribute store.
-- Remaining: renderer ghost-preview path only if alpha-blended textured ghosts are
-  required (line/mesh overlay proxies are the landed fallback); density heatmap.
+- [done] Richer attribute inspector UI (bounds panel attribute picker with per-column
+  stats/sample) and preview-persisted attribute store; density cells/count are included in
+  ghost stats text.
+- Remaining (optional): renderer ghost-preview path only if alpha-blended textured ghosts
+  are required (line/mesh overlay proxies are the landed fallback).
 
 ### Phase 12 — Splat layer routing [landed v1]
 
@@ -1348,13 +1373,21 @@ Every node should report why it dropped or rejected input.
   `.blevel` section 24, asset/socket hashes in the source hash, and ghost variant counts
   with variant marker tinting.
 - [done] Cooked `.bmodel` metadata probe (named socket nodes and `BF_Foliage` provenance)
-  and level socket snapshots in worker job requests; PCG never opens `.bspecies`; manual
-  variant lists are the fallback.
+  and level socket snapshots in worker job requests; PCG never opens `.bspecies`;
+  manual variant lists remain the fallback when no manifest is present.
+- [done] Cooked `.bvar` variation manifests emitted by `BF_Foliage`, merged across bakes,
+  expanded on PCG model-asset add, and tags persisted in `.blevel` section 29; asset tags
+  feed the Asset Type variant filter.
 - [done] Named-socket level and asset anchoring with existence diagnostics; terrain/surface
   constraints (bounds, max slope, project to terrain).
-- Remaining: cooked variation-set manifest emitted by `BF_Foliage`; per-instance variant
-  override authoring UI; full socket compatibility/occupancy and modular assembly; graph
-  panel per-pipeline inspector beyond ghost stats.
+- [done] Socket rule checking/occupancy during placement: connection limits, accept/reject
+  tags, scale ranges and orientation limits produce `.Socket` rejections and diagnostics;
+  Asset Type config exposes `Enforce Socket Rules`.
+- [done] Manual override operations `select`/`translate`/`rotate`/`scale`/`replace
+  variant`/`delete`, bounds-transform override rebasing and panel UI wiring.
+- Remaining (future): full socket catalog/compatibility solving and modular assembly;
+  graph panel per-pipeline inspector beyond ghost stats; per-point variation verification
+  metadata.
 
 ### Phase 14 — UE5 graph UX parity and node catalog expansion [landed]
 
@@ -1464,10 +1497,11 @@ Every node should report why it dropped or rejected input.
 - [done] End-to-end tests and benchmarks (`tests_pcg_e2e.odin`): graph asset -> bounds ->
   terrain/splat snapshot -> asset pipeline variation -> ghost -> commit -> bake and
   evaluator/ghost timing checks.
-- Remaining: deferred post-v1 work in §15 (batched/streaming runtime output, cooked
-  foliage variation-set manifest, full socket compatibility/occupancy, bounds
-  multi-select/copy-paste and dedicated spline/terrain handles, per-sampler stable-ID
-  override rebasing, renderer alpha ghosts, manual override UI operations).
+- Remaining: deferred post-v1 work in §15 (entity-less ECS/GPU batch instancing, full
+  modular socket assembly/catalog, bounds multi-select/copy-paste, spatial tile caching,
+  optional renderer alpha ghosts). Earlier §15 items (partitioned/streaming bake output,
+  cooked foliage variation manifests, socket occupancy rules, dedicated spline/terrain
+  handles, stable-ID policy/override rebasing, manual override UI operations) have landed.
 
 ## 14. Acceptance criteria
 
@@ -1560,21 +1594,17 @@ Locked:
     parameters, merges interface outputs with stable per-iteration IDs and shares a
     256-iteration budget across nested loops.
 
-Remaining:
+Remaining (post-v1 / future):
 
-1. Batched runtime instance representation: new ECS component, GPU instance buffer, or
-   generated merged mesh; streaming/partitioned runtime generation.
-2. Cooked `BF_Foliage` variation-set manifest format and split trunk/branch variant-set
-   representation (PCG currently uses manual variant lists plus cooked model node/provenance
-   metadata).
-3. Full socket compatibility/occupancy rules and constraint descriptors for modular
-   assembly; basic socket authoring, connection rules and named anchoring have landed.
-4. Bounds shape set: box, sphere, capsule, spline and terrain region landed; spline and
-   terrain-region bounds derive extents from their existing inputs until dedicated
-   handles are needed.
-5. Per-sampler stable-ID policy and override rebasing when density/distribution/bounds
-   transform changes.
-6. Renderer ghost-preview capability for alpha-blended textured ghosts beyond line/mesh
-   overlay proxies.
-7. Manual-override operations that ship first and their UI selection (multi-select,
-   drag/transform, replace variant).
+1. Entity-less batched runtime instance representation (new ECS component or GPU instance
+   buffer). Generated partitioned mesh batches plus `.bpcg` manifest parsing/loading and
+   runtime policy metadata have landed; `BF_Foliage` variation manifests, socket occupancy
+   rules, dedicated spline/terrain handles, stable-ID sampler policy, override rebasing and
+   manual override UI operations have landed.
+2. Full socket compatibility/catalog and modular assembly/constraint descriptors; editor
+   socket authoring, connection rules, named anchoring and occupancy/rule checks have
+   landed.
+3. Bounds multi-select copy/paste, spatial tile/index caching and per-point variation
+   verification metadata (hardening).
+4. Optional renderer ghost-preview capability for alpha-blended textured ghosts beyond
+   line/mesh overlay proxies.

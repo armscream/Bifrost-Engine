@@ -43,6 +43,7 @@ Foliage_Bake_Result :: struct {
 	branch_reuse_source: string, // owned
 	trunk_reused:        bool,
 	branch_reused:       bool,
+	variation_manifest_path: string, // owned
 }
 
 foliage_bake_result_free :: proc(
@@ -65,6 +66,7 @@ foliage_bake_result_free :: proc(
 	if len(result.branch_model_path) > 0 do delete(result.branch_model_path, allocator)
 	if len(result.branch_mesh_source) > 0 do delete(result.branch_mesh_source, allocator)
 	if len(result.branch_reuse_source) > 0 do delete(result.branch_reuse_source, allocator)
+	if len(result.variation_manifest_path) > 0 do delete(result.variation_manifest_path, allocator)
 	result^ = {}
 }
 
@@ -610,6 +612,19 @@ foliage_cook_bake :: proc(
 		&result, mesh_path, model_path, skeleton_path, animation_path,
 		mesh_source, skeleton_ref, allocator,
 	)
+	manifest_path := foliage_variants_manifest_path(model_path, allocator)
+	if len(manifest_path) > 0 {
+		if manifest_ok, manifest_msg := foliage_variants_manifest_merge(
+			species, manifest_path, model_path, "", "", allocator,
+		); !manifest_ok {
+			delete(manifest_path, allocator)
+			foliage_cook_set_error(&result, manifest_msg, allocator)
+			return result
+		}
+		result.variation_manifest_path = manifest_path
+	} else {
+		delete(manifest_path, allocator)
+	}
 	return result
 }
 
@@ -881,6 +896,21 @@ foliage_cook_bake_split :: proc(
 	result.message = strings.clone("ok", allocator)
 	if len(skeleton_path) > 0 do result.skeleton_path = strings.clone(skeleton_path, allocator)
 	if len(animation_path) > 0 do result.animation_path = strings.clone(animation_path, allocator)
+	manifest_base := result.trunk_model_path
+	if len(manifest_base) == 0 do manifest_base = result.branch_model_path
+	if len(manifest_base) > 0 {
+		manifest_path := foliage_variants_manifest_path(manifest_base, allocator)
+		trunk_source := result.trunk_reused ? result.trunk_reuse_source : result.trunk_model_path
+		branch_source := result.branch_reused ? result.branch_reuse_source : result.branch_model_path
+		if manifest_ok, manifest_msg := foliage_variants_manifest_merge(
+			species, manifest_path, "", trunk_source, branch_source, allocator,
+		); !manifest_ok {
+			delete(manifest_path, allocator)
+			foliage_cook_set_error(&result, manifest_msg, allocator)
+			return result
+		}
+		result.variation_manifest_path = manifest_path
+	}
 	return result
 }
 
