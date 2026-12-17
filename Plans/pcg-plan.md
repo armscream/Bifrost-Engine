@@ -5,7 +5,7 @@
 **Owner:** `Engine/src/Extensions/BF_Editor_Level` (extension) for authoring and evaluation
 **Host editor:** `Engine/src/Modules/BF_Editor`
 **Graph UI:** `BF_UI` + vendored CalcUI `NodeGraph`
-**Status:** current as of 2026-12-17.
+**Status:** complete for PCG v1 as of 2026-12-17 (Phase 9 hardening and the post-v1 items in §15 landed; the optional renderer alpha-blended ghost path remains optional/deferred).
 **Revised (2026-12-16):** full UE5-PCG-style authoring UX and feature target:
 
 - a PCG graph is a first-class **asset type** (dragged from the Asset Browser into a level
@@ -62,15 +62,32 @@ and parameter hashes drive re-evaluation of all referencing bounds on graph chan
 and migration, placement/duplication/undo, graph-change re-evaluation, metadata/subgraph/
 dependency/cycle handling, asset registration, browser kind/filter/thumbnail.
 
-Remaining relative to this plan: the debug density heatmap and alpha-blended renderer
-ghost path remain; bounds multi-select is limited to the selected record; some bounds
-shapes derive extent from existing spline/terrain inputs rather than dedicated editing
-handles; cooked foliage variant-set manifests are not emitted yet (PCG uses manual
-variant lists plus cooked model socket/provenance metadata); full socket compatibility/
-occupancy/modular assembly is deferred; and there is no batched runtime instance source.
-The wider node catalog gaps (layer/texture masks, commit/bake outputs, spline/cluster
-placement variants), the attribute inspector UI and end-to-end tests/benchmarks landed in
-Phase 14.
+The earlier remaining items noted here (debug density heatmap, bounds shape handles,
+cooked foliage variant manifests, socket rules/occupancy, partition/streaming bake,
+node catalog gaps, attribute inspector and E2E tests) landed in Phases 10-14. The
+remaining Phase 8/9/§15 items landed in the hardening pass below: spatial tiles and
+tile caching, entity-less runtime instance batches, bounds multi-select clipboard,
+per-point variation verification metadata, and socket catalog/constraint descriptors
+with bounded greedy modular assembly. Only the optional alpha-blended renderer ghost
+path remains deferred (line/mesh overlay proxies stay the landed fallback).
+
+**Landed (2026-12-17, Phase 9 hardening and post-v1 completion):** `PCG_Spatial.odin`
+adds spatial index/tile queries, partial tile-cache invalidation and node locality
+declarations (`Point_Local`/`Neighborhood_Dependent`/`Global`/`Stateful`).
+`PCG_Runtime.odin` adds deterministic entity-less `LEVEL_PCG_RUNTIME_INSTANCES`
+flat instance batches with cell lookup and manifest version 1 validation (future
+versions rejected). `PCG_Assembly.odin` adds a socket catalog with compatibility
+checks, constraint descriptors (`Bounds`/`Height`/`Slope`/`Distance`/`Overlap`/
+`Socket`/`Tag`) and bounded greedy modular assembly with partial-failure reporting.
+`PCG_Bounds.odin`/`PCG_Generators.odin`/`Undo.odin` add multi-select duplicate,
+delete and copy/paste clipboard (with parameter/shape/seed preservation and
+add/remove-many undo), plus `Ctrl+Alt+C`/`Ctrl+Alt+V` hotkeys. `PCG.odin`/
+`PCG_Asset_Pipelines.odin`/`PCG_Variants.odin`/`PCG_Ghosts.odin` record per-point
+variation metadata (`variant_id`, `variation_hash`, variation flags), verification
+helpers and ghost stats, and add large-level generator/point budgets with a
+spatial/runtime benchmark. `tests_pcg_hardening.odin` covers all of the above
+(336 package tests pass). Remaining optional only: a renderer path for
+alpha-blended textured ghosts; line/mesh overlay proxies remain the v1 fallback.
 
 **Landed (2026-12-17, Phase 14 mesh sampling):** `PCG_Mesh_Sampling.odin`
 adds `Surface Sampler` and `Mesh to Points` nodes over cooked `.bmodel`/
@@ -1135,9 +1152,11 @@ preview/ghost.
 
 - Keep authoring provenance out of runtime packages.
 - Use instancing for repeated static geometry when an entity-less runtime representation
-  exists; the current BF_GPU indirect path is ECS/chunk-driven, so entity-less PCG instance
-  buffering remains separate work. Partitioned generated-mesh batches and `.bpcg` manifest
-  loading/indexing have landed as the streaming/runtime consume path.
+  exists; the current BF_GPU indirect path is ECS/chunk-driven. Partitioned
+  generated-mesh batches and `.bpcg` manifest loading/indexing have landed, and
+  `PCG_Runtime.odin` now exposes deterministic entity-less
+  `LEVEL_PCG_RUNTIME_INSTANCES` flat instance batches (with cell lookup and manifest
+  version validation) for a GPU instance buffer or future ECS batch component.
 - Treat runtime graph execution as opt-in and future work: editor-time generation and
   bake remain the default. Bounds persist `runtime_policy` (`Editor_Only`,
   `Bake_For_Runtime`, `Runtime_Opt_In`) and `partition_cell_size`; load budgets and
@@ -1161,6 +1180,13 @@ Later:
   and eventually runtime output spatially.
 - Do not implement fine-grained caching before the basic evaluator is deterministic and
   tested.
+
+Landed in Phase 9: `PCG_Spatial.odin` declares node locality
+(`point_local`/`neighborhood_dependent`/`global`/`stateful`), builds deterministic
+spatial tile indexes for preview/ghost queries and keeps a per-source tile cache that
+rebuilds only tiles intersecting an edited region. Previews own a spatial index and
+ghosts report tile counts; runtime instance batches partition output by the same XZ
+cells.
 
 ## 12. Diagnostics
 
@@ -1238,7 +1264,7 @@ Every node should report why it dropped or rejected input.
 - [done] Dedicated bounds shape handles (`level_pcg_bounds_adjust_shape_handle`/
   `level_pcg_bounds_handle_text`) wired to the panel for box extents, sphere radius,
   capsule radius/half-height, spline width/height and terrain-region inset margin.
-- Remaining: multi-bounds parameter copy/paste.
+- [done] Multi-bounds copy/paste, multi-select duplicate/delete and undo-many landed in Phase 9 (`level_pcg_copy_selected_generators`/`level_pcg_paste_clipboard_generators`, `Ctrl+Alt+C`/`Ctrl+Alt+V`).
 
 ### Phase 4 — Distribution and bounded commit [landed v1]
 
@@ -1289,14 +1315,25 @@ Every node should report why it dropped or rejected input.
 - [done] Socket authoring/rules landed (`Sockets.odin`/`Sockets_UI.odin`), and PCG
   placement enforces named-socket anchors plus occupancy/connection limits, accept/reject
   tags, scale bounds and orientation limits with `.Socket` rejections and diagnostics.
-- Remaining (future): full socket catalog/constraint descriptors and greedy modular
-  assembly; constraint-driven rooms/buildings later with bounded search and partial-failure
-  diagnostics.
+- [done] Full socket catalog/compatibility checks, constraint descriptors and bounded
+  greedy modular assembly with partial-failure diagnostics landed in Phase 9
+  (`PCG_Assembly.odin`). Domain-specific room/building recipes remain graph content
+  composed from the assembly API.
 
-### Phase 9 — Hardening
+### Phase 9 — Hardening [landed]
 
-- Cache invalidation, large-level budgets, cancellation and recovery, performance
-  benchmarks, serialization migration and regression tests.
+- [done] Spatial index/tiles, node locality declarations and partial tile-cache
+  invalidation (`PCG_Spatial.odin`); previews store a spatial tile index and ghosts
+  report tile counts.
+- [done] Large-level budgets (`LEVEL_PCG_MAX_GENERATORS`, existing point/commit/loop/
+  ghost budgets) and spatial/runtime instance build benchmarks.
+- [done] Cancellation/recovery and superseded-job handling remain covered by the
+  existing job stack and regression suite; serialization migration now covers
+  `.bpcg` manifest version validation (v1 accepted, future/zero rejected) alongside
+  `.blevel` legacy bounds migration.
+- [done] Regression tests for spatial tiles, runtime instances, variation metadata,
+  assembly/catalog/constraints, multi-select clipboard/undo and budgets
+  (`tests_pcg_hardening.odin`).
 
 ### Phase 10 — PCG graph asset type and drivable bounds [landed v1]
 
@@ -1317,8 +1354,8 @@ Every node should report why it dropped or rejected input.
   registration with subgraph/dependency refs, combined hash and cycle rejection;
   generation source hash includes graph and parameter hashes; graph-change scan/refresh
   re-evaluates all referencing bounds; undo/redo coverage for bounds edits.
-- Remaining: bounds multi-select beyond the active record. Graph parameter override UI
-  and reset landed in Phase 14.
+- [done] Bounds multi-select beyond the active record landed in Phase 9 (multi
+  duplicate/delete/copy/paste). Graph parameter override UI and reset landed in Phase 14.
 
 ### Phase 11 — Ghost previews (spacing and applied output) [landed v1]
 
@@ -1338,7 +1375,8 @@ Every node should report why it dropped or rejected input.
   stats/sample) and preview-persisted attribute store; density cells/count are included in
   ghost stats text.
 - Remaining (optional): renderer ghost-preview path only if alpha-blended textured ghosts
-  are required (line/mesh overlay proxies are the landed fallback).
+  are required; line/mesh overlay proxies remain the v1 fallback, so this is deferred
+  rather than blocking plan completion.
 
 ### Phase 12 — Splat layer routing [landed v1]
 
@@ -1497,11 +1535,13 @@ Every node should report why it dropped or rejected input.
 - [done] End-to-end tests and benchmarks (`tests_pcg_e2e.odin`): graph asset -> bounds ->
   terrain/splat snapshot -> asset pipeline variation -> ghost -> commit -> bake and
   evaluator/ghost timing checks.
-- Remaining: deferred post-v1 work in §15 (entity-less ECS/GPU batch instancing, full
-  modular socket assembly/catalog, bounds multi-select/copy-paste, spatial tile caching,
-  optional renderer alpha ghosts). Earlier §15 items (partitioned/streaming bake output,
-  cooked foliage variation manifests, socket occupancy rules, dedicated spline/terrain
-  handles, stable-ID policy/override rebasing, manual override UI operations) have landed.
+- [done] Post-v1 §15 items landed in Phase 9: entity-less runtime instance batches,
+  socket catalog/constraint descriptors and bounded greedy modular assembly, bounds
+  multi-select copy/paste, spatial tile index/caching and per-point variation
+  verification metadata. Earlier §15 items (partitioned/streaming bake output, cooked
+  foliage variation manifests, socket occupancy rules, dedicated spline/terrain handles,
+  stable-ID policy/override rebasing, manual override UI operations) landed earlier.
+  Remaining: only the optional renderer alpha-blended ghost path.
 
 ## 14. Acceptance criteria
 
@@ -1594,17 +1634,16 @@ Locked:
     parameters, merges interface outputs with stable per-iteration IDs and shares a
     256-iteration budget across nested loops.
 
-Remaining (post-v1 / future):
+Post-v1 status:
 
-1. Entity-less batched runtime instance representation (new ECS component or GPU instance
-   buffer). Generated partitioned mesh batches plus `.bpcg` manifest parsing/loading and
-   runtime policy metadata have landed; `BF_Foliage` variation manifests, socket occupancy
-   rules, dedicated spline/terrain handles, stable-ID sampler policy, override rebasing and
-   manual override UI operations have landed.
-2. Full socket compatibility/catalog and modular assembly/constraint descriptors; editor
-   socket authoring, connection rules, named anchoring and occupancy/rule checks have
-   landed.
-3. Bounds multi-select copy/paste, spatial tile/index caching and per-point variation
-   verification metadata (hardening).
-4. Optional renderer ghost-preview capability for alpha-blended textured ghosts beyond
-   line/mesh overlay proxies.
+1. [done] Entity-less batched runtime instance representation (`PCG_Runtime.odin`
+   `LEVEL_PCG_RUNTIME_INSTANCES` flat instance batches with deterministic cell batches
+   and lookup; GPU/ECS consumers upload the flat buffer without per-entity objects).
+2. [done] Full socket compatibility/catalog, constraint descriptors and bounded greedy
+   modular assembly (`PCG_Assembly.odin`); editor socket authoring, connection rules,
+   named anchoring and occupancy/rule checks landed earlier.
+3. [done] Bounds multi-select copy/paste, spatial tile/index caching and per-point
+   variation verification metadata (Phase 9; `PCG_Spatial.odin`, clipboard helpers,
+   variation flags/hash/verification and ghost stats).
+4. Optional/deferred: renderer ghost-preview capability for alpha-blended textured
+   ghosts beyond line/mesh overlay proxies (not required for v1).
