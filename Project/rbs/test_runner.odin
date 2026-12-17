@@ -31,6 +31,7 @@ TEST_PACKAGES := []string {
 	"../../Engine/src/Modules/BF_REP",
 	"../../Engine/src/Modules/BF_UI",
 	"../../Engine/src/Modules/BF_Editor",
+	"../demo",
 }
 
 run_tests :: proc() -> bool {

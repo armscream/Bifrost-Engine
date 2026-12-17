@@ -2,7 +2,7 @@
 // Project/tests_demo_animation.odin
 //
 // Pure locomotion-clip selection tests for the CCdemo Ch36 animation switcher.
-package Project
+package demo
 
 import "core:testing"
 

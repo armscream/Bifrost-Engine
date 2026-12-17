@@ -3,11 +3,11 @@
 // Local-client possession and character input. All character controls are
 // gated on possession; movement is written camera-relative into the possessed
 // character's Character_Move_Intent and consumed by Character_Movement.
-package Project
+package demo
 
 import "core:math"
-import Core "../Engine/src/Core"
-import mth "../Engine/src/Core/BF_Math"
+import Core "../../Engine/src/Core"
+import mth "../../Engine/src/Core/BF_Math"
 
 DEMO_MAP_NAME :: "CCdemo"
 

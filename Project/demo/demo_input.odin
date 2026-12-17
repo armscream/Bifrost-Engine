@@ -5,10 +5,10 @@
 // character, so controls do nothing when unpossessed. Bindings are tracked so
 // the controls panel can display and rebind them.
 
-package Project
+package demo
 
 import "core:fmt"
-import Core "../Engine/src/Core"
+import Core "../../Engine/src/Core"
 
 DEMO_INPUT_PLAYER :: u32(0)
 DEMO_INPUT_CONTEXT_NAME :: "Gameplay"

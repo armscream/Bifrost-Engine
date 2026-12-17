@@ -1,11 +1,11 @@
 // Project/tests_main_menu.odin
 //
 // Pure menu save filtering/layout tests and HUD world projection checks.
-package Project
+package demo
 
 import "core:testing"
-import Core "../Engine/src/Core"
-import mth "../Engine/src/Core/BF_Math"
+import Core "../../Engine/src/Core"
+import mth "../../Engine/src/Core/BF_Math"
 
 @(test)
 demo_main_menu_save_list_allows_only_demo_map :: proc(t: ^testing.T) {

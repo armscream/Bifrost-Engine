@@ -2,10 +2,10 @@
 //
 // Game-only control tips HUD. The layer is map-scoped to Ccdemo and the text is
 // queued only while the local controller possesses a character in that map.
-package Project
+package demo
 
-import Core "../Engine/src/Core"
-import mth "../Engine/src/Core/BF_Math"
+import Core "../../Engine/src/Core"
+import mth "../../Engine/src/Core/BF_Math"
 
 DEMO_HUD_HINT :: "WASD Move  •  SPACE Jump  •  CTRL Strafe Mode  •  ALT Free-look  •  TAB Camera  •  Y Character  •  MMB Orbit / Wheel Zoom (Third Person)  •  Mouse Look (First Person)"
 DEMO_HEALTH_BAR_WIDTH :: f32(60)

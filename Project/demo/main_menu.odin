@@ -5,12 +5,12 @@
 // OPTIONS, GRAPHICS and EXIT. PLAY opens the map list (only Ccdemo is exposed);
 // selecting a row outlines it and OPEN loads the selected map.
 
-package Project
+package demo
 
 import "core:os"
 import "core:path/filepath"
 import "core:strings"
-import Core "../Engine/src/Core"
+import Core "../../Engine/src/Core"
 
 DEMO_MENU_TITLE :: "BIFROST ENGINE"
 DEMO_MENU_SUBTITLE :: "Character Controller Demo"

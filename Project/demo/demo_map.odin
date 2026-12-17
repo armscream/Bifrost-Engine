@@ -3,9 +3,9 @@
 // Map-change event subscription and async travel helpers for the demo.
 // Map-scoped gameplay/UI observes these flags rather than polling the travel
 // worker directly.
-package Project
+package demo
 
-import Core "../Engine/src/Core"
+import Core "../../Engine/src/Core"
 
 Demo_Map_State :: struct {
 	subscription:     Core.Map_Subscription_Handle,

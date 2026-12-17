@@ -2,11 +2,11 @@
 //
 // Camera-relative movement tests: the movement basis comes from the rendered
 // camera view-projection matrix so WASD always matches the active view.
-package Project
+package demo
 
 import "core:math"
 import "core:testing"
-import mth "../Engine/src/Core/BF_Math"
+import mth "../../Engine/src/Core/BF_Math"
 
 @(private = "file")
 demo_test_view_proj :: proc(forward: mth.Vec3) -> mth.Mat4 {

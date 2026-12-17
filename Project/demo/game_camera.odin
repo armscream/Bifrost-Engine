@@ -5,11 +5,11 @@
 // Spring_Arm components (head socket attachment, first-person captured look,
 // third-person MMB orbit and wheel zoom). The project only cycles the active
 // view and reads the look yaw the rig publishes on Character_Move_Intent.
-package Project
+package demo
 
 import "core:math"
-import Core "../Engine/src/Core"
-import mth "../Engine/src/Core/BF_Math"
+import Core "../../Engine/src/Core"
+import mth "../../Engine/src/Core/BF_Math"
 
 project_camera_next_view :: proc() -> i32 {
 	return Core.engine_controller_next_view(Core.engine_controller_local())

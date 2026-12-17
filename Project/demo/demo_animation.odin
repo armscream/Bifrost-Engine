@@ -6,10 +6,10 @@
 // character movement system writes the transform in Update; this system runs in
 // PreRender before the renderer extracts the pose.
 
-package Project
+package demo
 
 import "core:math"
-import Core "../Engine/src/Core"
+import Core "../../Engine/src/Core"
 
 DEMO_ANIM_IDLE_CLIP :: "Idle"
 DEMO_ANIM_RUN_CLIP  :: "Run"

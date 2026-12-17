@@ -3,9 +3,9 @@
 // In-game Escape toolbar: MAIN MENU (top left), CONTROLS | OPTIONS | GRAPHICS
 // (center) and QUIT (top right), plus the shared settings panels below it.
 
-package Project
+package demo
 
-import Core "../Engine/src/Core"
+import Core "../../Engine/src/Core"
 
 Demo_Game_Menu_State :: struct {
 	initialized:     bool,

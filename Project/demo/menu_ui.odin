@@ -3,10 +3,10 @@
 // Shared HUD buttons and the Controls / Options / Graphics panels used by the
 // startup main menu and the in-game Escape toolbar.
 
-package Project
+package demo
 
 import "core:fmt"
-import Core "../Engine/src/Core"
+import Core "../../Engine/src/Core"
 
 Demo_UI_Panel :: enum u8 {
 	None,

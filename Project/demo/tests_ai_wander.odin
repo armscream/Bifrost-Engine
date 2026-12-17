@@ -3,15 +3,15 @@
 //
 // Project-side AI_Wander integration with ECS Character_Movement and physics,
 // using a stub nav service so the project owns and tests its wander policy.
-package Project
+package demo
 
 import "core:math"
 import "core:testing"
-import Core "../Engine/src/Core"
-import CoreSchema "../Engine/src/Core/Schema"
-import mth "../Engine/src/Core/BF_Math"
-import ECS "../Engine/src/Modules/BF_ECS"
-import Physics "../Engine/src/Modules/BF_Box3D_Physics"
+import Core "../../Engine/src/Core"
+import CoreSchema "../../Engine/src/Core/Schema"
+import mth "../../Engine/src/Core/BF_Math"
+import ECS "../../Engine/src/Modules/BF_ECS"
+import Physics "../../Engine/src/Modules/BF_Box3D_Physics"
 
 @(private)
 project_test_active_map_name :: proc() -> string {

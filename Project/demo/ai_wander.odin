@@ -3,12 +3,12 @@
 // Project-side AI wander behavior. The engine/Nav SDK owns navigation; this
 // game code owns the wandering policy and entity state. It is bound to the
 // authored "ai_wander" entity system schema from Project/main.odin.
-package Project
+package demo
 
 import "base:runtime"
 import "core:math"
-import Core "../Engine/src/Core"
-import mth "../Engine/src/Core/BF_Math"
+import Core "../../Engine/src/Core"
+import mth "../../Engine/src/Core/BF_Math"
 
 AI_Wander_Config :: struct {
 	radius:         f32,
