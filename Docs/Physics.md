@@ -140,6 +140,32 @@ Use the Ballistics editor tab test range to preview spread, impacts,
 penetration/ricochet vectors, explosions and fragments. Server code replicates
 seeds, group ids and impacts, not rays.
 
+### Sample physics assets
+
+The project ships deterministic sample assets under `Project/import/physics/`:
+
+- `humanoid_ragdoll.bphys` - eight-body humanoid ragdoll with capsule
+  simulation shapes, query-only hitbox spheres and joint constraints. Its
+  `skeleton_hash` is `COOK_SAMPLE_RAGDOLL_SKELETON_HASH`
+  (`0x53414D504C450001`); pass `skeleton_hash = 0` to bind it to any skeleton.
+- `sample_car.bvehicle` - default four-wheel car (1200 kg, drive/steer/brake,
+  suspension, tire and surface table).
+- `sample_fixed_wing.bflight` and `sample_helicopter.bflight` - flight presets
+  exercising aero surfaces/thrusters and multi-rotor sources.
+- `rifle_556.bballistic` - Standard profile with G7 drag, penetration and
+  ricochet curves and deterministic spread.
+- `steel_rha.barmor` - armor material id 1, 1.15 RHA/mm, 20 mm nominal
+  thickness and a ricochet-angle curve.
+
+Regenerate them (bytes are deterministic):
+
+```sh
+odin run Engine/src/Tools/physics_samples -- Project/import/physics
+```
+
+The `Asset_Formats`, `BF_Box3D_Physics` and `BF_Ballistics` test suites parse
+the shipped files and create runtime objects from them.
+
 ### Levels and maps
 
 - `.blevel` is the authoring document. Physics body/collider/constraint edits
@@ -202,8 +228,22 @@ above. Each test logs a `[BENCH]` line with the measured value.
 | Physics snapshot batch quantize (128 x 2000 iterations) | `BF_REP.rep_physics_batch_quantize_simd_equivalence_and_throughput` | 1000 ms |
 | 100/1000/10000 editor overlay boxes | `BF_Editor_Physics.test_physics_editor_overlay_vertex_budget_and_benchmark` | 100 ms, 16384 vertex cap |
 | 100/175/250 client replication budgets | `BF_REP.rep_physics_scale_*_clients_budget` | 96 KiB/s client, 25 MiB/s aggregate |
+| Reference bodies 1k/10k/50k (10% dynamic) | `BF_Box3D_Physics.test_benchmark_reference_bodies_1k_10k_50k` | opt-in; 50/100/500 ms step budget |
+| Reference ballistics 100/1k/8k projectiles | `BF_Ballistics.test_ballistics_reference_scale_projectiles_100_1k_8k` | opt-in; 20/20/80 ms step budget |
 | Steady-state allocation checks | `BF_Box3D_Physics.test_physics_steady_state_step_allocates_nothing`, `BF_Ballistics.test_ballistics_soak_no_steady_state_allocation`, `BF_REP.rep_physics_soak_and_allocation_free_prediction` | 0 allocations |
 | Replay determinism and malformed input | `BF_Box3D_Physics.test_replay_validate_reports_no_divergence`, `test_replay_fuzz_malformed_recordings_is_safe`, `BF_REP.rep_physics_fuzz_malformed_payloads_is_safe` | pass, no crash |
+
+The 1k/10k/50k-body and 100/1k/8k-projectile matrix rows are opt-in so the CI
+suite stays short:
+
+```sh
+odin test Engine/src/Modules/BF_Box3D_Physics -define:ODIN_TEST_THREADS=1 \
+  -define:BF_PHYSICS_REFERENCE_BENCH=true \
+  -define:ODIN_TEST_NAMES=BF_Box3D_Physics.test_benchmark_reference_bodies_1k_10k_50k
+odin test Engine/src/Plugins/BF_Ballistics -define:ODIN_TEST_THREADS=1 \
+  -define:BF_PHYSICS_REFERENCE_BENCH=true \
+  -define:ODIN_TEST_NAMES=BF_Ballistics.test_ballistics_reference_scale_projectiles_100_1k_8k
+```
 
 Measured on the development host (2026-12-17, default Odin test build; remeasure
 on target hardware before locking production budgets):
@@ -218,6 +258,14 @@ on target hardware before locking production budgets):
 | Physics snapshot quantization, scalar -> SIMD | 231.482 ms -> 141.520 ms (1.6x) |
 | 1024 active projectiles | 0.759 ms/tick |
 | Editor overlay 100 / 1000 / 10000 boxes | 0.137 / 1.197 / 8.078 ms |
+| Reference bodies 1k / 10k / 50k (10% dynamic, 4 workers) | 0.197 / 6.258 / 7.879 ms/tick; setup 27.6 / 191.7 / 1073.5 ms |
+| Reference body Box3D bytes 1k / 10k / 50k | 2,126,496 / 19,402,680 / 86,378,920 bytes |
+| Reference ballistics 100 / 1k / 8k active projectiles | 0.090 / 0.950 / 11.582 ms/tick |
+
+The 50k-body reference scene exceeds the 64 MB default warning threshold but
+stays under the 128 MB hard cap; 8192 active projectiles fit in the raised
+plugin pool (8192 projectile slots, 4096-event ring), while the default active
+budget remains 1024.
 
 ---
 
@@ -277,7 +325,7 @@ Rules:
   new Core SDK when `PHYSICS_SERVICE_VERSION` changes; caches of the vtable
   (for example `BF_Ballistics`) are refreshed on module registration.
 - Ballistics moved from ad-hoc trace stubs to `.bballistic`/`.barmor` assets,
-  fixed-capacity pools (2048 projectiles, 512 groups, 2048-event ring) and a
+  fixed-capacity pools (8192 projectiles, 512 groups, 4096-event ring) and a
   cached physics vtable. The plugin must never link `vendor:box3d`.
 - The editor tabs are the supported authoring path; direct `.blevel` edits
   still round-trip through the same document model and undo snapshots.

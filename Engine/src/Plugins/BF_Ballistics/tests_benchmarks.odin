@@ -18,6 +18,10 @@ import mth "../../Core/BF_Math"
 BALLISTICS_BENCH_STEP_BUDGET_MS :: f32(100.0)
 BALLISTICS_BENCH_SIMD_BUDGET_MS :: f32(1000.0)
 
+// Reference matrix runs are opt-in so the normal CI suite stays fast. Enable
+// with -define:BF_PHYSICS_REFERENCE_BENCH=true.
+BF_PHYSICS_REFERENCE_BENCH :: #config(BF_PHYSICS_REFERENCE_BENCH, false)
+
 @(private)
 ballistics_bench_simd_run :: proc(
 	use_simd: bool,
@@ -219,4 +223,89 @@ test_ballistics_soak_no_steady_state_allocation :: proc(t: ^testing.T) {
 	stats: Core.Ballistics_Budget_Stats
 	testing.expect(t, Core.engine_ballistics_budget_stats(&stats))
 	testing.expect(t, stats.active_projectiles <= stats.max_active)
+}
+
+@(private)
+ballistics_reference_scale_run :: proc(
+	t: ^testing.T,
+	prof_id: Core.Asset_ID,
+	target: int,
+) {
+	Core.engine_ballistics_reset()
+	Core.engine_ballistics_set_budget(0, u32(target))
+	FAKE = Fake_Physics{gravity = {0, -9.81, 0}}
+
+	groups: [128]Core.Ballistics_Group_Handle
+	spawned_total := 0
+	for spawned_total < target {
+		count := min(Core.BALLISTICS_MAX_PROJECTILES_PER_GROUP, target - spawned_total)
+		group_index := spawned_total / Core.BALLISTICS_MAX_PROJECTILES_PER_GROUP
+		if group_index >= len(groups) do break
+		seed := u64(group_index + 1) * 7919
+		group, spawned, res := Core.engine_ballistics_spawn(Core.Ballistics_Spawn_Desc {
+			profile   = prof_id,
+			origin    = {f32(group_index) * 2.0, 2.0, 0},
+			direction = {0, 0, 1},
+			speed     = 120,
+			seed      = seed,
+			spread    = Core.Ballistics_Spread_Desc {
+				pattern         = .Cone,
+				distribution    = .Random,
+				count           = u16(count),
+				outer_angle_deg = 4,
+				seed            = seed,
+			},
+		})
+		if res.error != .None || spawned == 0 do break
+		groups[group_index] = group
+		spawned_total += int(spawned)
+	}
+	testing.expectf(t, spawned_total >= target, "spawned %d of %d reference projectiles", spawned_total, target)
+
+	dt := f32(1.0 / 60.0)
+	for _ in 0 ..< 2 do Core.engine_ballistics_step(dt)
+	start := time.tick_now()
+	ticks := 20
+	for _ in 0 ..< ticks do Core.engine_ballistics_step(dt)
+	avg_ms := f32(time.duration_milliseconds(time.tick_since(start))) / f32(ticks)
+
+	stats: Core.Ballistics_Budget_Stats
+	testing.expect(t, Core.engine_ballistics_budget_stats(&stats))
+	budget_ms := max(f32(20.0), f32(target) * 0.01)
+	log.infof(
+		"[BENCH] reference_ballistics requested=%d active=%d groups=%d avg_step_ms=%.3f budget_ms=%.1f",
+		target, stats.active_projectiles, stats.active_groups, avg_ms, budget_ms,
+	)
+	testing.expectf(
+		t, avg_ms <= budget_ms,
+		"reference projectiles=%d avg step %.2f ms exceeds %.1f ms budget",
+		target, avg_ms, budget_ms,
+	)
+	for i in 0 ..< (spawned_total + Core.BALLISTICS_MAX_PROJECTILES_PER_GROUP - 1) / Core.BALLISTICS_MAX_PROJECTILES_PER_GROUP {
+		if groups[i] != Core.BALLISTICS_GROUP_HANDLE_INVALID do Core.engine_ballistics_cancel_group(groups[i])
+	}
+}
+
+@(test)
+test_ballistics_reference_scale_projectiles_100_1k_8k :: proc(t: ^testing.T) {
+	sync.mutex_lock(&BALLISTICS_TEST_LOCK)
+	defer sync.mutex_unlock(&BALLISTICS_TEST_LOCK)
+	if !BF_PHYSICS_REFERENCE_BENCH {
+		log.info("[BENCH] reference ballistics skipped (run with -define:BF_PHYSICS_REFERENCE_BENCH=true)")
+		return
+	}
+	env, ok := test_env_init(t)
+	if !ok do return
+	defer test_env_destroy(env)
+
+	prof_id, prof_ok := ballistics_bench_profile(
+		env, formats.BBAL_FEATURE_GRAVITY | formats.BBAL_FEATURE_DRAG |
+			formats.BBAL_FEATURE_BALLISTIC_COEFFICIENT | formats.BBAL_FEATURE_DETERMINISTIC_SPREAD,
+	)
+	testing.expect(t, prof_ok)
+	if !prof_ok do return
+	scales := [?]int{100, 1000, 8000}
+	for scale in scales {
+		ballistics_reference_scale_run(t, prof_id, scale)
+	}
 }

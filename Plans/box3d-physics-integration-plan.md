@@ -28,8 +28,9 @@ document owns the detailed design; this file owns ordering and acceptance.
 | 8 | Networking (BF_REP, 100–250 players), replay tab/timeline | Landed |
 | 9 | `BF_Ballistics` plugin: profiles, spread groups, penetration/ricochet | Landed |
 | 10 | Hardening, benchmarks, SIMD glue loops, docs | Landed |
+| 11 | Sample physics assets and reference-scale benchmarks | Landed |
 
-Stages 0-10 are landed (2026-12-17). Update this table and the stage
+Stages 0-11 are landed (2026-12-17). Update this table and the stage
 checkboxes as later stages land.
 
 ## 2. Dependency graph
@@ -54,6 +55,7 @@ flowchart TD
     S7 --> S10
     S9 --> S10
     S8 --> S10
+    S10 --> S11[11 Sample assets and reference benchmarks]
 ```
 
 ## 3. Cross-cutting invariants
@@ -1132,7 +1134,88 @@ odin check Project -no-entry-point
 - Deferred: no authored sample `.bphys`/`.bvehicle`/`.bflight`/`.bballistic`/
   `.barmor` assets ship in the project yet (authoring snippets live in
   `Docs/Physics.md`), and the 10k/50k-body and 8k-projectile reference runs are
-  documented matrix steps rather than CI tests.
+  documented matrix steps rather than CI tests. Both are closed by Stage 11.
+
+---
+
+## Stage 11 — Sample physics assets and reference benchmarks
+
+**Target state:** the project ships one authored sample of every physics-facing
+asset format, and the full reference benchmark matrix (1k/10k/50k bodies and
+100/1k/8k projectiles) runs from headless opt-in commands with measured results
+captured.
+
+### Scope
+
+- Ship deterministic sample assets under `Project/import/physics/`:
+  `.bphys` humanoid ragdoll with hitboxes, `.bvehicle` default car, `.bflight`
+  fixed-wing and helicopter presets, `.bballistic` rifle profile and `.barmor`
+  steel armor material.
+- Add a deterministic sample-asset generator (`asset_cook` plus
+  `Engine/src/Tools/physics_samples`) so the shipped bytes can be regenerated.
+- Raise the ballistics runtime pool to the architecture reference capacity
+  (8192 active projectiles, 4096-event ring) while keeping the default active
+  budget at 1024.
+- Add opt-in reference benchmarks for 1k/10k/50k bodies and 100/1k/8k
+  projectiles, gated by `-define:BF_PHYSICS_REFERENCE_BENCH=true`.
+- Validate shipped samples through `Asset_Formats`, `BF_Box3D_Physics` and
+  `BF_Ballistics` tests.
+
+### Definition of done
+
+- [x] Every sample format ships in the project and parses.
+- [x] Runtime tests create a ragdoll, vehicle and both flight samples from the
+      shipped files.
+- [x] Ballistics tests resolve the shipped profile/material and spawn a
+      projectile.
+- [x] Sample generation is deterministic (regeneration produces identical
+      bytes).
+- [x] Reference benchmarks cover 1k/10k/50k bodies and 100/1k/8k projectiles.
+- [x] Measured results are recorded in `Docs/Physics.md`.
+
+### Validation
+
+```sh
+odin run Engine/src/Tools/physics_samples -- Project/import/physics
+odin test Engine/src/Shared/Asset_Formats -define:ODIN_TEST_THREADS=1
+odin test Engine/src/Modules/BF_Box3D_Physics -define:ODIN_TEST_THREADS=1
+odin test Engine/src/Plugins/BF_Ballistics -define:ODIN_TEST_THREADS=1
+odin test Engine/src/Modules/BF_Box3D_Physics -define:ODIN_TEST_THREADS=1 \
+  -define:BF_PHYSICS_REFERENCE_BENCH=true \
+  -define:ODIN_TEST_NAMES=BF_Box3D_Physics.test_benchmark_reference_bodies_1k_10k_50k
+odin test Engine/src/Plugins/BF_Ballistics -define:ODIN_TEST_THREADS=1 \
+  -define:BF_PHYSICS_REFERENCE_BENCH=true \
+  -define:ODIN_TEST_NAMES=BF_Ballistics.test_ballistics_reference_scale_projectiles_100_1k_8k
+```
+
+### Landed notes
+
+- `Engine/src/Tools/asset_cook/physics_samples.odin` writes six deterministic
+  samples; `Engine/src/Tools/physics_samples/main.odin` is the CLI.
+  `Project/import/physics/` ships `humanoid_ragdoll.bphys`,
+  `sample_car.bvehicle`, `sample_fixed_wing.bflight`,
+  `sample_helicopter.bflight`, `rifle_556.bballistic` and
+  `steel_rha.barmor`. Regeneration was verified byte-identical via sha256.
+- The ragdoll sample has eight bodies, seven constraints and query-only hitbox
+  spheres; it is bound to `COOK_SAMPLE_RAGDOLL_SKELETON_HASH`; pass
+  `skeleton_hash = 0` to bind it to any skeleton.
+- `BF_Ballistics/Runtime.odin`: `BALLISTICS_MAX_ACTIVE_CAPACITY` 2048 -> 8192
+  and `BALLISTICS_EVENT_RING_CAPACITY` 2048 -> 4096; default `max_active`
+  remains 1024.
+- New tests: `Asset_Formats.physics_samples_parse_round_trip`,
+  `BF_Box3D_Physics.test_shipped_physics_samples_create_runtime_objects`,
+  `BF_Ballistics.test_shipped_ballistics_samples_resolve_and_spawn`,
+  `BF_Box3D_Physics.test_benchmark_reference_bodies_1k_10k_50k` (opt-in) and
+  `BF_Ballistics.test_ballistics_reference_scale_projectiles_100_1k_8k`
+  (opt-in).
+- Measured (2026-12-17, dev host, serial test build): reference bodies
+  1k/10k/50k avg step `0.197 / 6.258 / 7.879 ms`, setup `27.6 / 191.7 /
+  1073.5 ms`, Box3D bytes `2,126,496 / 19,402,680 / 86,378,920`; reference
+  ballistics 100/1k/8k active projectiles `0.090 / 0.950 / 11.582 ms/tick`.
+  The 50k-body scene exceeds the 64 MB default warning but stays under the
+  128 MB hard cap.
+- Validation run 2026-12-17: `Asset_Formats` 31 tests, `BF_Box3D_Physics` 45
+  tests and `BF_Ballistics` 11 tests pass; opt-in reference benchmarks pass.
 
 ---
 
@@ -1149,3 +1232,4 @@ odin check Project -no-entry-point
 - [x] Stage 8 — Networking, 100–250 players, replay editor
 - [x] Stage 9 — BF_Ballistics plugin
 - [x] Stage 10 — Hardening, benchmarks, SIMD, docs
+- [x] Stage 11 — Sample assets and reference benchmarks

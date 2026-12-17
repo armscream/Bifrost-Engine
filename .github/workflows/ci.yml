@@ -54,6 +54,7 @@ jobs:
           odin check Engine/src/Modules/BF_REP -no-entry-point
           odin check Engine/src/Modules/BF_UI -no-entry-point
           odin check Engine/src/Plugins/BF_Ballistics -no-entry-point
+          odin check Engine/src/Tools/physics_samples -no-entry-point
 
       - name: Validate replay determinism
         shell: bash
