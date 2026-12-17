@@ -6,7 +6,7 @@ import UI "../UI"
 import Core ".."
 
 EDITOR_EXTENSION_POINT_SERVICE_NAME :: "BF_Editor.ExtensionPoint"
-EDITOR_EXTENSION_POINT_VERSION      :: u32(27)
+EDITOR_EXTENSION_POINT_VERSION      :: u32(28)
 
 @(private)
 editor_extension_point :: proc() -> ^Editor_Extension_Point {
@@ -109,10 +109,28 @@ Editor_Gizmo_Object_Update :: proc "c" (user: rawptr, state: ^UI.UI_Gizmo3D_Stat
 
 Editor_Gizmo_Object_End :: proc "c" (user: rawptr)
 
+// Pane-aware gizmo callbacks (v28). `pane` is the pane whose camera the drag
+// started in; selection and undo stay shared across panes.
+Editor_Gizmo_Object_Begin_Pane :: proc "c" (user: rawptr, pane: u32)
+
+Editor_Gizmo_Object_Update_Pane :: proc "c" (user: rawptr, pane: u32, state: ^UI.UI_Gizmo3D_State)
+
+Editor_Gizmo_Object_End_Pane :: proc "c" (user: rawptr, pane: u32)
+
 Editor_Cancel_Action :: proc "c" (user: rawptr)
 
 Editor_Pick_Provider :: proc "c" (
 	user: rawptr,
+	origin: [3]f32,
+	direction: [3]f32,
+	max_distance: f32,
+	out_entity_index: ^u32,
+) -> bool
+
+// Pane-aware pick provider (v28). `pane` matches viewport_count/viewport_info.
+Editor_Pick_Provider_Pane :: proc "c" (
+	user: rawptr,
+	pane: u32,
 	origin: [3]f32,
 	direction: [3]f32,
 	max_distance: f32,
@@ -124,6 +142,14 @@ Editor_Pick_Provider :: proc "c" (
 // so the host does not select or drag an entity underneath the pointer.
 Editor_Viewport_Press_Handler :: proc "c" (
 	user: rawptr,
+	x, y: f32,
+	mods: u32,
+) -> bool
+
+// Pane-aware viewport press handler (v28).
+Editor_Viewport_Press_Handler_Pane :: proc "c" (
+	user: rawptr,
+	pane: u32,
 	x, y: f32,
 	mods: u32,
 ) -> bool
@@ -180,6 +206,33 @@ Editor_Viewport_Info :: struct {
 	focused:    bool,
 	projection: u8,
 }
+
+// Extension viewport icon (v28). Icons are world-anchored billboards; the host
+// projects them per pane using that pane's camera. `label` is borrowed for the
+// duration of the provider call and copied by the host for the tooltip.
+Editor_Icon_Entry :: struct {
+	position: [3]f32,
+	glyph:    u8,
+	kind:     u8,
+	selected: bool,
+	id:       Level_Object_ID,
+	label:    Editor_String,
+}
+
+Editor_Icon_Provider :: proc "c" (
+	user: rawptr,
+	pane: u32,
+	out: [^]Editor_Icon_Entry,
+	capacity: u32,
+) -> u32
+
+Editor_Icon_Click :: proc "c" (
+	user: rawptr,
+	kind: u8,
+	id: Level_Object_ID,
+	additive: bool,
+	toggle: bool,
+) -> bool
 
 Editor_Extension_Point :: struct {
 	instance:    rawptr,
@@ -384,5 +437,41 @@ Editor_Extension_Point :: struct {
 	set_terrain_material_graph_handler: proc "c" (
 		instance: rawptr,
 		handler: ^Editor_Terrain_Graph_Handler,
+	) -> bool,
+
+	// Per-pane hooks (v28). Pane indices match viewport_count/viewport_info.
+	viewport_view_proj: proc "c" (
+		instance: rawptr,
+		index: u32,
+		out_view_proj: ^[16]f32,
+		out_position: ^[3]f32,
+	) -> bool,
+
+	set_pick_provider_pane: proc "c" (
+		instance: rawptr,
+		user: rawptr,
+		pick: Editor_Pick_Provider_Pane,
+	) -> bool,
+
+	set_viewport_press_handler_pane: proc "c" (
+		instance: rawptr,
+		user: rawptr,
+		handler: Editor_Viewport_Press_Handler_Pane,
+	) -> bool,
+
+	set_gizmo_object_pane: proc "c" (
+		instance: rawptr,
+		state: ^UI.UI_Gizmo3D_State,
+		user: rawptr,
+		begin: Editor_Gizmo_Object_Begin_Pane,
+		update: Editor_Gizmo_Object_Update_Pane,
+		end: Editor_Gizmo_Object_End_Pane,
+	) -> bool,
+
+	set_icon_provider: proc "c" (
+		instance: rawptr,
+		user: rawptr,
+		provider: Editor_Icon_Provider,
+		click: Editor_Icon_Click,
 	) -> bool,
 }
