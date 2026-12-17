@@ -5,6 +5,8 @@ package BF_Editor_Physics
 
 import "base:runtime"
 import "core:fmt"
+import "core:strconv"
+import "core:strings"
 
 import Core "../../Core"
 
@@ -257,5 +259,74 @@ physics_ui_on_bake :: proc "c" (user: rawptr, widget: u64) {
 			fmt.tprintf("[BF_Editor_Physics] bake failed for %s\n", model_source),
 			true,
 		)
+	}
+}
+
+@(private)
+physics_ui_read_u32 :: proc(widget: u64, fallback: u32) -> u32 {
+	if widget == 0 do return fallback
+	buf: [64]u8
+	text := strings.trim_space(physics_ui_get_text(widget, buf[:]))
+	if len(text) == 0 do return fallback
+	if value, ok := strconv.parse_int(text); ok && value >= 0 do return u32(value)
+	return fallback
+}
+
+@(private)
+physics_ui_on_add_constraint :: proc "c" (user: rawptr, widget: u64) {
+	context = runtime.default_context()
+	_ = user
+	_ = widget
+	if !EXT.has_selected do return
+	other := physics_ui_read_u32(EXT.ui.join_entity_box, 0)
+	if other == EXT.selected_entity do return
+	c := physics_authoring_default_constraint(EXT.selected_entity, other)
+	if physics_authoring_add_constraint(c, "Add constraint") {
+		physics_ui_after_mutation()
+	}
+}
+
+@(private)
+physics_ui_on_apply_constraint :: proc "c" (user: rawptr, widget: u64) {
+	context = runtime.default_context()
+	_ = user
+	_ = widget
+	index := EXT.selected_constraint
+	if index < 0 do return
+	c: Core.Map_DB_Physics_Constraint
+	if Core.engine_mapdb_physics_constraint_at(u32(index), &c).error != .None do return
+	ui := &EXT.ui
+	type_index := physics_ui_get_combo_selected(ui.joint_type_combo)
+	if type_index >= 0 && type_index <= i32(Core.Physics_Joint_Type.Filter) {
+		c.type = Core.Physics_Joint_Type(type_index)
+	}
+	c.collide_connected = physics_ui_get_checked(ui.collide_check, c.collide_connected)
+	c.enable_limit = physics_ui_get_checked(ui.limit_check, c.enable_limit)
+	c.enable_motor = physics_ui_get_checked(ui.motor_check, c.enable_motor)
+	c.enable_spring = physics_ui_get_checked(ui.spring_check, c.enable_spring)
+	c.lower_limit = physics_ui_read_f32(ui.lower_box, c.lower_limit)
+	c.upper_limit = physics_ui_read_f32(ui.upper_box, c.upper_limit)
+	c.motor_speed = physics_ui_read_f32(ui.motor_speed_box, c.motor_speed)
+	c.max_motor_force = physics_ui_read_f32(ui.motor_force_box, c.max_motor_force)
+	c.spring_hertz = physics_ui_read_f32(ui.spring_hertz_box, c.spring_hertz)
+	c.spring_damping_ratio = physics_ui_read_f32(ui.spring_damp_box, c.spring_damping_ratio)
+	c.break_force = physics_ui_read_f32(ui.break_force_box, c.break_force)
+	c.break_torque = physics_ui_read_f32(ui.break_torque_box, c.break_torque)
+	if physics_authoring_edit_constraint(u32(index), c, "Edit constraint") {
+		physics_ui_after_mutation()
+	}
+}
+
+@(private)
+physics_ui_on_remove_constraint :: proc "c" (user: rawptr, widget: u64) {
+	context = runtime.default_context()
+	_ = user
+	_ = widget
+	index := EXT.selected_constraint
+	if index < 0 do return
+	if physics_authoring_remove_constraint(u32(index), "Remove constraint") {
+		EXT.selected_constraint = -1
+		EXT.ui.loaded_constraint = -1
+		physics_ui_after_mutation()
 	}
 }

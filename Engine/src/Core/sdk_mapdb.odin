@@ -228,6 +228,13 @@ Map_DB_Entity_Info :: struct {
 	physics_shape_count: u32,
 	physics_points:      [^][3]f32,
 	physics_point_count: u32,
+
+	// Stage 5 physics asset binding (append-only). `physics_asset_source` points
+	// into the document like `name`.
+	has_physics_asset:           bool,
+	physics_asset_source:        [^]u8,
+	physics_asset_source_length: u32,
+	physics_asset_skeleton_hash: u64,
 }
 
 Map_DB_String_Info :: struct {
@@ -330,6 +337,21 @@ Map_DB_Physics_Service_ABI :: struct {
 	physics_constraint_at: proc(
 		index: u32,
 		out: ^Map_DB_Physics_Constraint,
+	) -> Map_DB_Service_Result,
+
+	// Stage 5 constraint authoring and physics asset bindings (append-only).
+	physics_constraint_add: proc(
+		constraint: Map_DB_Physics_Constraint,
+	) -> (Map_DB_Service_Result, u32),
+	physics_constraint_set: proc(
+		index: u32,
+		constraint: Map_DB_Physics_Constraint,
+	) -> Map_DB_Service_Result,
+	physics_constraint_remove: proc(index: u32) -> Map_DB_Service_Result,
+	set_entity_physics_asset: proc(
+		entity_index: u32,
+		source: string,
+		skeleton_hash: u64,
 	) -> Map_DB_Service_Result,
 }
 
@@ -1304,3 +1326,44 @@ engine_mapdb_physics_constraint_at :: proc(
 	return svc.physics_constraint_at(index, out)
 }
 
+
+engine_mapdb_physics_constraint_add :: proc(
+	constraint: Map_DB_Physics_Constraint,
+) -> (Map_DB_Service_Result, u32) {
+	svc := map_db_physics_service()
+	if svc == nil || svc.physics_constraint_add == nil {
+		return Map_DB_Service_Result{error = .Service_Missing}, 0
+	}
+	return svc.physics_constraint_add(constraint)
+}
+
+engine_mapdb_physics_constraint_set :: proc(
+	index: u32,
+	constraint: Map_DB_Physics_Constraint,
+) -> Map_DB_Service_Result {
+	svc := map_db_physics_service()
+	if svc == nil || svc.physics_constraint_set == nil {
+		return Map_DB_Service_Result{error = .Service_Missing}
+	}
+	return svc.physics_constraint_set(index, constraint)
+}
+
+engine_mapdb_physics_constraint_remove :: proc(index: u32) -> Map_DB_Service_Result {
+	svc := map_db_physics_service()
+	if svc == nil || svc.physics_constraint_remove == nil {
+		return Map_DB_Service_Result{error = .Service_Missing}
+	}
+	return svc.physics_constraint_remove(index)
+}
+
+engine_mapdb_set_entity_physics_asset :: proc(
+	entity_index: u32,
+	source: string,
+	skeleton_hash: u64,
+) -> Map_DB_Service_Result {
+	svc := map_db_physics_service()
+	if svc == nil || svc.set_entity_physics_asset == nil {
+		return Map_DB_Service_Result{error = .Service_Missing}
+	}
+	return svc.set_entity_physics_asset(entity_index, source, skeleton_hash)
+}

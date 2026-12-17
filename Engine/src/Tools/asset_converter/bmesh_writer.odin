@@ -390,6 +390,12 @@ convert_asset :: proc(settings: Conversion_Settings) -> Conversion_Result {
 		return result
 	}
 	defer delete(skeletons_dir)
+	physics_dir, physics_join_err := filepath.join({root_dir, "physics"}, context.allocator)
+	if physics_join_err != nil {
+		result.message = fmt.tprintf("could not join physics dir: %v", physics_join_err)
+		return result
+	}
+	defer delete(physics_dir)
 
 	if len(meshes_dir) > 0 && !os.exists(meshes_dir) {
 		if mk_err := os.make_directory_all(meshes_dir); mk_err != nil {
@@ -406,6 +412,12 @@ convert_asset :: proc(settings: Conversion_Settings) -> Conversion_Result {
 	if skinned && len(skeletons_dir) > 0 && !os.exists(skeletons_dir) {
 		if mk_err := os.make_directory_all(skeletons_dir); mk_err != nil {
 			result.message = fmt.tprintf("could not create %q: %v", skeletons_dir, mk_err)
+			return result
+		}
+	}
+	if skinned && len(physics_dir) > 0 && !os.exists(physics_dir) {
+		if mk_err := os.make_directory_all(physics_dir); mk_err != nil {
+			result.message = fmt.tprintf("could not create %q: %v", physics_dir, mk_err)
 			return result
 		}
 	}
@@ -609,6 +621,19 @@ convert_asset :: proc(settings: Conversion_Settings) -> Conversion_Result {
 				log.warnf("[asset_converter] skeleton write failed: %s", skel_res.message)
 			}
 			delete(skel_path)
+		}
+
+		// Cook a default ragdoll rig alongside the skeleton; the editor can
+		// edit and reassign it later.
+		if rig, rig_ok := cook.cook_generate_bphys_from_skeleton(&skel_input); rig_ok {
+			defer cook.cook_physics_asset_destroy(&rig)
+			physics_name := fmt.tprintf("%s.bphys", skel_stem)
+			if physics_path, physics_join_ok := filepath.join({physics_dir, physics_name}, context.allocator); physics_join_ok == nil {
+				if rig_res := cook.cook_write_bphys(physics_path, &rig); !rig_res.ok {
+					log.warnf("[asset_converter] physics asset write failed: %s", rig_res.message)
+				}
+				delete(physics_path)
+			}
 		}
 
 		animations := build_animation_inputs(

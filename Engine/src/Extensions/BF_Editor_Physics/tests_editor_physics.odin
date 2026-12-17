@@ -1,6 +1,9 @@
 package BF_Editor_Physics
 
 import "base:runtime"
+import "core:mem"
+import "core:os"
+import "core:path/filepath"
 import "core:testing"
 import "core:sync"
 
@@ -32,6 +35,8 @@ Fake_Entity :: struct {
 	physics:      Core.Map_DB_Physics,
 	shapes:       [dynamic]Core.Map_DB_Physics_Shape,
 	points:       [dynamic][3]f32,
+	physics_asset_source: string,
+	physics_asset_hash:   u64,
 }
 
 @(private = "file")
@@ -50,6 +55,13 @@ TEST_STATE :: struct {
 
 	set_calls:    int,
 	remove_calls: int,
+
+	constraints: [dynamic]Core.Map_DB_Physics_Constraint,
+	sidecar_set_asset_calls: int,
+	sidecar_last_asset_entity: u32,
+	sidecar_last_asset_source: string,
+	sidecar_last_asset_hash: u64,
+	sidecar_last_constraint_calls: int,
 
 	renderer: Core.Renderer_Service_ABI,
 	mapdb:    Core.Map_DB_Service_ABI,
@@ -165,6 +177,12 @@ fake_mapdb_get_entity :: proc(
 	out.physics_shape_count = u32(len(ent.shapes))
 	if len(ent.points) > 0 do out.physics_points = raw_data(ent.points)
 	out.physics_point_count = u32(len(ent.points))
+	if len(ent.physics_asset_source) > 0 {
+		out.has_physics_asset = true
+		out.physics_asset_source = cast([^]u8)raw_data(ent.physics_asset_source)
+		out.physics_asset_source_length = u32(len(ent.physics_asset_source))
+		out.physics_asset_skeleton_hash = ent.physics_asset_hash
+	}
 	return {}
 }
 
@@ -306,7 +324,7 @@ fake_sidecar_remove_physics :: proc(entity_index: u32) -> Core.Map_DB_Service_Re
 
 @(private = "file")
 fake_sidecar_constraint_count :: proc() -> u32 {
-	return 0
+	return u32(len(TEST_STATE_VALUE.constraints))
 }
 
 @(private = "file")
@@ -314,9 +332,54 @@ fake_sidecar_constraint_at :: proc(
 	index: u32,
 	out: ^Core.Map_DB_Physics_Constraint,
 ) -> Core.Map_DB_Service_Result {
-	_ = index
-	_ = out
-	return {error = .Not_Found}
+	if int(index) >= len(TEST_STATE_VALUE.constraints) do return {error = .Not_Found}
+	out^ = TEST_STATE_VALUE.constraints[index]
+	return {}
+}
+
+@(private = "file")
+fake_sidecar_constraint_add :: proc(
+	constraint: Core.Map_DB_Physics_Constraint,
+) -> (Core.Map_DB_Service_Result, u32) {
+	TEST_STATE_VALUE.sidecar_last_constraint_calls += 1
+	append(&TEST_STATE_VALUE.constraints, constraint)
+	return {}, u32(len(TEST_STATE_VALUE.constraints) - 1)
+}
+
+@(private = "file")
+fake_sidecar_constraint_set :: proc(
+	index: u32,
+	constraint: Core.Map_DB_Physics_Constraint,
+) -> Core.Map_DB_Service_Result {
+	TEST_STATE_VALUE.sidecar_last_constraint_calls += 1
+	if int(index) >= len(TEST_STATE_VALUE.constraints) do return {error = .Not_Found}
+	TEST_STATE_VALUE.constraints[index] = constraint
+	return {}
+}
+
+@(private = "file")
+fake_sidecar_constraint_remove :: proc(index: u32) -> Core.Map_DB_Service_Result {
+	TEST_STATE_VALUE.sidecar_last_constraint_calls += 1
+	if int(index) >= len(TEST_STATE_VALUE.constraints) do return {error = .Not_Found}
+	ordered_remove(&TEST_STATE_VALUE.constraints, int(index))
+	return {}
+}
+
+@(private = "file")
+fake_sidecar_set_entity_physics_asset :: proc(
+	entity_index: u32,
+	source: string,
+	skeleton_hash: u64,
+) -> Core.Map_DB_Service_Result {
+	ent := fake_entity_find(entity_index)
+	if ent == nil do return {error = .Not_Found}
+	TEST_STATE_VALUE.sidecar_set_asset_calls += 1
+	TEST_STATE_VALUE.sidecar_last_asset_entity = entity_index
+	TEST_STATE_VALUE.sidecar_last_asset_source = source
+	TEST_STATE_VALUE.sidecar_last_asset_hash = skeleton_hash
+	ent.physics_asset_source = source
+	ent.physics_asset_hash = skeleton_hash
+	return {}
 }
 
 // --- Fake renderer and editor extension point -----------------------------
@@ -400,8 +463,10 @@ test_setup :: proc(t: ^testing.T) -> bool {
 		ent^ = {}
 	}
 	if state.commands != nil do delete(state.commands)
+	if state.constraints != nil do delete(state.constraints)
 	state^ = {}
 	state.commands = make([dynamic]CoreEditor.Editor_External_Command, 0, 8, context.allocator)
+	state.constraints = make([dynamic]Core.Map_DB_Physics_Constraint, 0, 8, context.allocator)
 	state.viewport_active = true
 	state.overlay_last_count = 0
 
@@ -416,9 +481,13 @@ test_setup :: proc(t: ^testing.T) -> bool {
 		revision              = fake_mapdb_revision,
 	}
 	state.sidecar = Core.Map_DB_Physics_Service_ABI {
-		remove_entity_physics   = fake_sidecar_remove_physics,
-		physics_constraint_count = fake_sidecar_constraint_count,
-		physics_constraint_at    = fake_sidecar_constraint_at,
+		remove_entity_physics     = fake_sidecar_remove_physics,
+		physics_constraint_count  = fake_sidecar_constraint_count,
+		physics_constraint_at     = fake_sidecar_constraint_at,
+		physics_constraint_add    = fake_sidecar_constraint_add,
+		physics_constraint_set    = fake_sidecar_constraint_set,
+		physics_constraint_remove = fake_sidecar_constraint_remove,
+		set_entity_physics_asset   = fake_sidecar_set_entity_physics_asset,
 	}
 	state.renderer = Core.Renderer_Service_ABI {
 		overlay_layer_lines_set   = fake_overlay_lines_set,
@@ -515,6 +584,7 @@ test_teardown :: proc() {
 		ent^ = {}
 	}
 	if state.commands != nil do delete(state.commands)
+	if state.constraints != nil do delete(state.constraints)
 	state^ = {}
 	EXT = {}
 }
@@ -843,4 +913,343 @@ test_physics_editor_bake_collision_conversion :: proc(t: ^testing.T) {
 	empty: formats.Bmesh_View
 	empty_count := physics_bake_append_bmesh_collision(&empty, &shapes, &points, context.allocator)
 	testing.expect_value(t, empty_count, 0)
+}
+
+
+// --- Stage 5 physics asset and constraint tests ----------------------------
+
+@(private = "file")
+test_add_string :: proc(buf: ^[dynamic]u8, text: string) -> u32 {
+	offset := u32(len(buf))
+	append(buf, ..transmute([]u8)text)
+	append(buf, 0)
+	return offset
+}
+
+@(private = "file")
+test_write_skel :: proc(path: string, skeleton_id: u64) -> bool {
+	strings: [dynamic]u8
+	defer delete(strings)
+	append(&strings, 0)
+	name_off := test_add_string(&strings, "Hero")
+	root_off := test_add_string(&strings, "root")
+	spine_off := test_add_string(&strings, "spine")
+	hand_l_off := test_add_string(&strings, "hand_l")
+	hand_r_off := test_add_string(&strings, "hand_r")
+	head_off := test_add_string(&strings, "head")
+
+	identity: quaternion128 = quaternion(w = 1, x = 0, y = 0, z = 0)
+	mats := [5]mth.Mat4 {
+		mth.mat4_from_trs({0, 0, 0}, identity, {1, 1, 1}),
+		mth.mat4_from_trs({0, 1, 0}, identity, {1, 1, 1}),
+		mth.mat4_from_trs({-0.5, 0.5, 0}, identity, {1, 1, 1}),
+		mth.mat4_from_trs({0.5, 0.5, 0}, identity, {1, 1, 1}),
+		mth.mat4_from_trs({0, 0.5, 0}, identity, {1, 1, 1}),
+	}
+	locals: [5]formats.BSK_Transform
+	inverse: [5]formats.BSK_Mat4
+	for mat, i in mats {
+		p, r, s := mth.mat4_decompose_trs(mat)
+		locals[i] = formats.BSK_Transform {
+			position = {p.x, p.y, p.z},
+			rotation = {r.x, r.y, r.z, r.w},
+			scale    = {s.x, s.y, s.z},
+		}
+		inverse[i] = formats.BSK_Mat4{m = {
+			1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1,
+		}}
+	}
+	joints := [5]formats.BSK_Joint {
+		{parent = formats.BSK_JOINT_ROOT},
+		{parent = 0},
+		{parent = 1},
+		{parent = 1},
+		{parent = 1},
+	}
+	names := [5]u32{root_off, spine_off, hand_l_off, hand_r_off, head_off}
+	header := formats.BSK_Header {
+		skeleton_id = skeleton_id,
+		name_offset = name_off,
+		joint_count = 5,
+		flags       = formats.BSK_FLAG_LITTLE_ENDIAN,
+	}
+	sections := []formats.Container_Section_Data {
+		{id = formats.BSK_SECTION_STRINGS, data = strings[:]},
+		{id = formats.BSK_SECTION_HEADER, data = mem.ptr_to_bytes(&header)},
+		{id = formats.BSK_SECTION_JOINTS, data = mem.slice_to_bytes(joints[:])},
+		{id = formats.BSK_SECTION_LOCAL, data = mem.slice_to_bytes(locals[:])},
+		{id = formats.BSK_SECTION_INVERSE_BIND, data = mem.slice_to_bytes(inverse[:])},
+		{id = formats.BSK_SECTION_JOINT_NAMES, data = mem.slice_to_bytes(names[:])},
+	}
+	return formats.container_write_file(
+		path, formats.BSK_MAGIC, formats.BSK_VERSION, formats.BSK_FLAG_LITTLE_ENDIAN, sections,
+	)
+}
+
+@(private = "file")
+test_write_model :: proc(path: string, skeleton_source: string) -> bool {
+	strings: [dynamic]u8
+	defer delete(strings)
+	append(&strings, 0)
+	model_off := test_add_string(&strings, "hero")
+	skel_off := test_add_string(&strings, skeleton_source)
+	header := formats.BMODEL_Header{model_count = 1, mesh_count = 0}
+	models := [1]formats.BMODEL_Model {{name_offset = model_off, mesh_offset = 0, mesh_count = 0}}
+	skeletons := [1]formats.BMODEL_Skeleton{{source_offset = skel_off}}
+	sections := []formats.Container_Section_Data {
+		{id = formats.BMODEL_SECTION_STRINGS, data = strings[:]},
+		{id = formats.BMODEL_SECTION_HEADER, data = mem.ptr_to_bytes(&header)},
+		{id = formats.BMODEL_SECTION_MODELS, data = mem.slice_to_bytes(models[:])},
+		{id = formats.BMODEL_SECTION_SKELETONS, data = mem.slice_to_bytes(skeletons[:])},
+	}
+	return formats.container_write_file(
+		path, formats.BMODEL_MAGIC, formats.BMODEL_VERSION, formats.BMODEL_FLAG_LITTLE_ENDIAN, sections,
+	)
+}
+
+@(private = "file")
+test_temp_asset_root :: proc(t: ^testing.T) -> (string, bool) {
+	base, err := os.temp_directory(context.allocator)
+	if err != nil {
+		testing.fail(t)
+		return "", false
+	}
+	root, join_err := filepath.join({base, "bf_editor_physics_asset"}, context.allocator)
+	delete(base, context.allocator)
+	if join_err != nil {
+		testing.fail(t)
+		return "", false
+	}
+	_ = os.make_directory_all(root)
+	for sub in ([]string{"skeletons", "models", "physics"}) {
+		if dir, dir_err := filepath.join({root, sub}, context.allocator); dir_err == nil {
+			_ = os.make_directory_all(dir)
+			delete(dir, context.allocator)
+		}
+	}
+	return root, true
+}
+
+@(private = "file")
+test_asset_path :: proc(root: string, rel: string) -> string {
+	path, err := filepath.join({root, rel}, context.allocator)
+	if err != nil do return ""
+	return path
+}
+
+@(test)
+test_physics_asset_generate_save_load_copy_opposite_hitbox :: proc(t: ^testing.T) {
+	sync.mutex_lock(&PHYSICS_EDITOR_TEST_LOCK)
+	defer sync.mutex_unlock(&PHYSICS_EDITOR_TEST_LOCK)
+	if !test_setup(t) do return
+	defer test_teardown()
+
+	root, root_ok := test_temp_asset_root(t)
+	if !root_ok do return
+	EXT.asset_root = root
+	defer {
+		delete(EXT.asset_root, physics_editor_allocator())
+		EXT.asset_root = ""
+	}
+
+	skel_path := test_asset_path(root, "skeletons/hero.bSK")
+	defer delete(skel_path)
+	testing.expect(t, test_write_skel(skel_path, 0xAAAB), "write skeleton")
+	allocator := physics_editor_allocator()
+
+	physics_asset_doc_init(&EXT.asset_doc, allocator)
+	testing.expect(
+		t,
+		physics_asset_doc_generate_from_skeleton(&EXT.asset_doc, "skeletons/hero.bSK", allocator),
+		"generate from skeleton",
+	)
+	testing.expect_value(t, len(EXT.asset_doc.bodies), 5)
+	testing.expect_value(t, len(EXT.asset_doc.constraints), 4)
+	testing.expect_value(t, EXT.asset_doc.skeleton_hash, u64(0xAAAB))
+	testing.expect(t, len(EXT.asset_doc.shapes) > 5, "leaf bones get hitbox shapes")
+
+	hitbox_count := 0
+	for shape in EXT.asset_doc.shapes {
+		if (shape.flags & formats.BPHYS_SHAPE_FLAG_QUERY_ONLY) != 0 do hitbox_count += 1
+	}
+	testing.expect(t, hitbox_count >= 3, "leaf bones are query-only hitboxes")
+
+	c := &EXT.asset_doc.constraints[0]
+	c.enable_limit = 1
+	c.lower_limit = -0.25
+	c.upper_limit = 1.1
+	c.enable_motor = 1
+	c.motor_speed = 3
+	c.max_motor_force = 12
+	c.enable_spring = 1
+	c.spring_hertz = 5
+	c.spring_damping_ratio = 0.7
+	c.break_force = 250
+	c.break_torque = 120
+	testing.expect(
+		t,
+		physics_asset_doc_save_file(&EXT.asset_doc, "physics/hero.bphys", allocator),
+		"save physics asset",
+	)
+	testing.expect(
+		t,
+		physics_asset_doc_load_file(&EXT.asset_doc, "physics/hero.bphys", allocator),
+		"load physics asset",
+	)
+	testing.expect_value(t, EXT.asset_doc.skeleton_hash, u64(0xAAAB))
+	testing.expect_value(t, len(EXT.asset_doc.bodies), 5)
+	testing.expect_value(t, len(EXT.asset_doc.constraints), 4)
+	testing.expect_value(t, EXT.asset_doc.constraints[0].lower_limit, f32(-0.25))
+	testing.expect_value(t, EXT.asset_doc.constraints[0].upper_limit, f32(1.1))
+	testing.expect_value(t, EXT.asset_doc.constraints[0].motor_speed, f32(3))
+	testing.expect_value(t, EXT.asset_doc.constraints[0].max_motor_force, f32(12))
+	testing.expect_value(t, EXT.asset_doc.constraints[0].spring_hertz, f32(5))
+	testing.expect_value(t, EXT.asset_doc.constraints[0].spring_damping_ratio, f32(0.7))
+	testing.expect_value(t, EXT.asset_doc.constraints[0].break_force, f32(250))
+	testing.expect_value(t, EXT.asset_doc.constraints[0].break_torque, f32(120))
+
+	shape_index := 0
+	testing.expect(t, physics_asset_doc_set_shape_hitbox(&EXT.asset_doc, shape_index, true))
+	testing.expect(t, (EXT.asset_doc.shapes[shape_index].flags & formats.BPHYS_SHAPE_FLAG_QUERY_ONLY) != 0)
+	testing.expect(t, physics_asset_doc_set_shape_hitbox(&EXT.asset_doc, shape_index, false))
+	testing.expect(t, (EXT.asset_doc.shapes[shape_index].flags & formats.BPHYS_SHAPE_FLAG_QUERY_ONLY) == 0)
+
+	hand_l, hand_r := -1, -1
+	for body, i in EXT.asset_doc.bodies {
+		if body.name == "hand_l" do hand_l = i
+		if body.name == "hand_r" do hand_r = i
+	}
+	testing.expect(t, hand_l >= 0 && hand_r >= 0)
+	if hand_l >= 0 && hand_r >= 0 {
+		source_shapes := physics_asset_doc_body_shapes(&EXT.asset_doc, hand_l)
+		testing.expect(t, len(source_shapes) > 0)
+		if len(source_shapes) > 0 {
+			source_shapes[0].local_position[0] = 0.25
+		}
+		testing.expect(t, physics_asset_doc_set_body_shapes(&EXT.asset_doc, hand_r, nil, allocator))
+		testing.expect_value(t, len(physics_asset_doc_body_shapes(&EXT.asset_doc, hand_r)), 0)
+		testing.expect(t, physics_asset_doc_copy_opposite(&EXT.asset_doc, hand_l, allocator))
+		mirrored := physics_asset_doc_body_shapes(&EXT.asset_doc, hand_r)
+		testing.expect_value(t, len(mirrored), len(source_shapes))
+		if len(mirrored) > 0 do testing.expect(t, abs(mirrored[0].local_position[0] + 0.25) < 1e-5)
+	}
+
+	testing.expect(
+		t,
+		physics_asset_test_start(&EXT.asset_doc, "physics/hero.bphys", allocator),
+		"test simulation starts",
+	)
+	testing.expect(t, EXT.asset_test_active)
+	testing.expect(t, EXT.asset_rig != Core.PHYSICS_RIG_HANDLE_INVALID)
+	physics_asset_test_stop()
+	testing.expect(t, !EXT.asset_test_active)
+	testing.expect_value(t, EXT.asset_rig, Core.PHYSICS_RIG_HANDLE_INVALID)
+
+	physics_asset_doc_clear(&EXT.asset_doc, allocator)
+	_ = os.remove(skel_path)
+	physics_path := test_asset_path(root, "physics/hero.bphys")
+	_ = os.remove(physics_path)
+	delete(physics_path)
+}
+
+@(test)
+test_physics_asset_assign_rejects_wrong_skeleton :: proc(t: ^testing.T) {
+	sync.mutex_lock(&PHYSICS_EDITOR_TEST_LOCK)
+	defer sync.mutex_unlock(&PHYSICS_EDITOR_TEST_LOCK)
+	if !test_setup(t) do return
+	defer test_teardown()
+
+	root, root_ok := test_temp_asset_root(t)
+	if !root_ok do return
+	EXT.asset_root = root
+	defer {
+		delete(EXT.asset_root, physics_editor_allocator())
+		EXT.asset_root = ""
+	}
+	allocator := physics_editor_allocator()
+	skel_path := test_asset_path(root, "skeletons/hero.bSK")
+	model_path := test_asset_path(root, "models/hero.bmodel")
+	testing.expect(t, test_write_skel(skel_path, 0xAAAB))
+	testing.expect(t, test_write_model(model_path, "skeletons/hero.bSK"))
+
+	ent := fake_entity_add(30, {0, 0, 0})
+	ent.model_source = "models/hero.bmodel"
+
+	physics_asset_doc_init(&EXT.asset_doc, allocator)
+	testing.expect(t, physics_asset_doc_generate_from_skeleton(&EXT.asset_doc, "skeletons/hero.bSK", allocator))
+	testing.expect(t, physics_asset_doc_save_file(&EXT.asset_doc, "physics/hero.bphys", allocator))
+	testing.expect(
+		t,
+		physics_asset_doc_assign_to_entity(&EXT.asset_doc, 30, "physics/hero.bphys", allocator),
+		"matching skeleton binds",
+	)
+	testing.expect_value(t, TEST_STATE_VALUE.sidecar_set_asset_calls, 1)
+	testing.expect_value(t, TEST_STATE_VALUE.sidecar_last_asset_entity, u32(30))
+	testing.expect_value(t, TEST_STATE_VALUE.sidecar_last_asset_hash, u64(0xAAAB))
+	testing.expect(t, ent.physics_asset_source == "physics/hero.bphys")
+	testing.expect_value(t, ent.physics_asset_hash, u64(0xAAAB))
+
+	EXT.asset_doc.skeleton_hash = 0xDEAD
+	testing.expect(t, !physics_asset_doc_assign_to_entity(&EXT.asset_doc, 30, "physics/hero.bphys", allocator))
+	testing.expect_value(t, TEST_STATE_VALUE.sidecar_set_asset_calls, 1)
+
+	EXT.asset_doc.skeleton_hash = 0xAAAB
+	testing.expect(t, physics_asset_doc_unassign_entity(30))
+	testing.expect_value(t, TEST_STATE_VALUE.sidecar_set_asset_calls, 2)
+	info: Core.Map_DB_Entity_Info
+	testing.expect_value(t, Core.engine_mapdb_get_entity(30, &info).error, Core.Map_DB_Service_Error.None)
+	testing.expect(t, !info.has_physics_asset)
+
+	physics_asset_doc_clear(&EXT.asset_doc, allocator)
+	_ = os.remove(skel_path)
+	_ = os.remove(model_path)
+	delete(skel_path)
+	delete(model_path)
+	physics_path := test_asset_path(root, "physics/hero.bphys")
+	_ = os.remove(physics_path)
+	delete(physics_path)
+}
+
+@(test)
+test_physics_authoring_constraint_undo :: proc(t: ^testing.T) {
+	sync.mutex_lock(&PHYSICS_EDITOR_TEST_LOCK)
+	defer sync.mutex_unlock(&PHYSICS_EDITOR_TEST_LOCK)
+	if !test_setup(t) do return
+	defer test_teardown()
+
+	_ = fake_entity_add(1, {0, 0, 0})
+	_ = fake_entity_add(2, {0, 1, 0})
+	c := physics_authoring_default_constraint(1, 2)
+	c.lower_limit = -0.4
+	c.upper_limit = 0.9
+	testing.expect(t, physics_authoring_add_constraint(c, "Add constraint"))
+	testing.expect_value(t, len(TEST_STATE_VALUE.constraints), 1)
+	testing.expect_value(t, len(TEST_STATE_VALUE.commands), 1)
+
+	edited := TEST_STATE_VALUE.constraints[0]
+	edited.enable_motor = true
+	edited.motor_speed = 2.5
+	edited.max_motor_force = 20
+	edited.enable_spring = true
+	edited.spring_hertz = 4
+	edited.spring_damping_ratio = 0.5
+	edited.break_force = 200
+	edited.break_torque = 80
+	testing.expect(t, physics_authoring_edit_constraint(0, edited, "Edit constraint"))
+	testing.expect_value(t, TEST_STATE_VALUE.constraints[0].motor_speed, f32(2.5))
+	edit_cmd := TEST_STATE_VALUE.commands[len(TEST_STATE_VALUE.commands) - 1]
+	testing.expect(t, edit_cmd.revert(edit_cmd.user))
+	testing.expect_value(t, TEST_STATE_VALUE.constraints[0].motor_speed, f32(0))
+	testing.expect(t, edit_cmd.apply(edit_cmd.user))
+	testing.expect_value(t, TEST_STATE_VALUE.constraints[0].motor_speed, f32(2.5))
+	testing.expect_value(t, TEST_STATE_VALUE.constraints[0].break_force, f32(200))
+
+	testing.expect(t, physics_authoring_remove_constraint(0, "Remove constraint"))
+	testing.expect_value(t, len(TEST_STATE_VALUE.constraints), 0)
+	remove_cmd := TEST_STATE_VALUE.commands[len(TEST_STATE_VALUE.commands) - 1]
+	testing.expect(t, remove_cmd.revert(remove_cmd.user))
+	testing.expect_value(t, len(TEST_STATE_VALUE.constraints), 1)
+	testing.expect_value(t, TEST_STATE_VALUE.constraints[0].upper_limit, f32(0.9))
+	testing.expect(t, remove_cmd.apply(remove_cmd.user))
+	testing.expect_value(t, len(TEST_STATE_VALUE.constraints), 0)
 }

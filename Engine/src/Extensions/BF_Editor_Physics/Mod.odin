@@ -151,6 +151,7 @@ EXT_STATE :: struct {
 	selected_entity: u32,
 	has_selected:    bool,
 	selected_shape:  i32,
+	selected_constraint: i32,
 
 	// Overlay settings and state.
 	overlay_enabled: bool,
@@ -162,6 +163,21 @@ EXT_STATE :: struct {
 	last_stats:            Core.Physics_World_Stats,
 	last_contact_count:    u32,
 	last_contact_impulse:  f32,
+
+	// Stage 5 physics asset editor state.
+	asset_panel:         u64,
+	asset_built:         bool,
+	asset_ui:            Physics_Asset_UI,
+	asset_doc:           Physics_Asset_Doc,
+	asset_path:          string,
+	asset_skel_path:     string,
+	asset_status:        string,
+	asset_selected_body: i32,
+	asset_selected_shape: i32,
+	asset_selected_constraint: i32,
+	asset_test_active:   bool,
+	asset_test_paused:   bool,
+	asset_rig:           Core.Physics_Rig_Handle,
 }
 
 EXT := EXT_STATE{}
@@ -181,6 +197,11 @@ physics_editor_reset_defaults :: proc() {
 	EXT.overlay_enabled = true
 	EXT.overlay_flags = {.Shapes, .Contacts}
 	if EXT.selected_shape == 0 && !EXT.has_selected do EXT.selected_shape = -1
+	EXT.selected_constraint = -1
+	EXT.asset_selected_body = -1
+	EXT.asset_selected_shape = -1
+	EXT.asset_selected_constraint = -1
+	EXT.asset_rig = Core.PHYSICS_RIG_HANDLE_INVALID
 }
 
 module_register :: proc(ctx: ^Core.Lib_Context) -> bool {
@@ -245,6 +266,19 @@ module_activate :: proc(ctx: ^Core.Lib_Context) -> bool {
 	EXT.panel = EXT.ep.add_tool(EXT.ep, &desc)
 	if EXT.panel == 0 do log.warn("[BF_Editor_Physics] failed to register the Physics panel")
 
+	asset_desc := CoreEditor.Editor_Tool_Desc {
+		key        = editor_string(PHYSICS_ASSET_EDITOR_TOOL_KEY),
+		title      = editor_string("Physics Asset Editor"),
+		menu_label = editor_string("Physics Asset"),
+		dock       = .Center,
+		default_on = false,
+		min_width  = 0,
+		build      = physics_asset_ui_build,
+		user       = rawptr(&EXT),
+	}
+	EXT.asset_panel = EXT.ep.add_tool(EXT.ep, &asset_desc)
+	if EXT.asset_panel == 0 do log.warn("[BF_Editor_Physics] failed to register the Physics Asset panel")
+
 	if EXT.ep.api_version >= 29 && EXT.ep.add_pick_provider != nil {
 		if !EXT.ep.add_pick_provider(
 			EXT.ep.instance, rawptr(&EXT), physics_editor_pick_entity,
@@ -278,13 +312,18 @@ physics_editor_deactivate :: proc() {
 		EXT.ep.drop_external_commands(EXT.ep.instance, rawptr(&EXT))
 	}
 	physics_editor_preview_exit()
+	physics_asset_test_stop()
+	physics_asset_deactivate()
 	physics_overlay_clear()
 	physics_editor_clear_preview_maps()
 	EXT.built = false
+	EXT.asset_built = false
 	EXT.panel = 0
+	EXT.asset_panel = 0
 	physics_ui_free()
 	EXT.ui = {}
 	EXT.selected_shape = -1
+	EXT.selected_constraint = -1
 	EXT.selected_entity = 0
 	EXT.has_selected = false
 }
@@ -295,7 +334,9 @@ physics_editor_step :: proc(raw_ctx: rawptr) {
 	if ctx := cast(^Core.Scheduler_System_Context)raw_ctx; ctx != nil && ctx.frame != nil {
 		if ctx.frame.dt > 0 do dt = ctx.frame.dt
 	}
-	if EXT.preview_active && !EXT.preview_paused {
+	stepping := (EXT.preview_active && !EXT.preview_paused) ||
+		(EXT.asset_test_active && !EXT.asset_test_paused)
+	if stepping {
 		fixed := EXT.fixed_dt > 0 ? EXT.fixed_dt : 1.0 / 60.0
 		max_sub := int(EXT.max_substeps > 0 ? EXT.max_substeps : 4)
 		EXT.preview_accum += dt
@@ -306,10 +347,11 @@ physics_editor_step :: proc(raw_ctx: rawptr) {
 			steps += 1
 		}
 		if EXT.preview_accum > fixed do EXT.preview_accum = 0
-	} else if !EXT.preview_active {
+	} else if !EXT.preview_active && !EXT.asset_test_active {
 		EXT.preview_accum = 0
 	}
 	physics_ui_step()
+	physics_asset_ui_step()
 	physics_overlay_sync()
 }
 

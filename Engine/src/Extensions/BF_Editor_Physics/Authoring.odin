@@ -668,3 +668,280 @@ physics_editor_authoring_bake_from_model :: proc(
 	working.physics.shape_offset = 0
 	return physics_authoring_commit(before, working, label)
 }
+
+// --- Stage 5 constraint authoring ------------------------------------------
+
+Physics_Constraint_Snapshot :: struct {
+	items: [dynamic]Core.Map_DB_Physics_Constraint,
+}
+
+@(private)
+Physics_Constraint_Undo_Command :: struct {
+	before: Physics_Constraint_Snapshot,
+	after:  Physics_Constraint_Snapshot,
+}
+
+@(private)
+physics_constraint_snapshot_clone :: proc(
+	snap: ^Physics_Constraint_Snapshot,
+	allocator: mem.Allocator,
+) -> Physics_Constraint_Snapshot {
+	out: Physics_Constraint_Snapshot
+	if snap == nil do return out
+	out.items = make([dynamic]Core.Map_DB_Physics_Constraint, 0, len(snap.items), allocator)
+	for item in snap.items do append(&out.items, item)
+	return out
+}
+
+@(private)
+physics_constraint_snapshot_capture :: proc(
+	allocator: mem.Allocator,
+) -> Physics_Constraint_Snapshot {
+	count := Core.engine_mapdb_physics_constraint_count()
+	out := Physics_Constraint_Snapshot {
+		items = make([dynamic]Core.Map_DB_Physics_Constraint, 0, int(count), allocator),
+	}
+	for i in 0 ..< count {
+		item: Core.Map_DB_Physics_Constraint
+		if Core.engine_mapdb_physics_constraint_at(i, &item).error == .None {
+			append(&out.items, item)
+		}
+	}
+	return out
+}
+
+@(private)
+physics_constraint_snapshot_apply :: proc(snap: ^Physics_Constraint_Snapshot) -> bool {
+	if snap == nil do return false
+	// Replace the whole flat constraint array so undo/redo restores indexes.
+	for count := Core.engine_mapdb_physics_constraint_count(); count > 0; count -= 1 {
+		if Core.engine_mapdb_physics_constraint_remove(0).error != .None do return false
+	}
+	for item in snap.items {
+		res, _ := Core.engine_mapdb_physics_constraint_add(item)
+		if res.error != .None do return false
+	}
+	return true
+}
+
+@(private)
+physics_constraint_command_free :: proc(cmd: ^Physics_Constraint_Undo_Command) {
+	if cmd == nil do return
+	allocator := physics_editor_allocator()
+	if cmd.before.items != nil do delete(cmd.before.items)
+	if cmd.after.items != nil do delete(cmd.after.items)
+	free(cmd, allocator)
+}
+
+@(private)
+physics_constraint_undo_apply :: proc "c" (user: rawptr) -> bool {
+	context = runtime.default_context()
+	cmd := cast(^Physics_Constraint_Undo_Command)user
+	if cmd == nil do return false
+	return physics_constraint_snapshot_apply(&cmd.after)
+}
+
+@(private)
+physics_constraint_undo_revert :: proc "c" (user: rawptr) -> bool {
+	context = runtime.default_context()
+	cmd := cast(^Physics_Constraint_Undo_Command)user
+	if cmd == nil do return false
+	return physics_constraint_snapshot_apply(&cmd.before)
+}
+
+@(private)
+physics_constraint_undo_drop :: proc "c" (user: rawptr) {
+	context = runtime.default_context()
+	physics_constraint_command_free(cast(^Physics_Constraint_Undo_Command)user)
+}
+
+@(private)
+physics_constraint_commit :: proc(
+	before, after: Physics_Constraint_Snapshot,
+	label: string,
+) -> bool {
+	allocator := physics_editor_allocator()
+	after_local := after
+	if !physics_constraint_snapshot_apply(&after_local) {
+		before_local := before
+		if before_local.items != nil do delete(before_local.items)
+		if after_local.items != nil do delete(after_local.items)
+		return false
+	}
+	ep := EXT.ep
+	if ep == nil || ep.push_external_command == nil {
+		if before.items != nil do delete(before.items)
+		if after.items != nil do delete(after.items)
+		return true
+	}
+	cmd := new(Physics_Constraint_Undo_Command, allocator)
+	if cmd == nil {
+		if before.items != nil do delete(before.items)
+		if after.items != nil do delete(after.items)
+		return true
+	}
+	cmd.before = before
+	cmd.after = after
+	desc := CoreEditor.Editor_External_Command {
+		owner  = rawptr(&EXT),
+		user   = rawptr(cmd),
+		label  = editor_string(label),
+		apply  = physics_constraint_undo_apply,
+		revert = physics_constraint_undo_revert,
+		drop   = physics_constraint_undo_drop,
+	}
+	if !ep.push_external_command(ep.instance, &desc) {
+		physics_constraint_command_free(cmd)
+	}
+	return true
+}
+
+physics_authoring_default_constraint :: proc(
+	entity_a, entity_b: u32,
+) -> Core.Map_DB_Physics_Constraint {
+	return Core.Map_DB_Physics_Constraint {
+		type                = .Hinge,
+		body_a_entity_index = entity_a,
+		body_b_entity_index = entity_b,
+		local_frame_a       = Core.Physics_Transform{rotation = quaternion(w = 1, x = 0, y = 0, z = 0)},
+		local_frame_b       = Core.Physics_Transform{rotation = quaternion(w = 1, x = 0, y = 0, z = 0)},
+		enable_limit        = true,
+		lower_limit         = -0.5,
+		upper_limit         = 0.5,
+	}
+}
+
+physics_authoring_add_constraint :: proc(
+	constraint: Core.Map_DB_Physics_Constraint,
+	label := "Add constraint",
+) -> bool {
+	allocator := physics_editor_allocator()
+	before := physics_constraint_snapshot_capture(allocator)
+	after := physics_constraint_snapshot_clone(&before, allocator)
+	append(&after.items, constraint)
+	return physics_constraint_commit(before, after, label)
+}
+
+physics_authoring_edit_constraint :: proc(
+	index: u32,
+	constraint: Core.Map_DB_Physics_Constraint,
+	label := "Edit constraint",
+) -> bool {
+	allocator := physics_editor_allocator()
+	before := physics_constraint_snapshot_capture(allocator)
+	if int(index) >= len(before.items) {
+		if before.items != nil do delete(before.items)
+		return false
+	}
+	after := physics_constraint_snapshot_clone(&before, allocator)
+	after.items[index] = constraint
+	return physics_constraint_commit(before, after, label)
+}
+
+physics_authoring_remove_constraint :: proc(
+	index: u32,
+	label := "Remove constraint",
+) -> bool {
+	allocator := physics_editor_allocator()
+	before := physics_constraint_snapshot_capture(allocator)
+	if int(index) >= len(before.items) {
+		if before.items != nil do delete(before.items)
+		return false
+	}
+	after := physics_constraint_snapshot_clone(&before, allocator)
+	ordered_remove(&after.items, int(index))
+	return physics_constraint_commit(before, after, label)
+}
+
+// --- Stage 5 physics asset binding undo ------------------------------------
+
+@(private)
+Physics_Asset_Binding_Undo :: struct {
+	entity_index: u32,
+	before_source: string,
+	before_hash:   u64,
+	after_source:  string,
+	after_hash:    u64,
+}
+
+@(private)
+physics_asset_binding_apply :: proc "c" (user: rawptr) -> bool {
+	context = runtime.default_context()
+	cmd := cast(^Physics_Asset_Binding_Undo)user
+	if cmd == nil do return false
+	return Core.engine_mapdb_set_entity_physics_asset(
+		cmd.entity_index, cmd.after_source, cmd.after_hash,
+	).error == .None
+}
+
+@(private)
+physics_asset_binding_revert :: proc "c" (user: rawptr) -> bool {
+	context = runtime.default_context()
+	cmd := cast(^Physics_Asset_Binding_Undo)user
+	if cmd == nil do return false
+	return Core.engine_mapdb_set_entity_physics_asset(
+		cmd.entity_index, cmd.before_source, cmd.before_hash,
+	).error == .None
+}
+
+@(private)
+physics_asset_binding_drop :: proc "c" (user: rawptr) {
+	context = runtime.default_context()
+	cmd := cast(^Physics_Asset_Binding_Undo)user
+	if cmd == nil do return
+	allocator := physics_editor_allocator()
+	if len(cmd.before_source) > 0 do delete(cmd.before_source, allocator)
+	if len(cmd.after_source) > 0 do delete(cmd.after_source, allocator)
+	free(cmd, allocator)
+}
+
+physics_authoring_assign_physics_asset :: proc(
+	entity_index: u32,
+	source: string,
+	skeleton_hash: u64,
+	label := "Assign physics asset",
+) -> bool {
+	allocator := physics_editor_allocator()
+	info: Core.Map_DB_Entity_Info
+	if Core.engine_mapdb_get_entity(entity_index, &info).error != .None do return false
+	before_source := ""
+	if info.has_physics_asset && info.physics_asset_source != nil && info.physics_asset_source_length > 0 {
+		before_source = strings.clone(
+			string(info.physics_asset_source[:info.physics_asset_source_length]), allocator,
+		)
+	}
+	before_hash := info.has_physics_asset ? info.physics_asset_skeleton_hash : 0
+
+	result := Core.engine_mapdb_set_entity_physics_asset(entity_index, source, skeleton_hash)
+	if result.error != .None {
+		if len(before_source) > 0 do delete(before_source, allocator)
+		return false
+	}
+	ep := EXT.ep
+	if ep == nil || ep.push_external_command == nil {
+		if len(before_source) > 0 do delete(before_source, allocator)
+		return true
+	}
+	cmd := new(Physics_Asset_Binding_Undo, allocator)
+	if cmd == nil {
+		if len(before_source) > 0 do delete(before_source, allocator)
+		return true
+	}
+	cmd.entity_index = entity_index
+	cmd.before_source = before_source
+	cmd.before_hash = before_hash
+	if len(source) > 0 do cmd.after_source = strings.clone(source, allocator)
+	cmd.after_hash = skeleton_hash
+	desc := CoreEditor.Editor_External_Command {
+		owner  = rawptr(&EXT),
+		user   = rawptr(cmd),
+		label  = editor_string(label),
+		apply  = physics_asset_binding_apply,
+		revert = physics_asset_binding_revert,
+		drop   = physics_asset_binding_drop,
+	}
+	if !ep.push_external_command(ep.instance, &desc) {
+		physics_asset_binding_drop(cmd)
+	}
+	return true
+}

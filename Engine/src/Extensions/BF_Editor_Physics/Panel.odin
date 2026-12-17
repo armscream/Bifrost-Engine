@@ -238,6 +238,48 @@ physics_ui_build :: proc "c" (
 		row, "physics.collider.hit", "Hits", false,
 	)
 
+	// --- Joint authoring --------------------------------------------------
+	physics_ui_header(column, "physics.hdr.constraints", "Joint Authoring")
+	EXT.ui.constraint_combo = physics_ui_combo(
+		column, "physics.constraint.combo", []string{"None"}, 0,
+	)
+	row = physics_ui_row(column, "physics.constraint.join.row")
+	physics_ui_field_label(row, "physics.constraint.join.label", "Join Entity")
+	EXT.ui.join_entity_box = physics_ui_text_box(row, "physics.constraint.join.box", "0")
+	row = physics_ui_row(column, "physics.constraint.actions")
+	physics_ui_button(row, "physics.constraint.add", "Add Joint", physics_ui_on_add_constraint, true)
+	physics_ui_button(row, "physics.constraint.apply", "Apply Joint", physics_ui_on_apply_constraint, true)
+	physics_ui_button(row, "physics.constraint.remove", "Remove Joint", physics_ui_on_remove_constraint, true)
+	row = physics_ui_row(column, "physics.constraint.type.row")
+	physics_ui_field_label(row, "physics.constraint.type.label", "Type")
+	joint_items := [9]string{"Fixed", "Distance", "Hinge", "Slider", "Ball", "Wheel", "Motor", "Parallel", "Filter"}
+	EXT.ui.joint_type_combo = physics_ui_combo(row, "physics.constraint.type.combo", joint_items[:], 2)
+	row = physics_ui_row(column, "physics.constraint.flags")
+	EXT.ui.collide_check = physics_ui_check(row, "physics.constraint.collide", "Collide", false)
+	EXT.ui.limit_check = physics_ui_check(row, "physics.constraint.limit", "Limit", true)
+	EXT.ui.motor_check = physics_ui_check(row, "physics.constraint.motor", "Motor", false)
+	EXT.ui.spring_check = physics_ui_check(row, "physics.constraint.spring", "Spring", false)
+	row = physics_ui_row(column, "physics.constraint.limits")
+	physics_ui_field_label(row, "physics.constraint.lower.label", "Lower")
+	EXT.ui.lower_box = physics_ui_text_box(row, "physics.constraint.lower.box", "-0.500")
+	physics_ui_field_label(row, "physics.constraint.upper.label", "Upper")
+	EXT.ui.upper_box = physics_ui_text_box(row, "physics.constraint.upper.box", "0.500")
+	row = physics_ui_row(column, "physics.constraint.motor")
+	physics_ui_field_label(row, "physics.constraint.mspeed.label", "Speed")
+	EXT.ui.motor_speed_box = physics_ui_text_box(row, "physics.constraint.mspeed.box", "0.000")
+	physics_ui_field_label(row, "physics.constraint.mforce.label", "Force")
+	EXT.ui.motor_force_box = physics_ui_text_box(row, "physics.constraint.mforce.box", "0.000")
+	row = physics_ui_row(column, "physics.constraint.spring")
+	physics_ui_field_label(row, "physics.constraint.shertz.label", "Hz")
+	EXT.ui.spring_hertz_box = physics_ui_text_box(row, "physics.constraint.shertz.box", "0.000")
+	physics_ui_field_label(row, "physics.constraint.sdamp.label", "Damp")
+	EXT.ui.spring_damp_box = physics_ui_text_box(row, "physics.constraint.sdamp.box", "0.000")
+	row = physics_ui_row(column, "physics.constraint.break")
+	physics_ui_field_label(row, "physics.constraint.bforce.label", "Break F")
+	EXT.ui.break_force_box = physics_ui_text_box(row, "physics.constraint.bforce.box", "0.000")
+	physics_ui_field_label(row, "physics.constraint.btorque.label", "Break T")
+	EXT.ui.break_torque_box = physics_ui_text_box(row, "physics.constraint.btorque.box", "0.000")
+
 	// --- Stats ------------------------------------------------------------
 	physics_ui_header(column, "physics.hdr.stats", "Stats")
 	EXT.ui.stats_label = physics_ui_label(

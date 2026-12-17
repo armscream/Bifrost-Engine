@@ -14,7 +14,7 @@ import mth "BF_Math"
 PHYSICS_SERVICE_NAME    :: "BF_Box3D_Physics.World"
 // Bumped whenever fields are appended to Physics_Service_ABI. The existing
 // field order is frozen; new entries always go at the end.
-PHYSICS_SERVICE_VERSION :: u32(2)
+PHYSICS_SERVICE_VERSION :: u32(3)
 
 // P0 data-layout and collision caps. These are shared with the cook and editor.
 PHYSICS_MAX_SHAPES_PER_BODY      :: 8
@@ -58,6 +58,7 @@ Physics_Vehicle_Handle :: distinct u64
 Physics_Flight_Handle :: distinct u64
 Physics_Recording_Handle :: distinct u64
 Physics_Replay_Handle :: distinct u64
+Physics_Rig_Handle :: distinct u64
 
 PHYSICS_BODY_HANDLE_INVALID :: Physics_Body_Handle(0)
 PHYSICS_SHAPE_HANDLE_INVALID :: Physics_Shape_Handle(0)
@@ -66,6 +67,7 @@ PHYSICS_VEHICLE_HANDLE_INVALID :: Physics_Vehicle_Handle(0)
 PHYSICS_FLIGHT_HANDLE_INVALID :: Physics_Flight_Handle(0)
 PHYSICS_RECORDING_HANDLE_INVALID :: Physics_Recording_Handle(0)
 PHYSICS_REPLAY_HANDLE_INVALID :: Physics_Replay_Handle(0)
+PHYSICS_RIG_HANDLE_INVALID :: Physics_Rig_Handle(0)
 
 // Physics_Snapshot_Handle identifies a module-owned rewind snapshot of the
 // physics world. Restore then destroy it; handles are invalid after destroy.
@@ -653,6 +655,26 @@ move_and_slide: proc(
 
 	// Stage 3 ECS sync support (append-only).
 	body_set_awake: proc(handle: Physics_Body_Handle, awake: bool) -> Physics_Service_Result,
+
+	// Stage 5 physics asset rigs (append-only). `skeleton_hash` is the expected
+	// .bSK content hash; 0 skips the binding check.
+	rig_create: proc(
+		asset_source: string,
+		skeleton_hash: u64,
+		position: mth.Vec3,
+		rotation: quaternion128,
+	) -> (Physics_Rig_Handle, Physics_Service_Result),
+	rig_destroy: proc(rig: Physics_Rig_Handle) -> Physics_Service_Result,
+	rig_skeleton_hash: proc(rig: Physics_Rig_Handle) -> u64,
+	rig_body_count: proc(rig: Physics_Rig_Handle) -> u32,
+	rig_joint_count: proc(rig: Physics_Rig_Handle) -> u32,
+	rig_body_at: proc(
+		rig: Physics_Rig_Handle,
+		index: u32,
+		out_bone_index: ^i32,
+	) -> Physics_Body_Handle,
+	rig_joint_at: proc(rig: Physics_Rig_Handle, index: u32) -> Physics_Joint_Handle,
+	rig_body_for_bone: proc(rig: Physics_Rig_Handle, bone_index: i32) -> Physics_Body_Handle,
 }
 
 @(private)
@@ -1538,3 +1560,70 @@ engine_physics_body_set_awake :: proc(
 }
 
 
+
+// --- Stage 5 physics asset rigs --------------------------------------------
+
+engine_physics_rig_create :: proc(
+	asset_source: string,
+	position: mth.Vec3 = {},
+	rotation: quaternion128 = quaternion(w = 1, x = 0, y = 0, z = 0),
+	skeleton_hash: u64 = 0,
+) -> (Physics_Rig_Handle, Physics_Service_Result) {
+	svc := physics_service()
+	if svc == nil || svc.rig_create == nil {
+		return PHYSICS_RIG_HANDLE_INVALID, Physics_Service_Result {
+			error = .Service_Missing,
+			message = "BF_Box3D_Physics.World not registered",
+		}
+	}
+	return svc.rig_create(asset_source, skeleton_hash, position, rotation)
+}
+
+engine_physics_rig_destroy :: proc(rig: Physics_Rig_Handle) -> Physics_Service_Result {
+	svc := physics_service()
+	if svc == nil || svc.rig_destroy == nil do return Physics_Service_Result{error = .Service_Missing}
+	return svc.rig_destroy(rig)
+}
+
+engine_physics_rig_skeleton_hash :: proc(rig: Physics_Rig_Handle) -> u64 {
+	svc := physics_service()
+	if svc == nil || svc.rig_skeleton_hash == nil do return 0
+	return svc.rig_skeleton_hash(rig)
+}
+
+engine_physics_rig_body_count :: proc(rig: Physics_Rig_Handle) -> u32 {
+	svc := physics_service()
+	if svc == nil || svc.rig_body_count == nil do return 0
+	return svc.rig_body_count(rig)
+}
+
+engine_physics_rig_joint_count :: proc(rig: Physics_Rig_Handle) -> u32 {
+	svc := physics_service()
+	if svc == nil || svc.rig_joint_count == nil do return 0
+	return svc.rig_joint_count(rig)
+}
+
+engine_physics_rig_body_at :: proc(
+	rig: Physics_Rig_Handle,
+	index: u32,
+	out_bone_index: ^i32 = nil,
+) -> Physics_Body_Handle {
+	svc := physics_service()
+	if svc == nil || svc.rig_body_at == nil do return PHYSICS_BODY_HANDLE_INVALID
+	return svc.rig_body_at(rig, index, out_bone_index)
+}
+
+engine_physics_rig_joint_at :: proc(rig: Physics_Rig_Handle, index: u32) -> Physics_Joint_Handle {
+	svc := physics_service()
+	if svc == nil || svc.rig_joint_at == nil do return PHYSICS_JOINT_HANDLE_INVALID
+	return svc.rig_joint_at(rig, index)
+}
+
+engine_physics_rig_body_for_bone :: proc(
+	rig: Physics_Rig_Handle,
+	bone_index: i32,
+) -> Physics_Body_Handle {
+	svc := physics_service()
+	if svc == nil || svc.rig_body_for_bone == nil do return PHYSICS_BODY_HANDLE_INVALID
+	return svc.rig_body_for_bone(rig, bone_index)
+}

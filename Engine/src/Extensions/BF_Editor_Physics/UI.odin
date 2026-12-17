@@ -169,6 +169,26 @@ PHYSICS_UI :: struct {
 	sensors_check: u64,
 	inactive_check: u64,
 
+	constraint_combo: u64,
+	join_entity_box: u64,
+	joint_type_combo: u64,
+	limit_check: u64,
+	motor_check: u64,
+	spring_check: u64,
+	collide_check: u64,
+	lower_box: u64,
+	upper_box: u64,
+	motor_speed_box: u64,
+	motor_force_box: u64,
+	spring_hertz_box: u64,
+	spring_damp_box: u64,
+	break_force_box: u64,
+	break_torque_box: u64,
+	constraint_items: [16]string,
+	constraint_item_count: int,
+	loaded_constraint: i32,
+	loaded_constraint_rev: u64,
+
 	collider_items: [Core.PHYSICS_MAX_SHAPES_PER_BODY]string,
 	collider_item_count: int,
 	combo_valid: bool,
@@ -185,13 +205,20 @@ PHYSICS_UI :: struct {
 physics_ui_free :: proc() {
 	allocator := physics_editor_allocator()
 	for i in 0 ..< EXT.ui.collider_item_count {
-		if len(EXT.ui.collider_items[i]) > 0 {
-			delete(EXT.ui.collider_items[i], allocator)
+			if len(EXT.ui.collider_items[i]) > 0 {
+				delete(EXT.ui.collider_items[i], allocator)
+			}
+			EXT.ui.collider_items[i] = ""
 		}
-		EXT.ui.collider_items[i] = ""
+		EXT.ui.collider_item_count = 0
+		for i in 0 ..< EXT.ui.constraint_item_count {
+			if len(EXT.ui.constraint_items[i]) > 0 {
+				delete(EXT.ui.constraint_items[i], allocator)
+			}
+			EXT.ui.constraint_items[i] = ""
+		}
+		EXT.ui.constraint_item_count = 0
 	}
-	EXT.ui.collider_item_count = 0
-}
 
 @(private)
 physics_ui_vbox :: proc(parent: u64, name: string) -> u64 {
@@ -417,6 +444,8 @@ physics_ui_reset_loaded :: proc() {
 	ui.loaded_entity = 0xFFFFFFFF
 	ui.loaded_shape = -1
 	ui.loaded_signature = 0
+	ui.loaded_constraint = -1
+	ui.loaded_constraint_rev = 0
 	ui.combo_valid = false
 }
 
@@ -667,6 +696,72 @@ physics_ui_update_readouts :: proc(
 }
 
 @(private)
+physics_ui_sync_constraint_combo :: proc() {
+	ui := &EXT.ui
+	if ui.constraint_combo == 0 do return
+	allocator := physics_editor_allocator()
+	for i in 0 ..< ui.constraint_item_count {
+		if len(ui.constraint_items[i]) > 0 do delete(ui.constraint_items[i], allocator)
+		ui.constraint_items[i] = ""
+	}
+	ui.constraint_item_count = 0
+	count := min(int(Core.engine_mapdb_physics_constraint_count()), len(ui.constraint_items))
+	for i in 0 ..< count {
+		c: Core.Map_DB_Physics_Constraint
+		if Core.engine_mapdb_physics_constraint_at(u32(i), &c).error != .None do continue
+		text := fmt.aprintf(
+			"%d: %d -> %d (type %d)", i, c.body_a_entity_index, c.body_b_entity_index, c.type,
+			allocator = allocator,
+		)
+		ui.constraint_items[ui.constraint_item_count] = text
+		ui.constraint_item_count += 1
+	}
+	values: [16]CoreUI.UI_Widget_String
+	for i in 0 ..< ui.constraint_item_count {
+		text := ui.constraint_items[i]
+		values[i] = CoreUI.UI_Widget_String{ptr = raw_data(text), len = u32(len(text))}
+	}
+	if w := EXT.widgets; w != nil && w.set_combo_items != nil {
+		if ui.constraint_item_count > 0 {
+			_ = w.set_combo_items(w.instance, EXT.ui_ctx, ui.constraint_combo, &values[0], u32(ui.constraint_item_count))
+		} else {
+			none_text := "None"
+			empty := CoreUI.UI_Widget_String{ptr = raw_data(none_text), len = 4}
+			_ = w.set_combo_items(w.instance, EXT.ui_ctx, ui.constraint_combo, &empty, 1)
+		}
+	}
+	if ui.constraint_item_count == 0 {
+		EXT.selected_constraint = -1
+		physics_ui_set_combo_selected(ui.constraint_combo, 0)
+	} else {
+		selected := EXT.selected_constraint
+		if selected < 0 || int(selected) >= ui.constraint_item_count do selected = 0
+		EXT.selected_constraint = selected
+		physics_ui_set_combo_selected(ui.constraint_combo, selected)
+	}
+}
+
+@(private)
+physics_ui_load_constraint_fields :: proc() {
+	ui := &EXT.ui
+	if EXT.selected_constraint < 0 do return
+	c: Core.Map_DB_Physics_Constraint
+	if Core.engine_mapdb_physics_constraint_at(u32(EXT.selected_constraint), &c).error != .None do return
+	physics_ui_set_combo_selected(ui.joint_type_combo, i32(c.type))
+	physics_ui_set_checked(ui.collide_check, c.collide_connected)
+	physics_ui_set_checked(ui.limit_check, c.enable_limit)
+	physics_ui_set_checked(ui.motor_check, c.enable_motor)
+	physics_ui_set_checked(ui.spring_check, c.enable_spring)
+	physics_ui_set_text_f32(ui.lower_box, c.lower_limit)
+	physics_ui_set_text_f32(ui.upper_box, c.upper_limit)
+	physics_ui_set_text_f32(ui.motor_speed_box, c.motor_speed)
+	physics_ui_set_text_f32(ui.motor_force_box, c.max_motor_force)
+	physics_ui_set_text_f32(ui.spring_hertz_box, c.spring_hertz)
+	physics_ui_set_text_f32(ui.spring_damp_box, c.spring_damping_ratio)
+	physics_ui_set_text_f32(ui.break_force_box, c.break_force)
+	physics_ui_set_text_f32(ui.break_torque_box, c.break_torque)
+}
+
 physics_ui_step :: proc() {
 	if !EXT.built do return
 	if EXT.widgets == nil do return
@@ -682,6 +777,7 @@ physics_ui_step :: proc() {
 		EXT.has_selected = has_selected
 		EXT.selected_entity = has_selected ? selected : 0
 		EXT.selected_shape = -1
+		EXT.selected_constraint = -1
 		physics_ui_reset_loaded()
 	}
 
@@ -736,5 +832,19 @@ physics_ui_step :: proc() {
 	}
 
 	physics_ui_update_readouts(have_info ? &info : nil, shape_count)
+
+	physics_ui_sync_constraint_combo()
+	if ui.constraint_combo != 0 && ui.constraint_item_count > 0 {
+		sel := physics_ui_get_combo_selected(ui.constraint_combo)
+		if sel >= 0 && int(sel) < ui.constraint_item_count && sel != EXT.selected_constraint {
+			EXT.selected_constraint = sel
+			ui.loaded_constraint = -1
+		}
+	}
+	if EXT.selected_constraint != ui.loaded_constraint || ui.loaded_constraint_rev != revision {
+		ui.loaded_constraint = EXT.selected_constraint
+		ui.loaded_constraint_rev = revision
+		physics_ui_load_constraint_fields()
+	}
 }
 

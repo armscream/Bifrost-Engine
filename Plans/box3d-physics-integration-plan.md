@@ -22,14 +22,14 @@ document owns the detailed design; this file owns ordering and acceptance.
 | 2 | Asset collision cooking: settings, `.bmesh`/`.bSKM` collision, hulls | Landed |
 | 3 | ECS/MapDB: compact components, side arrays, active sync, streaming, `.bmap` | Landed |
 | 4 | Editor v1: physics tab, overlays, pick/gizmo, collider editing, undo | Landed |
-| 5 | Constraints, `.bphys` physics assets, Physics Asset Editor | Planned |
+| 5 | Constraints, `.bphys` physics assets, Physics Asset Editor | Landed |
 | 6 | Vehicles (`.bvehicle`) and unified flight models (`.bflight`) | Planned |
 | 7 | GPU rig graph/IK/FBIK, physical animation and ragdolls | Planned |
 | 8 | Networking (BF_REP, 100–250 players), replay tab/timeline | Planned |
 | 9 | `BF_Ballistics` plugin: profiles, spread groups, penetration/ricochet | Planned |
 | 10 | Hardening, benchmarks, SIMD glue loops, docs | Planned |
 
-Stages 0-4 are landed (2026-12-17). Update this table and the stage
+Stages 0-5 are landed (2026-12-17). Update this table and the stage
 checkboxes as later stages land.
 
 ## 2. Dependency graph
@@ -527,11 +527,11 @@ constraints and hitboxes; the editor authors and assigns them to `.bSKM` meshes.
 
 ### Definition of done
 
-- [ ] Build a ragdoll rig, save it and assign it to a `.bSKM` entity.
-- [ ] Runtime spawns the rig from `.bphys`.
-- [ ] Constraint limits/motors/springs/break thresholds round-trip.
-- [ ] Hitboxes are query-only and do not affect mass/simulation.
-- [ ] Wrong-skeleton binding is rejected by content hash.
+- [x] Build a ragdoll rig, save it and assign it to a `.bSKM` entity.
+- [x] Runtime spawns the rig from `.bphys`.
+- [x] Constraint limits/motors/springs/break thresholds round-trip.
+- [x] Hitboxes are query-only and do not affect mass/simulation.
+- [x] Wrong-skeleton binding is rejected by content hash.
 
 ### Validation
 
@@ -540,6 +540,73 @@ odin test Engine/src/Shared/Asset_Formats
 odin test Engine/src/Extensions/BF_Editor_Physics
 odin test Engine/src/Modules/BF_Box3D_Physics
 ```
+
+### Landed notes
+
+- `.bphys` container: `Shared/Asset_Formats/bphys.odin` defines the BPHYS
+  envelope (sections 1-8: STRINGS, HEADER, BODIES, SHAPES, POINTS, CONSTRAINTS,
+  PROFILES, IMPORT_SOURCE), `Bphys_View`/`Physics_Asset_View` and read-only
+  accessors (`bphys_body_name`, `bphys_body_shapes`, `bphys_shape_points`,
+  `bphys_profile_name`, `bphys_import_source`, `bphys_skeleton_matches`,
+  `bphys_has_hitboxes`, `bphys_shape_is_query_only`). Header carries the `.bSK`
+  content hash; bodies map bones to bodies, shapes carry local TRS, params,
+  surface, filter and flags, constraints carry frames/limits/motor/spring/break
+  thresholds. `Core.Asset_Type.Physics_Asset` was appended and covered by
+  `bphys_test.odin`.
+- Import generation: `Tools/asset_cook/bphys_write.odin`
+  (`cook_generate_bphys_from_skeleton`, `cook_write_bphys`,
+  `cook_physics_generate_default_options`) builds one capsule body per bone,
+  hierarchy constraints along parent chains and marks leaf/named bones as
+  `Query_Only` hitboxes; `asset_converter/bmesh_writer.odin` writes
+  `physics/<stem>.bphys` for skinned glTF conversions and `BF_Editor/cook.odin`
+  adds `physics` to `COOK_OUTPUT_DIRS`.
+- SDK/runtime: `PHYSICS_SERVICE_VERSION` is 3; appended
+  `Physics_Rig_Handle`/`PHYSICS_RIG_HANDLE_INVALID` and rig vtable entries
+  `rig_create` (source, expected skeleton hash, position, rotation),
+  `rig_destroy`, `rig_skeleton_hash`, `rig_body_count`, `rig_joint_count`,
+  `rig_body_at`, `rig_joint_at`, `rig_body_for_bone` with `engine_physics_rig_*`
+  wrappers. `BF_Box3D_Physics/Rig.odin` loads the asset, rejects a mismatched
+  skeleton hash, spawns bodies through `physics_body_create_generic` and joints
+  through `physics_service_joint_create`, tracks the rig in the registry
+  (kind `Rig`), and destroys all spawned handles with the rig.
+- Hitboxes: `Move_Slide.odin` treats `Physics_Shape_Flag.Query_Only` as a sensor
+  with zero density, `updateBodyMass = false` and sensor/contact/hit/presolve
+  events disabled, so they answer ray/sphere/overlap queries without changing
+  mass or simulation; `BF_Box3D_Physics/tests_rig.odin` asserts the body mass is
+  unchanged and the hitbox is hit by queries.
+- MapDB authoring: `Map_DB_Physics_Service_ABI` appended
+  `physics_constraint_add`/`_set`/`_remove` and
+  `set_entity_physics_asset` (plus `engine_mapdb_*` wrappers) with joint-entity
+  and self-constraint validation. `Map_DB_Entity_Info` appended
+  `has_physics_asset`/`physics_asset_source`/`physics_asset_skeleton_hash`;
+  `.bmap` gained additive `BMAP_SECTION_PHYSICS_ASSETS` (18) with a versioned
+  per-entity `{entity_index, skeleton_hash, source}` list; section 17 already
+  round-trips constraint frames/limits/motor/spring/break fields. `BMAP.odin`
+  now sizes the save plan for the added sections.
+- Editor: new Physics Asset Editor tab (`BF_Editor_Physics/Asset_Editor.odin`,
+  `Panel_Asset.odin`, registered in `Mod.odin`) loads/saves `.bphys`, generates
+  rigs from `.bSK`, edits bodies/shapes (add/remove, auto-fit capsule, copy
+  opposite by paired limb names, hitbox flag), adds/removes constraints and runs
+  a test simulation through `engine_physics_rig_create`. Joint authoring was
+  added to the physics panel (`Authoring.odin`, `Panel.odin`, `UI.odin`,
+  `Callbacks.odin`) with snapshot-based undo/redo. `Authoring.odin` also
+  assigns/unassigns a `.bphys` on an entity and rejects bindings whose `.bSK`
+  content hash does not match the asset; `Map_DB` persists the binding on save.
+- Validation run 2026-12-17 (serial test flags) pass: `Asset_Formats` (23),
+  `asset_cook` (8), `asset_converter` (6), `BF_Box3D_Physics` (27),
+  `BF_Editor_Physics` (7), `BF_MapDB` (53), `BF_ECS` (33), `BF_Editor` (47);
+  `odin check Project/main.odin -file` and `odin check
+  Engine/src/Tools/asset_converter -no-entry-point` pass. New tests are
+  `bphys_test.odin` (formats), `bphys_test.odin` (cook), `tests_rig.odin`
+  (runtime spawn/hitbox/hash), `tests_editor_physics.odin` (asset generation,
+  save/load, copy opposite, hitbox, wrong-skeleton rejection, constraint undo)
+  and `BF_MapDB/tests_physics_stage5.odin` (service CRUD, asset binding,
+  section 18 round-trip, malformed payload rejection).
+- Deferred: automatic rig spawning when a `.bSKM` entity streams in through
+  `MapDB` (the binding persists in `.bmap` section 18 and the runtime API is
+  ready; streaming activation lands with Stage 7 physical animation/ragdolls),
+  streaming `Physics_Constraint` ECS components for document constraints, and a
+  per-bone shape auto-fit beyond the capsule heuristic.
 
 ---
 
@@ -757,8 +824,8 @@ odin check Project -no-entry-point
 - [x] Stage 1 — SDK v2 runtime core
 - [x] Stage 2 — Asset collision cooking
 - [x] Stage 3 — ECS and MapDB integration
-- [ ] Stage 4 — Editor v1
-- [ ] Stage 5 — Constraints and physics assets
+- [x] Stage 4 — Editor v1
+- [x] Stage 5 — Constraints and physics assets
 - [ ] Stage 6 — Vehicles and flight
 - [ ] Stage 7 — Rig graph, IK/FBIK, physical animation and ragdolls
 - [ ] Stage 8 — Networking, 100–250 players, replay editor

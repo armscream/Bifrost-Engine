@@ -443,7 +443,7 @@ physics_overlay_build_preview :: proc(builder: ^Physics_Overlay_Builder) {
 
 @(private)
 physics_overlay_sync :: proc() {
-	visible := EXT.built && physics_ui_panel_shown()
+	visible := (EXT.built && physics_ui_panel_shown()) || physics_asset_panel_shown()
 	if visible && EXT.ep != nil && EXT.ep.viewport_active != nil {
 		visible = EXT.ep.viewport_active(EXT.ep.instance)
 	}
@@ -463,7 +463,7 @@ physics_overlay_sync :: proc() {
 			builder.max_distance_sq = PHYSICS_EDITOR_OVERLAY_MAX_DISTANCE * PHYSICS_EDITOR_OVERLAY_MAX_DISTANCE
 		}
 	}
-	if EXT.preview_active {
+	if EXT.preview_active || EXT.asset_test_active {
 		physics_overlay_build_preview(&builder)
 	} else {
 		physics_overlay_build_authored(
