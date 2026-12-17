@@ -6,7 +6,7 @@ import UI "../UI"
 import Core ".."
 
 EDITOR_EXTENSION_POINT_SERVICE_NAME :: "BF_Editor.ExtensionPoint"
-EDITOR_EXTENSION_POINT_VERSION      :: u32(22)
+EDITOR_EXTENSION_POINT_VERSION      :: u32(23)
 
 @(private)
 editor_extension_point :: proc() -> ^Editor_Extension_Point {
@@ -289,4 +289,22 @@ Editor_Extension_Point :: struct {
 		instance: rawptr,
 		out_position, out_target: ^[3]f32,
 	) -> bool,
+
+	// select_entity_mods selects an entity with the host's multi-selection
+	// semantics: `additive` extends the selection, `toggle` removes an already
+	// selected entity. The clicked entity becomes primary.
+	select_entity_mods: proc "c" (
+		instance: rawptr,
+		entity_index: u32,
+		additive: bool,
+		toggle: bool,
+	) -> bool,
+
+	// selected_entities copies every selected root entity (selection order,
+	// primary last). Returns the total selected count; `out` may be nil.
+	selected_entities: proc "c" (
+		instance: rawptr,
+		out: [^]u32,
+		capacity: u32,
+	) -> u32,
 }
