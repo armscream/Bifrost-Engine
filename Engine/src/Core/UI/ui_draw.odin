@@ -1,7 +1,7 @@
 package UI
 
 UI_DRAW_SERVICE_NAME    :: "BF_GPU.UI"
-UI_DRAW_SERVICE_VERSION :: u32(2)
+UI_DRAW_SERVICE_VERSION :: u32(3)
 
 UI_INPUT_SOURCE_SERVICE_NAME    :: "BF_GPU.UIInput"
 UI_INPUT_SOURCE_SERVICE_VERSION :: u32(6)
@@ -64,6 +64,16 @@ UI_Draw_Service_ABI :: struct {
 	target_release: proc(instance: rawptr, window: rawptr),
 
 	api_version:    u32,
+
+	// Append-only external GPU texture binding. The renderer owns the image,
+	// view, sampler and descriptor set; the UI only holds an id it can put on a
+	// texture rect. No per-frame CPU upload or readback is involved.
+	texture_bind_external: proc(
+		instance: rawptr,
+		id: u32,
+		width, height: i32,
+	) -> bool,
+	texture_unbind_external: proc(instance: rawptr, id: u32),
 }
 
 UI_Input_Event_Kind :: enum u32 {

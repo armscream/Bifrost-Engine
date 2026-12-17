@@ -1,7 +1,7 @@
 package UI
 
 UI_WIDGET_SERVICE_NAME    :: "BF_UI.Widgets"
-UI_WIDGET_SERVICE_VERSION :: u32(41)
+UI_WIDGET_SERVICE_VERSION :: u32(42)
 
 UI_ICON_NONE :: u32(0)
 
@@ -5003,4 +5003,15 @@ UI_Widget_Service :: struct {
 		index: i32,
 		texture: u32,
 	),
+
+	// Append-only external GPU texture registration. Renderers own the image
+	// (preview viewports); CalcUI texture rects draw the id without a CPU
+	// upload. Width/height size the rectangle's aspect fit.
+	texture_register_external: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		id: u32,
+		width, height: i32,
+	) -> bool,
+	texture_unregister_external: proc(instance: rawptr, ctx_raw: rawptr, id: u32),
 }

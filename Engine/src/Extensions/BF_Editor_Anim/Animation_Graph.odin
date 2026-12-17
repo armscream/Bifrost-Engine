@@ -17,6 +17,7 @@ import CoreUI "../../Core/UI"
 import BG "../../Modules/BF_Graph"
 import CGUI "../../Modules/BF_UI/facade"
 import NG "../../Modules/BF_UI/CalcUI/src/GUI/NodeGraph"
+import formats "../../Shared/Asset_Formats"
 
 ANIM_ANIMATION_GRAPH_TOOL_KEY :: "anim_animation_graph"
 ANIM_RIG_GRAPH_TOOL_KEY       :: "anim_rig_graph"
@@ -36,9 +37,12 @@ ANIM_PANEL :: struct {
 	graph:     CGUI.Widget_ID,
 	inspector: CGUI.Widget_ID,
 	status:    CGUI.Widget_ID,
-	built:     bool,
-	fitted:    bool,
-	path:      string, // owned absolute path of the edited graph
+	built:         bool,
+	fitted:        bool,
+	path:          string, // owned absolute path of the edited graph
+	skeleton_box:  u64,
+	skeleton_meta: string, // owned applied skeleton metadata value
+	preview:       ANIM_PREVIEW,
 }
 
 @(private)
@@ -179,12 +183,15 @@ anim_panel_set_status :: proc(panel: ^ANIM_PANEL, text: string) {
 @(private)
 anim_panel_free :: proc(panel: ^ANIM_PANEL) {
 	if panel == nil do return
+	anim_preview_destroy(&panel.preview)
 	anim_string_own(&panel.path, "", EXT.allocator)
+	anim_string_own(&panel.skeleton_meta, "", EXT.allocator)
 	panel.gui = nil
 	panel.panel = 0
 	panel.graph = {}
 	panel.inspector = {}
 	panel.status = {}
+	panel.skeleton_box = 0
 	panel.built = false
 	panel.fitted = false
 }
@@ -416,6 +423,7 @@ anim_load_saved :: proc(panel: ^ANIM_PANEL) {
 	if read_err != nil do return
 	defer delete(data, EXT.allocator)
 	if NG.node_graph_load(gui, panel.graph, string(data)) {
+		anim_panel_sync_skeleton_from_graph(panel)
 		anim_panel_set_status(panel, fmt.tprintf("Loaded the saved %s.",
 			panel.title))
 	} else {
@@ -430,6 +438,7 @@ anim_panel_new :: proc(panel: ^ANIM_PANEL) {
 	if !NG.node_graph_load(panel.gui, panel.graph, header) do return
 	NG.node_graph_set_kind(panel.gui, panel.graph, panel.kind)
 	anim_populate_default(panel)
+	anim_panel_sync_skeleton_from_graph(panel)
 	anim_panel_set_status(panel, fmt.tprintf("New %s.", panel.title))
 }
 
@@ -446,6 +455,7 @@ anim_panel_open :: proc(panel: ^ANIM_PANEL, completion: u64) {
 @(private)
 anim_panel_save :: proc(panel: ^ANIM_PANEL) -> bool {
 	if panel == nil || panel.graph.index == 0 || len(panel.path) == 0 do return false
+	anim_panel_apply_skeleton_text(panel)
 	text := NG.node_graph_save(panel.gui, panel.graph)
 	if len(text) == 0 do return false
 	defer delete(text)
@@ -466,8 +476,176 @@ anim_panel_save :: proc(panel: ^ANIM_PANEL) -> bool {
 // --- validation ------------------------------------------------------------
 
 @(private)
+ANIM_CLIP_REF :: struct {
+	name: string,
+	id:   u64,
+}
+
+@(private)
 ANIM_EDITOR_RIG_RESOLVER :: struct {
 	graphs: [dynamic]^BG.Graph,
+	bones:  [dynamic]string,
+	clips:  [dynamic]ANIM_CLIP_REF,
+}
+
+@(private)
+anim_clip_stable_id :: proc(skeleton_id: u64, name: string) -> u64 {
+	h := skeleton_id ~ u64(0xcbf29ce484222325)
+	for i in 0 ..< len(name) {
+		h ~= u64(name[i])
+		h *= 0x100000001b3
+	}
+	return h if h != 0 else 1
+}
+
+@(private)
+anim_editor_resolve_clip :: proc(user: rawptr, name: string) -> (id: u64, found: bool) {
+	res := cast(^ANIM_EDITOR_RIG_RESOLVER)user
+	if res == nil || len(name) == 0 do return 0, false
+	for ref in res.clips {
+		if strings.equal_fold(ref.name, name) do return ref.id, true
+	}
+	return 0, false
+}
+
+@(private)
+anim_editor_resolve_bone :: proc(user: rawptr, name: string) -> bool {
+	res := cast(^ANIM_EDITOR_RIG_RESOLVER)user
+	if res == nil || len(name) == 0 do return false
+	for bone in res.bones {
+		if strings.equal_fold(bone, name) do return true
+	}
+	return false
+}
+
+@(private)
+anim_resolver_destroy :: proc(res: ^ANIM_EDITOR_RIG_RESOLVER) {
+	if res == nil do return
+	for graph in res.graphs {
+		BG.Graph_Free(graph)
+		free(graph, EXT.allocator)
+	}
+	delete(res.graphs)
+	for bone in res.bones {
+		if len(bone) > 0 do delete(bone, EXT.allocator)
+	}
+	delete(res.bones)
+	for clip in res.clips {
+		if len(clip.name) > 0 do delete(clip.name, EXT.allocator)
+	}
+	delete(res.clips)
+	res^ = {}
+}
+
+// anim_resolver_prepare_assets resolves the graph's skeleton metadata and the
+// available clips so BF_Graph validation reports unknown clips and bones.
+@(private)
+anim_resolver_prepare_assets :: proc(res: ^ANIM_EDITOR_RIG_RESOLVER, graph: ^BG.Graph) {
+	if res == nil || graph == nil do return
+	root := anim_asset_root()
+	if len(root) == 0 do return
+
+	has_skeleton := false
+	skeleton_id: u64 = 0
+	joint_count := 0
+	if meta, has_meta := BG.Graph_Get_Metadata(graph, "skeleton"); has_meta {
+		meta_text := strings.trim_space(meta)
+		skeleton_path := anim_find_skeleton_path(meta_text, context.temp_allocator)
+		if len(skeleton_path) > 0 {
+			if data, read_err := os.read_entire_file(skeleton_path, EXT.allocator); read_err == nil {
+				defer delete(data, EXT.allocator)
+				if view, parsed := formats.bsk_view_parse(data, EXT.allocator); parsed {
+					defer formats.bsk_view_destroy(&view)
+					skeleton_id = view.header.skeleton_id
+					joint_count = int(view.header.joint_count)
+					has_skeleton = joint_count > 0
+					for i in 0 ..< joint_count {
+						if name := formats.bsk_joint_name(&view, i); len(name) > 0 {
+							anim_add_unique_string(&res.bones, name)
+						}
+						if alias := formats.bsk_joint_alias(&view, i); len(alias) > 0 {
+							anim_add_unique_string(&res.bones, alias)
+						}
+					}
+				}
+			}
+		}
+	}
+
+	dir, dir_err := filepath.join({root, "animations"}, context.temp_allocator)
+	if dir_err != nil do return
+	entries, read_err := os.read_directory_by_path(dir, -1, EXT.allocator)
+	if read_err != nil do return
+	defer {
+		for entry in entries do os.file_info_delete(entry, EXT.allocator)
+		delete(entries, EXT.allocator)
+	}
+
+	for entry in entries {
+		if entry.type != .Regular do continue
+		if !strings.equal_fold(filepath.ext(entry.name), ".bANIM") do continue
+		path, join_err := filepath.join({dir, entry.name}, context.temp_allocator)
+		if join_err != nil do continue
+		data, file_err := os.read_entire_file(path, EXT.allocator)
+		if file_err != nil do continue
+		view, parsed := formats.banim_view_parse(data, EXT.allocator)
+		if !parsed {
+			delete(data, EXT.allocator)
+			continue
+		}
+		header := view.header
+		matches := true
+		if has_skeleton {
+			matches = header.skeleton_id == skeleton_id && int(header.joint_count) == joint_count
+		}
+		if matches {
+			name := formats.banim_name(&view)
+			if len(name) == 0 do name = anim_strip_extension(entry.name)
+			duplicate := false
+			for ref in res.clips {
+				if strings.equal_fold(ref.name, name) {
+					duplicate = true
+					break
+				}
+			}
+			if !duplicate {
+				id: u64 = 0
+				if db := EXT.asset_db; Core.asset_db_is_valid(db) {
+					source := fmt.tprintf("animations/%s", entry.name)
+					asset := Core.asset_find(db, .Animation, source)
+					if asset != Core.ASSET_INVALID do id = u64(asset)
+				}
+				if id == 0 do id = anim_clip_stable_id(header.skeleton_id, name)
+				append(&res.clips, ANIM_CLIP_REF{
+					name = strings.clone(name, EXT.allocator),
+					id   = id,
+				})
+			}
+		}
+		formats.banim_view_destroy(&view)
+		delete(data, EXT.allocator)
+	}
+}
+
+@(private)
+anim_panel_sync_skeleton_from_graph :: proc(panel: ^ANIM_PANEL) {
+	if panel == nil || panel.gui == nil || panel.graph.index == 0 do return
+	value, _ := NG.node_graph_get_metadata(panel.gui, panel.graph, "skeleton")
+	anim_string_own(&panel.skeleton_meta, strings.trim_space(value), EXT.allocator)
+	if panel.skeleton_box != 0 do anim_set_text(panel.skeleton_box, panel.skeleton_meta)
+}
+
+@(private)
+anim_panel_apply_skeleton_text :: proc(panel: ^ANIM_PANEL) {
+	if panel == nil || panel.gui == nil || panel.graph.index == 0 || panel.skeleton_box == 0 do return
+	w := EXT.widgets
+	if w == nil || w.get_text == nil do return
+	buf: [256]u8
+	n := w.get_text(w.instance, EXT.ui_ctx, panel.skeleton_box, &buf[0], u32(len(buf)))
+	text := strings.trim_space(string(buf[:n]))
+	if text == panel.skeleton_meta do return
+	anim_string_own(&panel.skeleton_meta, text, EXT.allocator)
+	NG.node_graph_set_metadata(panel.gui, panel.graph, "skeleton", panel.skeleton_meta)
 }
 
 @(private)
@@ -503,6 +681,7 @@ anim_editor_resolve_rig :: proc(user: rawptr, name: string) -> ^BG.Graph {
 @(private)
 anim_panel_validate :: proc(panel: ^ANIM_PANEL) {
 	if panel == nil || panel.graph.index == 0 do return
+	anim_panel_apply_skeleton_text(panel)
 	text := NG.node_graph_save(panel.gui, panel.graph)
 	if len(text) == 0 do return
 	defer delete(text)
@@ -517,18 +696,16 @@ anim_panel_validate :: proc(panel: ^ANIM_PANEL) {
 	}
 
 	resolver: ANIM_EDITOR_RIG_RESOLVER
-	defer {
-		for g in resolver.graphs {
-			BG.Graph_Free(g)
-			free(g, EXT.allocator)
-		}
-		delete(resolver.graphs)
+	defer anim_resolver_destroy(&resolver)
+	anim_resolver_prepare_assets(&resolver, &graph)
+	resolver_options := BG.Compile_Resolver {
+		user        = &resolver,
+		resolve_rig = anim_editor_resolve_rig,
 	}
+	if len(resolver.clips) > 0 do resolver_options.resolve_clip = anim_editor_resolve_clip
+	if len(resolver.bones) > 0 do resolver_options.resolve_bone = anim_editor_resolve_bone
 	options := BG.Compile_Options {
-		resolver = BG.Compile_Resolver{
-			user        = &resolver,
-			resolve_rig = anim_editor_resolve_rig,
-		},
+		resolver = resolver_options,
 	}
 	result := BG.Compile_Graph(&graph, options)
 	defer BG.Compile_Result_Free(&result)
@@ -653,6 +830,7 @@ anim_graph_dialog :: proc "c" (user: rawptr, path: [^]u8, path_len: u32) {
 		NG.node_graph_set_kind(panel.gui, panel.graph, panel.kind)
 	}
 	anim_string_own(&panel.path, file, EXT.allocator)
+	anim_panel_sync_skeleton_from_graph(panel)
 	panel.fitted = false
 	anim_panel_set_status(panel, fmt.tprintf("Loaded %s.", filepath.base(file)))
 	anim_log(fmt.tprintf("%s: loaded %s\n", panel.title, file),
@@ -729,11 +907,73 @@ anim_status_label :: proc(
 }
 
 @(private)
+anim_make_preview_widget :: proc(parent_packed: u64, prefix: string) -> u64 {
+	w := EXT.widgets
+	if w == nil || w.make_texture_rect == nil do return 0
+	style := CoreUI.UI_Widget_Style {
+		has_box        = true,
+		bg             = {0.06, 0.07, 0.09, 1},
+		border         = {0.25, 0.30, 0.38, 1},
+		border_width   = 1,
+		corner_radius  = 4,
+		min_size       = {260, 240},
+		size_flags_h   = CoreUI.UI_SIZE_FILL | CoreUI.UI_SIZE_EXPAND,
+		size_flags_v   = CoreUI.UI_SIZE_FILL | CoreUI.UI_SIZE_EXPAND,
+	}
+	name := fmt.tprintf("anim.%s.preview", prefix)
+	return w.make_texture_rect(
+		w.instance, EXT.ui_ctx, parent_packed,
+		raw_data(name), u32(len(name)),
+		{0, 0, 0, 0}, &style, 0,
+	)
+}
+
+@(private)
+anim_make_meta_bar :: proc(gui: ^CGUI.GUI, root: CGUI.Widget_ID, prefix: string) -> u64 {
+	bar := CGUI.Make_HBox(gui, root, CGUI.Box_Opts {
+		Base_Opts = CGUI.Base_Opts {
+			name         = fmt.tprintf("anim.%s.meta", prefix),
+			size_flags_h = {.Fill},
+			size_flags_v = {.Fill},
+			min_size     = {0, 22},
+			separation   = 6,
+		},
+	})
+	_ = CGUI.Make_Label(gui, bar, CGUI.Label_Opts {
+		Base_Opts = CGUI.Base_Opts {
+			name       = fmt.tprintf("anim.%s.skeleton_label", prefix),
+			size_flags_v = {.Fill},
+			style      = CGUI.Style{text = CGUI.Text_Style {
+				colour = CGUI.RGBA(0.55, 0.62, 0.72, 1),
+				size   = 11,
+				valign = .Center,
+			}},
+		},
+		text = "Skeleton binding:",
+	})
+	w := EXT.widgets
+	if w == nil || w.make_text_box == nil do return 0
+	style := CoreUI.UI_Widget_Style {
+		size_flags_h = CoreUI.UI_SIZE_FILL | CoreUI.UI_SIZE_EXPAND,
+		size_flags_v = CoreUI.UI_SIZE_FILL,
+		min_size     = {180, 20},
+	}
+	name := fmt.tprintf("anim.%s.skeleton", prefix)
+	text := ""
+	return w.make_text_box(
+		w.instance, EXT.ui_ctx, anim_pack(bar),
+		raw_data(name), u32(len(name)),
+		{0, 0, 0, 0}, raw_data(text), u32(len(text)),
+		&style, 128,
+	)
+}
+
+@(private)
 anim_make_canvas :: proc(
 	gui: ^CGUI.GUI,
 	root: CGUI.Widget_ID,
 	prefix: string,
-) -> (graph, inspector: CGUI.Widget_ID) {
+) -> (graph, inspector: CGUI.Widget_ID, preview_widget: u64) {
 	area := CGUI.Make_HBox(gui, root, CGUI.Box_Opts {
 		Base_Opts = CGUI.Base_Opts {
 			name         = fmt.tprintf("anim.%s.area", prefix),
@@ -752,6 +992,7 @@ anim_make_canvas :: proc(
 		grid_size  = 20,
 		grid_major = 4,
 	})
+	preview_widget = anim_make_preview_widget(anim_pack(area), prefix)
 	inspector = NG.Make_Node_Graph_Inspector(gui, area, NG.Node_Graph_Inspector_Opts {
 		Base_Opts = CGUI.Base_Opts {
 			name         = fmt.tprintf("anim.%s.inspector", prefix),
@@ -802,12 +1043,16 @@ anim_graph_build :: proc(
 		gui, toolbar, fmt.tprintf("anim.%s.status", prefix),
 		"Authoring graph: Validate compiles it through BF_Graph.",
 	)
-	panel.graph, panel.inspector = anim_make_canvas(gui, root, prefix)
+	panel.skeleton_box = anim_make_meta_bar(gui, root, prefix)
+	preview_widget: u64
+	panel.graph, panel.inspector, preview_widget = anim_make_canvas(gui, root, prefix)
+	anim_preview_init(&panel.preview, preview_widget)
 	anim_graph_configure(panel)
 	path := anim_asset_path(panel, panel.default_file, EXT.allocator)
 	anim_string_own(&panel.path, path, EXT.allocator)
 	if len(path) > 0 do delete(path, EXT.allocator)
 	anim_load_saved(panel)
+	anim_panel_sync_skeleton_from_graph(panel)
 	panel.built = panel.graph.index != 0
 }
 
@@ -816,9 +1061,16 @@ anim_graph_build :: proc(
 @(private)
 anim_panel_step :: proc(panel: ^ANIM_PANEL) {
 	if panel == nil || !panel.built || panel.gui == nil do return
+	visible := true
 	if w := EXT.widgets; w != nil && w.get_visible != nil && panel.panel != 0 {
-		if !w.get_visible(w.instance, EXT.ui_ctx, panel.panel) do return
+		visible = w.get_visible(w.instance, EXT.ui_ctx, panel.panel)
 	}
+	if !visible {
+		anim_preview_sync(&panel.preview, false)
+		return
+	}
+	anim_preview_sync(&panel.preview, true)
+	anim_panel_apply_skeleton_text(panel)
 	if panel.inspector.index != 0 do _ = NG.node_graph_inspector_refresh(panel.gui, panel.inspector)
 	if !panel.fitted {
 		if w := CGUI.Widget_Get(panel.gui, panel.graph);

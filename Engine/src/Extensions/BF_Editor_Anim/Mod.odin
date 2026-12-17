@@ -99,8 +99,10 @@ when #config(BUILDING_BF_EDITOR_ANIM_DLL, false) {
 }
 
 EXT_STATE :: struct {
-	allocator: mem.Allocator,
-	settings:  ^Core.Project_Settings,
+	allocator:  mem.Allocator,
+	settings:   ^Core.Project_Settings,
+	asset_db:   ^Core.Asset_DB,
+	asset_root: string,
 	services:  ^Core.Service_Registry,
 	widgets:   ^CoreUI.UI_Widget_Service,
 	ui:        ^CoreUI.UI_Service,
@@ -123,6 +125,14 @@ module_load :: proc(ctx: ^Core.Lib_Context) -> bool {
 
 module_register :: proc(ctx: ^Core.Lib_Context) -> bool {
 	EXT.settings = Core.project_settings_from_lib(ctx)
+	if raw := Core.lib_context_query(
+		ctx,
+		Core.CORE_LIB_INTERFACE_ASSET_DB,
+		Core.ASSET_DB_API_VERSION,
+	); raw != nil {
+		EXT.asset_db = cast(^Core.Asset_DB)raw
+	}
+	anim_asset_root_resolve()
 	reg := core_service_registry(ctx)
 	EXT.services = reg
 	if reg != nil {
@@ -177,6 +187,12 @@ module_activate :: proc(ctx: ^Core.Lib_Context) -> bool {
 	) == 0 {
 		log.warn("[BF_Editor_Anim] failed to register the Rig Graph panel")
 	}
+	if anim_add_tool(
+		ANIM_PLAYER_TOOL_KEY, "Animation Player", "Animation Player",
+		anim_player_build,
+	) == 0 {
+		log.warn("[BF_Editor_Anim] failed to register the Animation Player panel")
+	}
 	EXT.animation_dialog_registered = anim_add_dialog(
 		ANIM_DIALOG_ANIMATION_GRAPH, anim_graph_dialog, rawptr(&ANIM_ANIMATION_PANEL),
 	)
@@ -193,12 +209,15 @@ module_deactivate :: proc(ctx: ^Core.Lib_Context) {
 	anim_remove_dialog(ANIM_DIALOG_RIG_GRAPH, &EXT.rig_dialog_registered)
 	anim_panel_free(&ANIM_ANIMATION_PANEL)
 	anim_panel_free(&ANIM_RIG_PANEL)
+	anim_player_free()
 }
 
 module_unload :: proc(ctx: ^Core.Lib_Context) {
 	_ = ctx
 	anim_panel_free(&ANIM_ANIMATION_PANEL)
 	anim_panel_free(&ANIM_RIG_PANEL)
+	anim_player_free()
+	if len(EXT.asset_root) > 0 do delete(EXT.asset_root, EXT.allocator)
 	EXT = {}
 	log.info("[BF_Editor_Anim] unloaded")
 }
@@ -207,6 +226,7 @@ module_unload :: proc(ctx: ^Core.Lib_Context) {
 anim_step :: proc(_: rawptr) {
 	anim_panel_step(&ANIM_ANIMATION_PANEL)
 	anim_panel_step(&ANIM_RIG_PANEL)
+	anim_player_step()
 }
 
 @(private)
