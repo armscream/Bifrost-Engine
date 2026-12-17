@@ -625,6 +625,20 @@ random `Min`/`Max` values) and `Attribute Filter` (`Name`/`Type`/`Comparison`/`V
 operate on a columnar store in `PCG_Attributes.odin`; unknown/missing/mismatched
 attributes are diagnostics and dropped points record `.Attribute` rejections.
 
+Landed second-wave catalog: `Cluster Scatter` (cluster centers, per-cluster radius,
+terrain sampling, min spacing and point budget logging), `Spline Points` `Mode`
+(`Distance`/`Count` with `Count`), `Bounds Filter` (padding/invert), `Distance Filter`
+(nearest `Reference` point range with spatial hash and invert), `Tag Filter`
+(pipeline/layer tags with `-1` wildcards), `Align to Surface` (terrain normal sample,
+optional projection/offset, max tilt, yaw preservation), `Rotate to Normal`, `Scale by
+Density`, `Copy Transform` (stable-ID matched reference transforms with unmatched
+drop/rejection), `Spacing Guide` (pass-through disc hint for ghosts) and `Placement
+Output` (object-pipeline output sink accepted alongside `PCG Output`). Validation
+reports invalid cluster/spline/spacing/distance settings; rejection reasons gained
+`Distance`, `Tag` and `Transform`; `tests_pcg_node_catalog.odin` covers catalog
+registration, determinism, filter/transform semantics, placement output, spacing hints
+and validation.
+
 ### Object pipeline and Asset Type semantics
 
 An object pipeline is the branch that starts at an **Asset Type** input node:
@@ -1146,9 +1160,10 @@ Every node should report why it dropped or rejected input.
 
 ### Phase 5 — Spline workflows [partial]
 
-- [done] Spline model/persistence, spline input binding, Spline Points distance sampling.
-- Remaining: spline frames/orientation, count sampling, repeated mesh placement, spline
-  distribution, spline bounds/envelope, spline output only after stable output IDs.
+- [done] Spline model/persistence, spline input binding, Spline Points distance and count
+  sampling with local frames/orientation, spline bounds/envelope.
+- Remaining: repeated mesh placement, spline distribution, spline output only after
+  stable output IDs.
 
 ### Phase 6 — Foliage distribution [partial]
 
@@ -1261,7 +1276,7 @@ Every node should report why it dropped or rejected input.
   override authoring UI; full socket compatibility/occupancy and modular assembly; graph
   panel per-pipeline inspector beyond ghost stats.
 
-### Phase 14 — UE5 graph UX parity and node catalog expansion [in progress, parameters, subgraphs, inline expansion, node library, control flow and point attributes landed]
+### Phase 14 — UE5 graph UX parity and node catalog expansion [in progress, parameters, subgraphs, inline expansion, node library, control flow, point attributes and second-wave catalog landed]
 
 - [done] Graph/user parameters: `.bgraph` metadata declarations (`parameter:Name` default
   plus optional `.min`/`.max`/`.description`), `$Name`/`${Name}` node config binding during
@@ -1319,13 +1334,21 @@ Every node should report why it dropped or rejected input.
   node debug readout surface it, validation checks `Name`/`Type`/`Comparison`, and
   `tests_pcg_attributes.odin` covers the store, catalog, deterministic set/filter,
   debug text, transform/merge preservation, diagnostics and validation.
-- Remaining: graph-panel authoring UI for parameter declarations/exposures; remaining node
-  catalog gaps
-  (remaining samplers/filters/transforms/outputs); richer attribute inspector UI beyond
-  the compact schema/sample debug text; graph editing quality-of-life (full validation
-  report panel, documentation/tooltips, live preview surfacing beyond node stats);
-  end-to-end tests and benchmarks across graph asset, bounds, ghost, splat route,
-  variation and commit/bake workflows.
+- [done] Second-wave node catalog expansion: `PCG_Node_Library.odin` adds
+  `Cluster Scatter`, `Spline Points` count mode, `Bounds Filter`, `Distance Filter`,
+  `Tag Filter`, `Align to Surface`, `Rotate to Normal`, `Scale by Density`,
+  `Copy Transform`, `Spacing Guide` and `Placement Output` (accepted alongside
+  `PCG Output` by evaluation/validation). Rejection kinds gain `Distance`/`Tag`/
+  `Transform`, and validation checks cluster/spline/spacing/distance configuration.
+  `tests_pcg_node_catalog.odin` covers registration, deterministic sampling/filtering/
+  transforms, placement output, spacing hints and validation.
+- Remaining: graph-panel authoring UI for parameter declarations/exposures; remaining
+  node catalog gaps (surface/mesh sampling and mesh-to-points, texture/layer masks,
+  commit/bake output nodes, deeper spline/cluster distribution variants); richer
+  attribute inspector UI beyond the compact schema/sample debug text; graph editing
+  quality-of-life (full validation report panel, documentation/tooltips, live preview
+  surfacing beyond node stats); end-to-end tests and benchmarks across graph asset,
+  bounds, ghost, splat route, variation and commit/bake workflows.
 
 ## 14. Acceptance criteria
 
