@@ -62,14 +62,33 @@ and parameter hashes drive re-evaluation of all referencing bounds on graph chan
 and migration, placement/duplication/undo, graph-change re-evaluation, metadata/subgraph/
 dependency/cycle handling, asset registration, browser kind/filter/thumbnail.
 
-Remaining relative to this plan: Phase 14 control flow and the wider node catalog; debug
-density heatmap/attribute inspector and an
-alpha-blended renderer ghost path remain; bounds multi-select is limited to the selected
-record; some bounds shapes derive extent from existing spline/terrain inputs rather than
-dedicated editing handles; cooked foliage variant-set manifests are not emitted yet (PCG
-uses manual variant lists plus cooked model socket/provenance metadata); full socket
-compatibility/occupancy/modular assembly is deferred; and there is no batched runtime
-instance source.
+Remaining relative to this plan: the wider node catalog, graph-panel parameter
+authoring/exposures and full validation report UI; debug density heatmap/attribute
+inspector and an alpha-blended renderer ghost path remain; bounds multi-select is limited
+to the selected record; some bounds shapes derive extent from existing spline/terrain
+inputs rather than dedicated editing handles; cooked foliage variant-set manifests are not
+emitted yet (PCG uses manual variant lists plus cooked model socket/provenance metadata);
+full socket compatibility/occupancy/modular assembly is deferred; and there is no batched
+runtime instance source.
+
+**Landed (2026-12-17, Phase 14 control flow):** `PCG_Control_Flow.odin` adds `Branch`,
+`Switch` and bounded `For Loop` nodes. `Branch` reads a `Condition` bool config and lazily
+passes only the matching `True`/`False` input to the matching output; `Switch` reads an
+`Index` int config across `Case 0`..`Case 3` plus `Default` (out-of-range indices use
+`Default` with a diagnostic); untaken branch/case inputs are never evaluated, so they
+neither emit diagnostics nor spend the point budget. `For Loop` mirrors the referenced
+subgraph's interface pins like `PCG Subgraph`, evaluates it up to `Iterations`
+(config clamped to 32) with a per-iteration seed and implicit `Iteration`/`Loop Count`
+parameter bindings, merges each interface output with stable per-iteration point IDs and
+shares a 256-iteration budget across nested loops (exceeding it fails with a diagnostic).
+Subgraph resolution/interface/input-binding/nested-env handling in `PCG_Subgraphs.odin`
+is shared by subgraph and loop nodes; loop graph refs participate in panel pin sync,
+subgraph-ref hashing, double-click subgraph navigation and recursive worker text
+collection. `PCG_Validation.odin` reports Branch/Switch with no connected inputs, missing
+loop graph references and negative/over-limit loop iteration constants. Tests
+(`tests_pcg_control_flow.odin`) cover the catalog/pins, validation rules, lazy
+Branch/Switch routing and determinism, loop iteration seeds/IDs/parameters, clamping,
+missing references and the nested-loop budget.
 
 **Landed (2026-12-17, Phase 14 subgraphs):** `PCG_Subgraphs.odin` adds typed subgraph
 assets. `.bgraph` metadata declares interfaces as `meta key="interface:input:Name"
@@ -553,7 +572,7 @@ Existing v1 nodes remain compatible; the target full UE5-PCG-style catalog:
 - **Distribution / selection**: weighted asset selection, scatter, cluster, grid, spline
   distribution, asset-pipeline splat route fan-out.
 - **Combine / control flow**: Merge/Union, Difference, Intersection, Copy Points, Branch,
-  Switch/Select, bounded Loop/For Each (future), Subgraph, Reroute, Comment/Region (UI).
+  Switch/Select, bounded Loop/For Each, Subgraph, Reroute, Comment/Region (UI).
 - **Output**: PCG Output / Placement Output, Commit point set (bounded), Spawn MapDB entity
   (bounded), Bake asset, batch instance output (future), Emit spline (later), Debug output.
 - **Debug**: Point/attribute inspector, count/stat output, spacing-guide hint node.
@@ -561,6 +580,13 @@ Existing v1 nodes remain compatible; the target full UE5-PCG-style catalog:
 Do not emulate UE5 Blueprint/HLSL authoring; use native Odin PCG nodes and subgraph assets.
 Node metadata includes category, description, pin types, config schema, **user-parameter**
 exposure, spacing-guide hints (sampler spacing/min-spacing/radius) and preview-cost hints.
+
+Landed control flow: `Branch` (`Condition` bool) and `Switch` (`Index` int, `Case 0`..
+`Case 3` plus `Default`) select lazily between typed inputs and evaluate only the chosen
+input. `For Loop` mirrors a referenced `.bgraph` subgraph interface, evaluates it up to
+32 iterations with a varied seed and implicit `Iteration`/`Loop Count` parameters, merges
+its outputs with stable per-iteration point IDs and shares a 256-iteration budget across
+nested loops.
 
 ### Object pipeline and Asset Type semantics
 
@@ -1196,7 +1222,7 @@ Every node should report why it dropped or rejected input.
   override authoring UI; full socket compatibility/occupancy and modular assembly; graph
   panel per-pipeline inspector beyond ghost stats.
 
-### Phase 14 — UE5 graph UX parity and node catalog expansion [in progress, parameters, subgraphs and node library landed]
+### Phase 14 — UE5 graph UX parity and node catalog expansion [in progress, parameters, subgraphs, node library and control flow landed]
 
 - [done] Graph/user parameters: `.bgraph` metadata declarations (`parameter:Name` default
   plus optional `.min`/`.max`/`.description`), `$Name`/`${Name}` node config binding during
@@ -1226,9 +1252,14 @@ Every node should report why it dropped or rejected input.
   and the graph inspector exposes a Node Stats action. Tests cover catalog registration,
   sampler/set/filter/transform/conversion/debug determinism, validation rules/types and
   preview debug round-trip.
+- [done] Control flow: `Branch`/`Switch` lazy input selection with config constants,
+  bounded `For Loop` subgraph iteration (clamped iterations, shared iteration budget,
+  varied iteration seeds, implicit `Iteration`/`Loop Count` parameters, stable merged
+  output IDs, reused subgraph interface/pin sync and double-click open) plus validation
+  rules and `tests_pcg_control_flow.odin` coverage.
 - Remaining: graph-panel authoring UI for parameter declarations/exposures; subgraph
   inline expansion into the parent graph (interface pins inline and open/Back navigation
-  landed); control flow (branch/switch/bounded loops); remaining node catalog gaps
+  landed); remaining node catalog gaps
   (remaining samplers/filters/transforms/outputs); point attribute schema/inspector and
   per-node attribute views; graph editing quality-of-life (full validation report panel,
   documentation/tooltips, live preview surfacing beyond node stats); end-to-end tests and
@@ -1314,6 +1345,13 @@ Locked:
     `PCG Subgraph` pins mirror the interface; `Subgraph Input`/`Subgraph Output` nodes
     select ports by `Name`; worker requests carry recursively collected subgraph texts;
     missing, unconnected, invalid-type, over-nested and cyclic subgraphs are diagnostics.
+13. Control flow uses node config constants and lazy port evaluation: `Branch` has
+    `Condition` (bool) with `True`/`False` inputs and outputs; `Switch` has `Index` (int)
+    with `Case 0`..`Case 3` plus `Default` inputs/outputs (out-of-range uses `Default`);
+    untaken inputs are never evaluated. `For Loop` evaluates a referenced subgraph up to
+    32 iterations with a per-iteration seed and implicit `Iteration`/`Loop Count`
+    parameters, merges interface outputs with stable per-iteration IDs and shares a
+    256-iteration budget across nested loops.
 
 Remaining:
 
