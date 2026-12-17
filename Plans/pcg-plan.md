@@ -63,8 +63,8 @@ and migration, placement/duplication/undo, graph-change re-evaluation, metadata/
 dependency/cycle handling, asset registration, browser kind/filter/thumbnail.
 
 Remaining relative to this plan: the wider node catalog, graph-panel parameter
-authoring/exposures and full validation report UI; debug density heatmap/attribute
-inspector and an alpha-blended renderer ghost path remain; bounds multi-select is limited
+authoring/exposures and full validation report UI; the debug density heatmap, a
+richer attribute inspector UI and an alpha-blended renderer ghost path remain; bounds multi-select is limited
 to the selected record; some bounds shapes derive extent from existing spline/terrain
 inputs rather than dedicated editing handles; cooked foliage variant-set manifests are not
 emitted yet (PCG uses manual variant lists plus cooked model socket/provenance metadata);
@@ -89,6 +89,23 @@ loop graph references and negative/over-limit loop iteration constants. Tests
 (`tests_pcg_control_flow.odin`) cover the catalog/pins, validation rules, lazy
 Branch/Switch routing and determinism, loop iteration seeds/IDs/parameters, clamping,
 missing references and the nested-loop budget.
+
+**Landed (2026-12-17, Phase 14 point attributes):** `PCG_Attributes.odin` adds a
+columnar shared attribute store (`LEVEL_PCG_ATTRIBUTE_STORE` with `Bool`/`Int`/
+`Float`/`Vec3` definitions and per-row columns) owned by the evaluation and moved
+into the result. Points keep only their `attributes` row index; attribute sets are
+copy-on-write per point/row and shared across filters, transforms, set operations,
+subgraphs and loops, so point copying stays allocation-free. `Set Attribute` sets
+or updates a named typed attribute from constants or deterministic per-point random
+ranges (`Randomize`, `Min`/`Max`) with type-conflict diagnostics; `Attribute Filter`
+compares scalar/`Bool`/`Vec3`-magnitude attributes against `Comparison`/`Value` and
+records rejections as `.Attribute` with missing-attribute/type-mismatch/unknown-
+comparison diagnostics. Node stats and previews carry compact attribute schema/sample
+text (`attribute_text`) shown by the graph Node Stats action and bounds node debug
+readout; validation checks `Name`/`Type`/`Comparison`. Tests
+(`tests_pcg_attributes.odin`) cover the store, catalog, deterministic set/filter,
+debug text, attribute preservation through transforms/merges, type diagnostics and
+validation.
 
 **Landed (2026-12-17, Phase 14 subgraphs):** `PCG_Subgraphs.odin` adds typed subgraph
 assets. `.bgraph` metadata declares interfaces as `meta key="interface:input:Name"
@@ -191,7 +208,7 @@ not yet exist.
 | Graph assets | `Core.Asset_Type.PCG_Graph` and `UI_Asset_Kind.PCG_Graph` exist; `.bgraph` `kind="PCG"` files parse shared metadata (version, name, description, source hash, node count, subgraphs, dependencies), register in the asset DB with combined hash/refs and cycle rejection, and are classified/thumbnailed/filtered by `BF_Editor`. Generators persist `graph_asset` plus path fallback. | Add parameter exposure/editing UI and graph metadata inspector on top of this asset type. |
 | PCG kernel | Landed in `PCG.odin` and `PCG_Asset_Pipelines.odin`: deterministic point evaluation, point-set registry, typed heavy pins, per-node stats/diagnostics, Terrain Grid, Spline Points, Height/Slope/Splat filters, Random Transform, Scatter, Spacing/Probability filters, Asset Selection, Asset Type input, Place on Terrain, Splat Layer Route and PCG Output, bounded point counts and commit caps. | Extend this kernel; do not restart it. Add user parameters, subgraphs/control flow and the wider UE5-style node catalog. |
 | PCG authoring records | Landed in `.blevel` sections 11/12/17/23: bounds records with `graph_asset`/`graph_path`, shapes (Box/Sphere/Capsule/Spline/Terrain Region), local bounds + transform, seed, parameters, output policy, overrides and stable-ID/entity mappings. Legacy flat generator records migrate on load. | Keep the persistence and reconciliation machinery; add exposed parameter editing UI and dedicated spline/terrain-region handles. |
-| PCG preview | Phase 11 ghosts build bounds, spacing (grid/discs/spline ticks) and applied-output (pipeline/layer-tinted markers, clipped/rejected marks) buffers per bounds on overlay layers 2/2 with budgets, toggles, stale handling and cleanup; no density heatmap/attribute inspector or textured renderer ghost yet. | Add debug density/attribute views and an optional renderer ghost path; keep all previews non-destructive and bounded. |
+| PCG preview | Phase 11 ghosts build bounds, spacing (grid/discs/spline ticks) and applied-output (pipeline/layer-tinted markers, clipped/rejected marks) buffers per bounds on overlay layers 2/2 with budgets, toggles, stale handling and cleanup; node/preview debug text includes compact attribute schema/sample summaries, but there is no density heatmap, richer attribute inspector UI or textured renderer ghost yet. | Add density heatmap/richer attribute views and an optional renderer ghost path; keep all previews non-destructive and bounded. |
 | Level document | `BF_MapDB` `.bmap` plus editor-only `.blevel` sidecar (terrain, regions, splat, brushes, splines, PCG, prefabs, decals). `Map_DB_Service_ABI` exposes entity transforms and component/system records. | PCG bounds/instances and graph overrides persist in `.blevel`; commit spawns MapDB entities with `asset_id`/`asset_source`. |
 | Terrain | Multi-region heightfields, tiled/paged generation, deformation deltas, splat-layer-id map with names and reserved base layer `0`, physics collider. `Core.Level_Service_ABI` exposes height/normal/splat queries. | Sample terrain directly inside `BF_Editor_Level`. Splat routing reads layer ids and layer names from the same snapshot; base layer means unpainted/any. |
 | Splines | Landed `Spline.odin` model and `.blevel` section 10; PCG has a Spline Points sampler and one spline input binding. | Expand spline sampling/frames/workflows; add spline bounds/volume routing after the existing model. |
@@ -332,9 +349,11 @@ PCG_Point :: struct {
 
 `PCG_Attribute_Set_Index` indexes a PCG data registry; it is not a raw pointer. Extend the
 existing `LEVEL_PCG_POINT` toward this shape (the landed v1 struct already carries position,
-rotation, scale, normal, density, seed, source, asset slot, attributes and flags). Add a
-typed attribute schema so the graph inspector can display arbitrary point attributes and
-per-node debug views.
+rotation, scale, normal, density, seed, source, asset slot, attributes and flags). The
+typed attribute schema has landed as `LEVEL_PCG_ATTRIBUTE_STORE` in `PCG_Attributes.odin`:
+points store a row index, columns are shared per evaluation (moving into the result) and
+subgraphs/loops use the same store. Rich attribute inspector UI beyond the compact schema/
+sample debug text remains.
 
 ### Pins
 
@@ -587,6 +606,11 @@ input. `For Loop` mirrors a referenced `.bgraph` subgraph interface, evaluates i
 32 iterations with a varied seed and implicit `Iteration`/`Loop Count` parameters, merges
 its outputs with stable per-iteration point IDs and shares a 256-iteration budget across
 nested loops.
+
+Landed point attributes: `Set Attribute` (`Name`/`Type` plus constant or deterministic
+random `Min`/`Max` values) and `Attribute Filter` (`Name`/`Type`/`Comparison`/`Value`)
+operate on a columnar store in `PCG_Attributes.odin`; unknown/missing/mismatched
+attributes are diagnostics and dropped points record `.Attribute` rejections.
 
 ### Object pipeline and Asset Type semantics
 
@@ -1084,10 +1108,11 @@ Every node should report why it dropped or rejected input.
   bounds and density visualization basics.
 - Done in Phase 14: bounding-box `Volume Grid` sampling, `Level Sockets` sampler,
   `Merge Points`/`Difference`/`Intersect` set operations, `Density Filter`,
-  `Transform Points`, `Project to Terrain` and explicit point-set/object-pipeline
-  conversion nodes.
-- Remaining: spatial index/tiling for spacing/cluster, mesh/surface sampling, attribute
-  schema/inspector, remaining samplers/filters.
+  `Transform Points`, `Project to Terrain`, explicit point-set/object-pipeline
+  conversion nodes, and the typed columnar attribute store with `Set Attribute` /
+  `Attribute Filter` nodes plus node/preview attribute debug text.
+- Remaining: spatial index/tiling for spacing/cluster, mesh/surface sampling, richer
+  attribute inspector UI, remaining samplers/filters.
 
 ### Phase 3 — Generator records and preview [landed v1, evolving to bounds]
 
@@ -1095,8 +1120,8 @@ Every node should report why it dropped or rejected input.
 - [done] Merged Hierarchy rows and PCG details panel basics.
 - [done] Parameter overrides/selection, line/mesh preview layers, `EDITOR_ACCESS_LEVEL_PCG`
   ordering and per-generator `Editor_Job` gating, status/source-hash tracking.
-- Remaining: debug density heatmap/attribute inspector (§7); multi-bounds parameter
-  copy/paste; dedicated spline/terrain-region bounds handles.
+- Remaining: debug density heatmap and richer attribute inspector UI (§7); multi-bounds
+  parameter copy/paste; dedicated spline/terrain-region bounds handles.
 
 ### Phase 4 — Distribution and bounded commit [landed v1]
 
@@ -1178,8 +1203,9 @@ Every node should report why it dropped or rejected input.
   bounds clipping, rejected marks, pipeline/layer tints, budgets/determinism, no mutation
   of committed/preview state, drag/debounce and cleanup.
 - Remaining: renderer ghost-preview path only if alpha-blended textured ghosts are
-  required (line/mesh overlay proxies are the landed fallback); density heatmap/attribute
-  inspector debug views.
+  required (line/mesh overlay proxies are the landed fallback); density heatmap and
+  richer attribute inspector debug views (attribute schema/sample text is in the node
+  debug readout).
 
 ### Phase 12 — Splat layer routing [landed v1]
 
@@ -1222,7 +1248,7 @@ Every node should report why it dropped or rejected input.
   override authoring UI; full socket compatibility/occupancy and modular assembly; graph
   panel per-pipeline inspector beyond ghost stats.
 
-### Phase 14 — UE5 graph UX parity and node catalog expansion [in progress, parameters, subgraphs, node library and control flow landed]
+### Phase 14 — UE5 graph UX parity and node catalog expansion [in progress, parameters, subgraphs, node library, control flow and point attributes landed]
 
 - [done] Graph/user parameters: `.bgraph` metadata declarations (`parameter:Name` default
   plus optional `.min`/`.max`/`.description`), `$Name`/`${Name}` node config binding during
@@ -1257,14 +1283,26 @@ Every node should report why it dropped or rejected input.
   varied iteration seeds, implicit `Iteration`/`Loop Count` parameters, stable merged
   output IDs, reused subgraph interface/pin sync and double-click open) plus validation
   rules and `tests_pcg_control_flow.odin` coverage.
+- [done] Point attribute schema, nodes and debug views: `PCG_Attributes.odin` adds a
+  columnar shared `LEVEL_PCG_ATTRIBUTE_STORE` (`Bool`/`Int`/`Float`/`Vec3` definitions,
+  per-row columns, row 0 default, copy-on-write row forks) moved into the eval result and
+  shared by filters/transforms/set operations/subgraphs/loops. `Set Attribute` writes
+  constants or deterministic per-point random values (`Randomize`, `Min`/`Max`) with
+  type-conflict diagnostics; `Attribute Filter` compares scalar/Bool/Vec3-magnitude
+  attributes via `Comparison`/`Value` with missing/mismatch/unknown-comparison
+  diagnostics and `.Attribute` rejections. Per-node stats and previews carry compact
+  attribute schema/sample text (`attribute_text`), the graph Node Stats action and bounds
+  node debug readout surface it, validation checks `Name`/`Type`/`Comparison`, and
+  `tests_pcg_attributes.odin` covers the store, catalog, deterministic set/filter,
+  debug text, transform/merge preservation, diagnostics and validation.
 - Remaining: graph-panel authoring UI for parameter declarations/exposures; subgraph
   inline expansion into the parent graph (interface pins inline and open/Back navigation
   landed); remaining node catalog gaps
-  (remaining samplers/filters/transforms/outputs); point attribute schema/inspector and
-  per-node attribute views; graph editing quality-of-life (full validation report panel,
-  documentation/tooltips, live preview surfacing beyond node stats); end-to-end tests and
-  benchmarks across graph asset, bounds, ghost, splat route, variation and commit/bake
-  workflows.
+  (remaining samplers/filters/transforms/outputs); richer attribute inspector UI beyond
+  the compact schema/sample debug text; graph editing quality-of-life (full validation
+  report panel, documentation/tooltips, live preview surfacing beyond node stats);
+  end-to-end tests and benchmarks across graph asset, bounds, ghost, splat route,
+  variation and commit/bake workflows.
 
 ## 14. Acceptance criteria
 
@@ -1291,6 +1329,10 @@ Every node should report why it dropped or rejected input.
 - Constraint/socket placement interface and diagnostics are defined and terrain/surface
   constraints work; full socket compatibility/occupancy waits for the socket authoring/
   catalog model and no PCG code path depends on nonexistent data.
+- Point attributes are typed (`Bool`/`Int`/`Float`/`Vec3`), stored columnar/shared with
+  per-point row indexes, survive filters/transforms/merges/subgraphs/loops, and report
+  missing/mismatched/unknown attribute diagnostics plus `.Attribute` rejections; node and
+  preview debug text shows the schema and a sample value.
 - Identical inputs and seeds produce identical outputs regardless of worker order; stable
   generated IDs survive unrelated graph changes and document which samplers cannot preserve
   IDs when density changes.
