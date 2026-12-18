@@ -29,8 +29,9 @@ document owns the detailed design; this file owns ordering and acceptance.
 | 9 | `BF_Ballistics` plugin: profiles, spread groups, penetration/ricochet | Landed |
 | 10 | Hardening, benchmarks, SIMD glue loops, docs | Landed |
 | 11 | Sample physics assets and reference-scale benchmarks | Landed |
+| 12 | Collision profiles and physics surface materials | Landed |
 
-Stages 0-11 are landed (2026-12-17). Update this table and the stage
+Stages 0-12 are landed (2026-12-17). Update this table and the stage
 checkboxes as later stages land.
 
 ## 2. Dependency graph
@@ -56,6 +57,10 @@ flowchart TD
     S9 --> S10
     S8 --> S10
     S10 --> S11[11 Sample assets and reference benchmarks]
+    S1 --> S12[12 Collision profiles and physics materials]
+    S3 --> S12
+    S5 --> S12
+    S11 --> S12
 ```
 
 ## 3. Cross-cutting invariants
@@ -1219,6 +1224,71 @@ odin test Engine/src/Plugins/BF_Ballistics -define:ODIN_TEST_THREADS=1 \
 
 ---
 
+## Stage 12 — Collision profiles and physics surface materials
+
+**Target state:** built-in and project-defined collision profiles resolve to
+Box3D filters for shapes without an explicit filter (including MapDB/ECS
+`profile` fields and `.bphys` rig profiles); `.bphysmat` assets supply surface
+values and friction/restitution combine rules with per-shape overrides.
+
+### Scope
+
+- Core `Collision_Profile` presets (`NoCollision`, `BlockAll`,
+  `BlockAllDynamic`, `OverlapAll`, `PhysicsActor`, `Trigger`), custom profile
+  registration/lookup and profile-to-filter resolution.
+- Runtime profile application: `Physics_Shape_Desc.profile_id`, MapDB/ECS
+  entity profile, `.bphys` rig body profile; explicit shape filters win.
+- `.bphysmat` physics material format/loader and Core `Physics_Material` types
+  with friction/restitution combine rules.
+- `Physics_Shape_Desc.material_asset`, module material cache, per-shape
+  overrides and Box3D world friction/restitution callbacks.
+- Sample `.bphysmat`, tests and documentation.
+
+### Definition of done
+
+- [x] Presets and custom profiles resolve to filters; `NoCollision` shapes pass
+      through and explicit shape filters override profiles.
+- [x] MapDB shape expansion and ECS streaming carry the stored entity profile.
+- [x] `.bphys` profiles apply to shapes without an explicit filter.
+- [x] `.bphysmat` parses/encodes deterministically and ships as a sample.
+- [x] Runtime shapes resolve material values, override them per shape and apply
+      combine rules while preserving Box3D defaults.
+- [x] Docs and validation commands cover the new surface.
+
+### Validation
+
+```sh
+odin test Engine/src/Core -define:ODIN_TEST_THREADS=1
+odin test Engine/src/Shared/Asset_Formats -define:ODIN_TEST_THREADS=1
+odin test Engine/src/Modules/BF_Box3D_Physics -define:ODIN_TEST_THREADS=1
+odin test Engine/src/Modules/BF_MapDB -define:ODIN_TEST_THREADS=1
+```
+
+### Landed notes
+
+- Core: new `physics_profiles.odin` (presets, channels, registry, filter
+  resolution) and `physics_material.odin` (`Physics_Material`,
+  `Physics_Material_Combine`, combine helper). `PHYSICS_SERVICE_VERSION` is 9;
+  `Physics_Shape_Desc` appended `profile_id` and `material_asset`;
+  `Asset_Type` appended `Physics_Material`.
+- Format/sample: `Shared/Asset_Formats/bphysmat.odin` parses/encodes/writes
+  `.bphysmat`; `physics_samples` writes `rubber.bphysmat`; `Asset_Formats`
+  validates it.
+- Module: `Move_Slide.odin` resolves profile filters and `.bphysmat` materials
+  (cached by Asset_ID), fills zero per-shape surface fields from the material and
+  packs combine rules into `SurfaceMaterial.userMaterialId`; world creation
+  installs friction/restitution callbacks that keep Box3D defaults when no rule
+  is set. Explicit filter masks can now be zero (`NoCollision`).
+- MapDB/ECS: `map_db_physics_shape_descs` forwards the entity profile id;
+  streamed `Physics_Collider.layer/mask` resolve from it when the shape filter is
+  unset. `.bphys` rig spawn applies the body profile record to unfiltered shapes.
+- Tests: `Core.tests_physics_profiles` (2), `BF_Box3D_Physics.tests_profiles`
+  (3), `BF_MapDB.physics_collision_profile_wires_to_descs_and_stream_collider`
+  and the sample parse check. Validation run 2026-12-17 (serial): `Core` 26,
+  `Asset_Formats` 31, `asset_cook` 12, `BF_Box3D_Physics` 48, `BF_MapDB` 54.
+
+---
+
 ## Stage checklist summary
 
 - [x] Stage 0 — Foundations and P0 gates
@@ -1233,3 +1303,4 @@ odin test Engine/src/Plugins/BF_Ballistics -define:ODIN_TEST_THREADS=1 \
 - [x] Stage 9 — BF_Ballistics plugin
 - [x] Stage 10 — Hardening, benchmarks, SIMD, docs
 - [x] Stage 11 — Sample assets and reference benchmarks
+- [x] Stage 12 — Collision profiles and physics surface materials

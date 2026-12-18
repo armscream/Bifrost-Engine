@@ -14,7 +14,7 @@ import mth "BF_Math"
 PHYSICS_SERVICE_NAME    :: "BF_Box3D_Physics.World"
 // Bumped whenever fields are appended to Physics_Service_ABI. The existing
 // field order is frozen; new entries always go at the end.
-PHYSICS_SERVICE_VERSION :: u32(8)
+PHYSICS_SERVICE_VERSION :: u32(9)
 
 // P0 data-layout and collision caps. These are shared with the cook and editor.
 PHYSICS_MAX_SHAPES_PER_BODY      :: 8
@@ -178,6 +178,10 @@ Physics_Shape_Desc :: struct {
 	surface:             Physics_Surface,
 	mesh_asset:          Asset_ID,
 	heightfield_handle:  Physics_Heightfield_Handle,
+	// Stage 12 additions (append-only). A shape with no explicit filter uses
+	// `profile_id`; a non-invalid `material_asset` supplies the base surface.
+	profile_id:          Physics_Collision_Profile_Id,
+	material_asset:      Asset_ID,
 }
 
 Physics_Body_Flag :: enum u8 {

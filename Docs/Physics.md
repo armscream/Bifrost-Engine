@@ -1,7 +1,7 @@
 # Bifrost Physics Subsystem
 
 Box3D-backed rigid body physics, ECS integration, authoring formats, ballistics
-and editor tooling. This document is the Stage 10 reference for the subsystem:
+and editor tooling. This document is the Stage 12 reference for the subsystem:
 overview, authoring, budgets, SIMD glue, validation and migration.
 
 Related design documents:
@@ -18,7 +18,7 @@ Related design documents:
 
 | Layer | Package | Role |
 | --- | --- | --- |
-| Core SDK | `Engine/src/Core/sdk_physics.odin` | Append-only `Physics_Service_ABI` v8, handles, descriptors, stats, recording/replay, budget warnings. |
+| Core SDK | `Engine/src/Core/sdk_physics.odin`, `physics_profiles.odin`, `physics_material.odin` | Append-only `Physics_Service_ABI` v9, handles, descriptors, stats, recording/replay, budget warnings, collision profiles, material combine rules. |
 | Physics module | `Engine/src/Modules/BF_Box3D_Physics` | The only package linking `vendor:box3d`. Owns one default world, handle registry, fixed-step runtime, event ring, recording/replay, vehicles, flight, rigs, ragdolls. |
 | ECS sync | `Engine/src/Modules/BF_ECS/Physics*.odin` | Compact POD components (`Physics_Body`, `Physics_Collider`, `Physics_Constraint`, `Physics_Net_State`, controllers, ragdolls) and active/dirty sync. |
 | Replication | `Engine/src/Modules/BF_REP/Physics_Replication.odin` | Chunk-local quantized net state, Static/Dormant/Continuous policies, owned-body prediction, historical lag queries. |
@@ -28,7 +28,7 @@ Related design documents:
 ### Invariants
 
 1. Core is the only user-facing API. No `b3.*` type, id or pointer crosses the
-   module boundary. `PHYSICS_SERVICE_VERSION` is 8; existing fields stay frozen
+   module boundary. `PHYSICS_SERVICE_VERSION` is 9; existing fields stay frozen
    and new entries append at the end.
 2. One default world per process. `world_reset` / `world_clear` bracket
    preview and level changes. A replay player owns an isolated world.
@@ -38,16 +38,17 @@ Related design documents:
    compensation uses recorded historical poses.
 5. Every stage has a headless validation path.
 
-### Core service surface (v8 additions in Stage 10)
+### Core service surface (v9 additions in Stage 12)
 
-- `Physics_World_Stats`: appended `box3d_peak_bytes`, `memory_budget_bytes`,
-  `over_memory_budget`, `step_budget_ms`, `over_step_budget`.
-- `Physics_World_Desc`: appended `memory_budget_bytes` (0 selects the default
-  64 MB budget).
-- `Physics_Service_ABI`: appended `replay_validate`, `recording_validate` and
-  `world_set_memory_budget`.
-- Core wrappers: `engine_physics_recording_validate`,
-  `engine_physics_replay_validate`, `engine_physics_world_set_memory_budget`.
+- `Physics_Shape_Desc`: appended `profile_id` and `material_asset`.
+- Core collision profiles: `Collision_Profile`, presets `NoCollision`,
+  `BlockAll`, `BlockAllDynamic`, `OverlapAll`, `PhysicsActor`, `Trigger`,
+  `engine_physics_collision_profile_*` lookup/register/filter helpers.
+- Core material types: `Physics_Material`, `Physics_Material_Combine`, `.bphysmat`
+  asset support and `Asset_Type.Physics_Material`.
+- Earlier Stage 10 additions (`Physics_World_Stats` budget fields,
+  `replay_validate`, `recording_validate`, `world_set_memory_budget`) remain
+  append-only.
 
 ---
 
@@ -80,6 +81,31 @@ body := Core.engine_physics_body_create(Core.Physics_Body_Desc {
 Use `engine_physics_body_transforms_read` / `_write` and
 `engine_physics_body_velocities_read` / `_write` for batches. Do not call the
 single-body wrappers in hot loops.
+
+### Collision profiles and physics materials
+
+A shape resolves its Box3D filter from an explicit `filter`/`use_filter` pair,
+otherwise from `profile_id`. Stored profiles in `.bphys` and the MapDB entity
+`profile` field feed this path automatically. Built-in presets are looked up by
+name; `engine_physics_collision_profile_register` adds project profiles.
+
+```odin
+shape.filter = {} // no explicit filter: use the profile
+shape.profile_id = Core.PHYSICS_COLLISION_PROFILE_BLOCK_ALL_DYNAMIC
+
+material := Core.Physics_Material {
+    surface = {friction = 0.8, restitution = 0.4, density = 1.0},
+    friction_combine = .Average,
+    restitution_combine = .Maximum,
+}
+shape.material_asset = material_asset // .bphysmat asset source
+```
+
+`.bphysmat` stores surface values plus friction/restitution combine rules
+(`Default`, `Average`, `Minimum`, `Maximum`, `Multiply`). Non-zero per-shape
+surface values override the material. World friction/restitution callbacks apply
+the rules; `Default` keeps Box3D's geometric-mean friction and maximum
+restitution.
 
 ### Collision cooking (`.bmesh` / `.bSKM`)
 
@@ -156,6 +182,8 @@ The project ships deterministic sample assets under `Project/import/physics/`:
   ricochet curves and deterministic spread.
 - `steel_rha.barmor` - armor material id 1, 1.15 RHA/mm, 20 mm nominal
   thickness and a ricochet-angle curve.
+- `rubber.bphysmat` - friction 1.0, restitution 0.8, rolling friction 0.05,
+  density 1.1 with average friction and maximum restitution combine rules.
 
 Regenerate them (bytes are deterministic):
 
@@ -333,7 +361,9 @@ Rules:
 ### Validation commands
 
 ```sh
+odin test Engine/src/Core -define:ODIN_TEST_THREADS=1
 odin test Engine/src/Modules/BF_Box3D_Physics -define:ODIN_TEST_THREADS=1
+odin test Engine/src/Modules/BF_MapDB -define:ODIN_TEST_THREADS=1
 odin test Engine/src/Modules/BF_ECS -define:ODIN_TEST_THREADS=1
 odin test Engine/src/Modules/BF_REP -define:ODIN_TEST_THREADS=1
 odin test Engine/src/Plugins/BF_Ballistics -define:ODIN_TEST_THREADS=1

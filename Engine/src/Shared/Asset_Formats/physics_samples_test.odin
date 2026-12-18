@@ -133,6 +133,22 @@ physics_samples_parse_round_trip :: proc(t: ^testing.T) {
 		testing.expect(t, abs(bballistic_curve_sample(&view, 0, 750) - 9.5) < 1e-4)
 	}
 
+	// Physics surface material.
+	{
+		data := physics_sample_read(t, dir, "rubber.bphysmat")
+		if data == nil do return
+		defer delete(data)
+		view, parsed := bphysmat_view_parse(data)
+		testing.expect(t, parsed, "sample bphysmat parses")
+		if !parsed do return
+		defer bphysmat_view_destroy(&view)
+		testing.expect_value(t, bphysmat_name(&view), "rubber")
+		testing.expect(t, abs(view.header.friction - 1.0) < 1e-4)
+		testing.expect(t, abs(view.header.restitution - 0.8) < 1e-4)
+		testing.expect_value(t, view.header.friction_combine, BPHYSMAT_COMBINE_AVERAGE)
+		testing.expect_value(t, view.header.restitution_combine, BPHYSMAT_COMBINE_MAXIMUM)
+	}
+
 	// Armor material.
 	{
 		data := physics_sample_read(t, dir, "steel_rha.barmor")

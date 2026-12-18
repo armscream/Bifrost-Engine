@@ -33,6 +33,7 @@ Asset_Type :: enum u8 {
 	Flight_Asset,
 	Ballistic_Profile,
 	Armor_Material,
+	Physics_Material,
 }
 
 Model_Asset :: struct {

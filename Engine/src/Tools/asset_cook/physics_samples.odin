@@ -9,6 +9,7 @@
 //   sample_helicopter.bflight
 //   rifle_556.bballistic
 //   steel_rha.barmor
+//   rubber.bphysmat
 //
 // The ragdoll sample is bound to a built-in eight-joint humanoid skeleton whose
 // content hash is COOK_SAMPLE_RAGDOLL_SKELETON_HASH. Pass skeleton_hash 0 to
@@ -170,6 +171,24 @@ cook_write_physics_sample_assets :: proc(
 		profile.damage_payload = 35
 		profile.curves = curves[:]
 		if !formats.bballistic_write_file(path, &profile, allocator) {
+			return {false, fmt.tprintf("write(%q) failed", path)}
+		}
+	}
+
+	// Rubber surface material with average friction and maximum restitution.
+	{
+		path, ok := cook_sample_path(output_dir, "rubber.bphysmat", allocator)
+		if !ok do return {false, "could not join physics material sample path"}
+		defer delete(path, allocator)
+		material := formats.bphysmat_data_default()
+		material.name = "rubber"
+		material.friction = 1.0
+		material.restitution = 0.8
+		material.rolling_friction = 0.05
+		material.density = 1.1
+		material.friction_combine = formats.BPHYSMAT_COMBINE_AVERAGE
+		material.restitution_combine = formats.BPHYSMAT_COMBINE_MAXIMUM
+		if !formats.bphysmat_write_file(path, &material, allocator) {
 			return {false, fmt.tprintf("write(%q) failed", path)}
 		}
 	}
