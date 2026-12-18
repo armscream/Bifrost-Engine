@@ -288,6 +288,8 @@ Renderer_Post_Settings :: struct {
 	nvg_gate_noise:     f32,
 	nvg_resolution_lp:  f32,
 	nvg_decay_ms:       f32,
+	nvg_decay_slow_ms:  f32,
+	nvg_decay_slow_mix: f32,
 	nvg_ion_strike_sensitivity: f32,
 	// Tube artifacts and eye adaptation. Lens optics (distortion, chromatic
 	// aberration, blur, vignette, parallax, reticle) live on Renderer_Scope_Settings.

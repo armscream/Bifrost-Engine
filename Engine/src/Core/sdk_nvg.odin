@@ -18,8 +18,9 @@ NVG_Tube_Preset :: enum u8 {
 	Gen3_Filmed,
 	Gen3_Filmless,
 	Gen3_White,
-	Legacy_P20,
+	PVS_504_Gen2_P20,
 	Gen3_White_Blue,
+	PVS_504_Gen3_Upgrade,
 	Custom,
 }
 
@@ -33,7 +34,9 @@ NVG_Tube_Spec :: struct {
 	fom:                   u32,
 	output_max:            f32,
 	autogate_knee:         f32,
-	decay_ms:              f32,
+	decay_ms:              f32, // Fast component time to 10% phosphor afterglow.
+	decay_slow_ms:         f32, // Slow phosphor tail time to 10% afterglow; 0 disables.
+	decay_slow_mix:        f32, // Fraction of afterglow carried by the slow tail [0, 1].
 	ion_strike_sensitivity: f32,
 	dc_input_max:          f32,
 	d_min:                 f32,
@@ -115,17 +118,33 @@ nvg_tube_spec :: proc(preset: NVG_Tube_Preset) -> NVG_Tube_Spec {
 			halo_strength = 0.32, fixed_pattern = 0.30, grain_size = 0.95,
 			blemish_strength = 0.15,
 		}
-	case .Legacy_P20:
+	case .PVS_504_Gen2_P20:
 		return NVG_Tube_Spec {
-			name = "Legacy P20 (PVS-504 era)", phosphor = .P20_Legacy,
+			name = "PVS-504 Gen 2 P20 (original)", phosphor = .P20_Legacy,
 			gain = 20000.0, snr = 17.5, resolution_lp = 38.0, ebi_lux = 1.0e-10,
-			fom = 0, output_max = 1800.0, autogate_knee = 0.75, decay_ms = 60.0,
+			fom = 0, output_max = 1800.0, autogate_knee = 0.75,
+			decay_ms = 12.0, decay_slow_ms = 120.0, decay_slow_mix = 0.35,
 			ion_strike_sensitivity = 0.15, dc_input_max = 5.0e-3, d_min = 0.001,
 			tau_attack = 0.012, tau_release = 0.120,
 			autogate_enabled = false, gate_flicker = 0.015, flicker_hz = 0.0,
-			gate_hunting = 0.05, bright_threshold = 0.85, blackout_strength = 0.30,
+			gate_hunting = 0.05, bright_threshold = 0.85, blackout_strength = 0.0,
 			halo_strength = 1.0, fixed_pattern = 0.50, grain_size = 1.6,
 			blemish_strength = 0.45,
+		}
+	case .PVS_504_Gen3_Upgrade:
+		return NVG_Tube_Spec {
+			name = "PVS-504 Gen 3 upgrade (hypothetical)", phosphor = .P43_Green,
+			gain = 60000.0, snr = 26.5, resolution_lp = 68.0, ebi_lux = 2.5e-11,
+			fom = 1800, output_max = 2500.0, autogate_knee = 0.80, decay_ms = 3.0,
+			decay_slow_ms = 0.0, decay_slow_mix = 0.0,
+			ion_strike_sensitivity = 0.35, dc_input_max = 5.0e-3, d_min = 0.001,
+			tau_attack = 0.010, tau_release = 0.100,
+			// Original non-gated housing/electronics; the upgraded tube only
+			// changes the intensifier characteristics.
+			autogate_enabled = false, gate_flicker = 0.02, flicker_hz = 0.0,
+			gate_hunting = 0.05, bright_threshold = 0.85, blackout_strength = 0.0,
+			halo_strength = 0.45, fixed_pattern = 0.35, grain_size = 1.0,
+			blemish_strength = 0.22,
 		}
 	case .Custom:
 		return nvg_tube_spec(.Gen3_Filmed)
@@ -157,6 +176,8 @@ nvg_apply_tube_preset :: proc(settings: ^Renderer_Post_Settings, preset: NVG_Tub
 	settings.nvg_tau_release = spec.tau_release
 	settings.nvg_resolution_lp = spec.resolution_lp
 	settings.nvg_decay_ms = spec.decay_ms
+	settings.nvg_decay_slow_ms = spec.decay_slow_ms
+	settings.nvg_decay_slow_mix = spec.decay_slow_mix
 	settings.nvg_ion_strike_sensitivity = spec.ion_strike_sensitivity
 	settings.nvg_autogate_enabled = spec.autogate_enabled
 	settings.nvg_gate_flicker = spec.gate_flicker

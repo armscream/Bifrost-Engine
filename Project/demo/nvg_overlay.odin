@@ -166,13 +166,14 @@ NVG_GAIN_REPEAT_TIMER: f32
 NVG_FOCUS_REPEAT_TIMER: f32
 
 @(private = "file")
-NVG_TUBE_CYCLE := [6]Core.NVG_Tube_Preset {
+NVG_TUBE_CYCLE := [7]Core.NVG_Tube_Preset {
 	.Gen2_Plus,
 	.Gen3_Filmed,
 	.Gen3_Filmless,
 	.Gen3_White,
 	.Gen3_White_Blue,
-	.Legacy_P20,
+	.PVS_504_Gen2_P20,
+	.PVS_504_Gen3_Upgrade,
 }
 
 @(private = "file")
@@ -185,7 +186,8 @@ NVG_PRESET_CYCLE := [?]Demo_Nvg_Preset {
 	{"PVS-31C + COTI Outline", .Gen3_White, .Outline, .White_Hot},
 	{"ENVG-B White + Full Thermal", .Gen3_White, .Full_Thermal, .White_Hot},
 	{"ENVG-B White + Patrol", .Gen3_White, .Patrol, .White_Hot},
-	{"Legacy P20", .Legacy_P20, .Off, .White_Hot},
+	{"PVS-504 Gen 2 P20", .PVS_504_Gen2_P20, .Off, .White_Hot},
+	{"PVS-504 Gen 3 upgrade", .PVS_504_Gen3_Upgrade, .Off, .White_Hot},
 }
 
 @(private = "file")
@@ -216,11 +218,13 @@ project_nvg_overlay_apply :: proc(force_off := false) {
 	    settings.nvg_snr == spec.snr &&
 	    settings.nvg_resolution_lp == spec.resolution_lp &&
 	    settings.nvg_decay_ms == spec.decay_ms &&
+	    settings.nvg_decay_slow_ms == spec.decay_slow_ms &&
+	    settings.nvg_decay_slow_mix == spec.decay_slow_mix &&
 	    settings.nvg_ion_strike_sensitivity == spec.ion_strike_sensitivity &&
 	    settings.nvg_tube_mask_radius == 0.46 &&
 	    settings.nvg_tube_mask_softness == 0.035 &&
 	    settings.nvg_eye_adapt_seconds == 1.5 &&
-	    settings.nvg_outside_darken == 0.75 &&
+	    settings.nvg_outside_darken == 0.90 &&
 	    settings.nvg_afterimage_strength == 0.75 &&
 	    settings.thermal_mode == effective_thermal &&
 	    settings.thermal_polarity == st.thermal_polarity &&
@@ -252,7 +256,7 @@ project_nvg_overlay_apply :: proc(force_off := false) {
 	settings.nvg_tube_mask_radius = 0.46
 	settings.nvg_tube_mask_softness = 0.035
 	settings.nvg_eye_adapt_seconds = 1.5
-	settings.nvg_outside_darken = 0.75
+	settings.nvg_outside_darken = 0.90
 	settings.nvg_afterimage_strength = 0.75
 	settings.anti_gamma_black_floor = black_floor
 	settings.anti_gamma_noise_strength = noise_strength
@@ -284,7 +288,7 @@ project_nvg_scope_calibration :: proc(st: ^Demo_Nvg_Overlay_State) -> (distortio
 	spec := Core.nvg_tube_spec(st.tube_preset)
 	quality := clamp((spec.snr - 17.5) / (30.5 - 17.5), 0.0, 1.0)
 	distortion = 0.2 + (0.1 - 0.2) * quality
-	if st.tube_preset == .Legacy_P20 {
+	if st.tube_preset == .PVS_504_Gen2_P20 {
 		vignette = 1.0
 	} else {
 		// Gen 2+ and newer map from 0.68 (worst non-legacy) to 0.33 (best).
