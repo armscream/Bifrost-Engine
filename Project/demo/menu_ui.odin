@@ -43,11 +43,11 @@ Demo_Demo_Options :: struct {
 
 PROJECT_DEMO_OPTIONS := Demo_Demo_Options{
 	show_controls_hint = true,
-	show_health_bars   = true,
+	show_health_bars   = false,
 	scope_zoom         = SCOPE_MAGNIFICATION,
 	field_of_view      = 60.0,
-	scope_side         = .Middle,
-	lens_radius        = SCOPE_LENS_RADIUS,
+	scope_side         = .Left,
+	lens_radius        = 0.40,
 }
 
 DEMO_OPTIONS_ZOOM_STEP :: f32(0.5)

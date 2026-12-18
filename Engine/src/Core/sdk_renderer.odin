@@ -321,8 +321,10 @@ Renderer_Post_Settings :: struct {
 	thermal_fusion_blend:      f32,
 	thermal_gain:              f32,
 	// Simulated COTI clamp misalignment. The parallax shift grows at close
-	// range and converges to zero at distance.
+	// range and converges to zero at distance. The direction is the sensor axis
+	// offset in screen space (normalized; x right, y down).
 	thermal_misalignment:      f32,
+	thermal_misalignment_dir:  [2]f32,
 	thermal_sensor_noise:      f32,
 	thermal_column_noise:      f32,
 	thermal_dead_pixels:       f32,

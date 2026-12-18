@@ -60,7 +60,9 @@ NVG_GAIN_STEP :: f32(1.10)
 NVG_FOCUS_DIOPTER_STEP :: f32(0.02)
 NVG_FOCUS_MIN_DISTANCE :: f32(0.25)
 NVG_FOCUS_MAX_DISTANCE :: f32(200.0)
-NVG_FOCUS_DEFAULT_DISTANCE :: f32(10.0)
+// A PVS-14 is normally focused near infinity; focusing closer is an explicit
+// player action.
+NVG_FOCUS_DEFAULT_DISTANCE :: f32(120.0)
 NVG_GAIN_MIN :: f32(1000.0)
 NVG_GAIN_MAX :: f32(200000.0)
 NVG_ADJUST_REPEAT_DELAY :: f32(0.25)
@@ -111,7 +113,7 @@ Demo_Nvg_Overlay_State :: struct {
 
 PROJECT_NVG_OVERLAY := Demo_Nvg_Overlay_State{
 	pvs_model_enabled = false,
-	scope_enabled     = true,
+	scope_enabled     = false,
 	preset_index      = 3,
 	tube_preset       = .Gen3_White,
 	thermal_mode      = .Off,
@@ -133,6 +135,21 @@ Demo_Scope_Motion_State :: struct {
 	sway_velocity:  [2]f32,
 	step_phase:     f32,
 }
+
+// Camera basis derived once per frame from the renderer view-projection; both
+// the scope sway and the PVS model transform consume it instead of inverting
+// the matrix twice.
+Demo_Camera_Frame :: struct {
+	valid:     bool,
+	position:  [3]f32,
+	forward:   [3]f32,
+	right:     [3]f32,
+	up:        [3]f32,
+	view_proj: [16]f32,
+}
+
+@(private = "file")
+CAMERA_FRAME: Demo_Camera_Frame
 
 @(private = "file")
 SCOPE_MOTION: Demo_Scope_Motion_State
@@ -393,6 +410,7 @@ project_nvg_overlay_init :: proc() {
 	if project_nvg_env_enabled("BF_SCOPE") do st.scope_enabled = true
 	PVS_SWAY_ENABLED = project_nvg_env_enabled("BF_PVS_SWAY")
 	NVG_AUTO_OFF_FRAME = project_nvg_env_int("BF_NVG_OFF_FRAME", -1)
+	project_camera_frame_update()
 	project_nvg_model_update()
 	project_nvg_overlay_apply()
 	project_scope_apply()
@@ -559,24 +577,19 @@ project_nvg_glass_lens_update :: proc(transform: Core.Map_DB_Transform, view_pro
 	st.lens_softness = clamp(st.lens_radius * SCOPE_LENS_SOFTNESS_RATIO, 0.0005, 0.25)
 }
 
+// Refreshes the per-frame camera basis once; call before sway/model updates.
 @(private = "file")
-project_nvg_model_update :: proc() {
-	st := &PROJECT_NVG_OVERLAY
-	if !(st.scope_enabled || st.nvg_enabled) || !st.pvs_model_enabled {
-		project_nvg_model_destroy()
-		project_nvg_lens_reset()
-		return
-	}
+project_camera_frame_update :: proc() -> bool {
 	view_proj_arr: [16]f32
 	cam_pos: [3]f32
 	if !Core.engine_renderer_view_projection(&view_proj_arr, &cam_pos) {
-		project_nvg_lens_reset()
-		return
+		CAMERA_FRAME.valid = false
+		return false
 	}
 	inverse, inv_ok := mth.mat4_inverse(mth.Mat4(view_proj_arr))
 	if !inv_ok {
-		project_nvg_lens_reset()
-		return
+		CAMERA_FRAME.valid = false
+		return false
 	}
 	near := mth.mat4_unproject_point(inverse, {0, 0, 0, 1})
 	far := mth.mat4_unproject_point(inverse, {0, 0, 1, 1})
@@ -588,6 +601,33 @@ project_nvg_model_update :: proc() {
 	right := mth.vec3_norm(mth.vec3_sub(right_pt, left_pt))
 	if mth.vec3_len(right) < 1e-5 do right = {1, 0, 0}
 	up := mth.vec3_norm(mth.vec3_cross(right, forward))
+	CAMERA_FRAME = Demo_Camera_Frame{
+		valid     = true,
+		position  = cam_pos,
+		forward   = forward,
+		right     = right,
+		up        = up,
+		view_proj = view_proj_arr,
+	}
+	return true
+}
+
+@(private = "file")
+project_nvg_model_update :: proc() {
+	st := &PROJECT_NVG_OVERLAY
+	if !(st.scope_enabled || st.nvg_enabled) || !st.pvs_model_enabled {
+		project_nvg_model_destroy()
+		project_nvg_lens_reset()
+		return
+	}
+	if !CAMERA_FRAME.valid {
+		project_nvg_lens_reset()
+		return
+	}
+	cam_pos := CAMERA_FRAME.position
+	forward := CAMERA_FRAME.forward
+	right := CAMERA_FRAME.right
+	up := CAMERA_FRAME.up
 	back := [3]f32{-forward[0], -forward[1], -forward[2]}
 	camera_rotation := mth.quat_from_basis(
 		right[0], up[0], back[0],
@@ -600,7 +640,8 @@ project_nvg_model_update :: proc() {
 	right_offset := PVS_MODEL_RIGHT
 	up_offset := PVS_MODEL_UP
 	if PVS_SWAY_ENABLED {
-		PVS_SWAY_PHASE += PVS_SWAY_STEP
+		// Time-based so the sway speed does not depend on framerate.
+		PVS_SWAY_PHASE += PVS_SWAY_STEP * (PROJECT_DEMO_FRAME_DT * 60.0)
 		right_offset += f32(math.sin(f64(PVS_SWAY_PHASE))) * PVS_SWAY_AMPLITUDE
 		up_offset += f32(math.cos(f64(PVS_SWAY_PHASE * 0.7))) * PVS_SWAY_AMPLITUDE
 	}
@@ -621,7 +662,7 @@ project_nvg_model_update :: proc() {
 	}
 	_ = Core.engine_ecs_set_transform(entity, transform)
 	_ = Core.engine_ecs_assign_spawn_chunk(entity, position)
-	project_nvg_glass_lens_update(transform, mth.Mat4(view_proj_arr))
+	project_nvg_glass_lens_update(transform, mth.Mat4(CAMERA_FRAME.view_proj))
 }
 
 @(private = "file")
@@ -683,20 +724,12 @@ project_scope_motion_reset :: proc() {
 @(private = "file")
 project_scope_motion_update :: proc(dt: f32) {
 	if dt <= 0 do return
-	view_proj_arr: [16]f32
-	cam_pos: [3]f32
-	if !Core.engine_renderer_view_projection(&view_proj_arr, &cam_pos) {
+	if !CAMERA_FRAME.valid {
 		project_scope_motion_reset()
 		return
 	}
-	inverse, inv_ok := mth.mat4_inverse(mth.Mat4(view_proj_arr))
-	if !inv_ok {
-		project_scope_motion_reset()
-		return
-	}
-	near := mth.mat4_unproject_point(inverse, {0, 0, 0, 1})
-	far := mth.mat4_unproject_point(inverse, {0, 0, 1, 1})
-	forward := mth.vec3_norm(mth.vec3_sub(far, near))
+	cam_pos := CAMERA_FRAME.position
+	forward := CAMERA_FRAME.forward
 
 	horizontal_len := f32(math.sqrt(f64(forward[0] * forward[0] + forward[2] * forward[2])))
 	horizontal_forward: mth.Vec3 = {0, 0, -1}
@@ -864,6 +897,7 @@ project_nvg_overlay_system :: proc(_raw: rawptr) {
 		diopter = clamp(diopter, 1.0 / NVG_FOCUS_MAX_DISTANCE, 1.0 / NVG_FOCUS_MIN_DISTANCE)
 		PROJECT_NVG_OVERLAY.focus_distance = 1.0 / diopter
 	}
+	project_camera_frame_update()
 	if PROJECT_NVG_OVERLAY.scope_enabled || PROJECT_NVG_OVERLAY.nvg_enabled {
 		project_scope_motion_update(PROJECT_DEMO_FRAME_DT)
 	} else {
