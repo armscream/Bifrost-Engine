@@ -118,7 +118,8 @@ when #config(BUILDING_BF_EDITOR_PHYSICS_DLL, false) {
 }
 
 PHYSICS_EDITOR_TOOL_KEY :: "physics_editor"
-PHYSICS_EDITOR_MIN_WIDTH :: f32(280)
+PHYSICS_EDITOR_MIN_WIDTH :: f32(320)
+PHYSICS_PANEL_MIN_WIDTH  :: f32(400)
 
 EXT_STATE :: struct {
 	allocator: mem.Allocator,
@@ -229,6 +230,7 @@ EXT_STATE :: struct {
 	replay_path:             string,
 	replay_status:           string,
 	replay_playing:          bool,
+	replay_accum:            f32,
 	replay_worker_count:     u32,
 	replay_selected_body:    i32,
 	replay_flags:            Core.Physics_Debug_Draw_Flags,
@@ -277,6 +279,7 @@ physics_editor_reset_defaults :: proc() {
 	EXT.flight_selected_curve = -1
 	EXT.flight_handle = Core.PHYSICS_FLIGHT_HANDLE_INVALID
 	EXT.replay_handle = Core.PHYSICS_REPLAY_HANDLE_INVALID
+	EXT.replay_accum = 0
 	EXT.replay_selected_body = -1
 	EXT.replay_worker_count = 1
 	EXT.replay_flags = {.Shapes, .Bounds}
@@ -290,6 +293,8 @@ module_register :: proc(ctx: ^Core.Lib_Context) -> bool {
 	physics_editor_asset_root_resolve()
 	reg := core_service_registry(ctx)
 	EXT.services = reg
+	// A DLL links its own Core: point the SDK service helpers at the host registry.
+	if reg != nil do Core.engine_sdk_bind_registry(reg)
 	if reg != nil {
 		EXT.widgets = cast(^CoreUI.UI_Widget_Service)find_service(
 			reg, CoreUI.UI_WIDGET_SERVICE_NAME,
@@ -352,7 +357,7 @@ module_activate :: proc(ctx: ^Core.Lib_Context) -> bool {
 		menu_label = editor_string("Physics Asset"),
 		dock       = .Center,
 		default_on = false,
-		min_width  = 0,
+		min_width  = PHYSICS_PANEL_MIN_WIDTH,
 		build      = physics_asset_ui_build,
 		user       = rawptr(&EXT),
 	}
@@ -365,7 +370,7 @@ module_activate :: proc(ctx: ^Core.Lib_Context) -> bool {
 		menu_label = editor_string("Vehicle"),
 		dock       = .Center,
 		default_on = false,
-		min_width  = 0,
+		min_width  = PHYSICS_PANEL_MIN_WIDTH,
 		build      = physics_vehicle_ui_build,
 		user       = rawptr(&EXT),
 	}
@@ -378,7 +383,7 @@ module_activate :: proc(ctx: ^Core.Lib_Context) -> bool {
 		menu_label = editor_string("Flight"),
 		dock       = .Center,
 		default_on = false,
-		min_width  = 0,
+		min_width  = PHYSICS_PANEL_MIN_WIDTH,
 		build      = physics_flight_ui_build,
 		user       = rawptr(&EXT),
 	}
@@ -391,7 +396,7 @@ module_activate :: proc(ctx: ^Core.Lib_Context) -> bool {
 		menu_label = editor_string("Replay"),
 		dock       = .Center,
 		default_on = false,
-		min_width  = 0,
+		min_width  = PHYSICS_PANEL_MIN_WIDTH,
 		build      = physics_replay_ui_build,
 		user       = rawptr(&EXT),
 	}
@@ -489,7 +494,18 @@ physics_editor_step :: proc(raw_ctx: rawptr) {
 		EXT.preview_accum = 0
 	}
 	if EXT.replay_playing && EXT.replay_handle != Core.PHYSICS_REPLAY_HANDLE_INVALID {
-		physics_replay_step_once()
+		frame_dt := EXT.replay_info.fixed_dt > 0 ? EXT.replay_info.fixed_dt : f32(1.0 / 60.0)
+		EXT.replay_accum += dt
+		steps := 0
+		for EXT.replay_accum >= frame_dt && steps < 8 {
+			EXT.replay_accum -= frame_dt
+			steps += 1
+			if !physics_replay_step_once() {
+				EXT.replay_accum = 0
+				break
+			}
+		}
+		if EXT.replay_accum > frame_dt do EXT.replay_accum = 0
 	}
 	physics_ui_step()
 	physics_asset_ui_step()

@@ -221,6 +221,7 @@ physics_flight_doc_add_curve_point :: proc(
 	x, y: f32,
 ) -> bool {
 	if doc == nil || curve_index < 0 || curve_index >= len(doc.asset.curves) do return false
+	if doc.allocator.procedure == nil do doc.allocator = context.allocator
 	old_count := len(doc.asset.curve_points)
 	if old_count >= formats.BFLT_MAX_CURVE_POINTS do return false
 	start := int(doc.asset.curves[curve_index].point_offset)
@@ -257,6 +258,7 @@ physics_flight_doc_add_source :: proc(
 	allocator: mem.Allocator,
 ) -> int {
 	if doc == nil || len(doc.asset.sources) >= formats.BFLT_MAX_SOURCES do return -1
+	if doc.allocator.procedure == nil do doc.allocator = allocator
 	name := fmt.aprintf("source_%d", len(doc.asset.sources), allocator = allocator)
 	source := cook.Cook_Flight_Source {
 		name            = name,
@@ -289,6 +291,7 @@ physics_flight_doc_add_source :: proc(
 
 physics_flight_doc_remove_source :: proc(doc: ^Physics_Flight_Doc, index: int) -> bool {
 	if doc == nil || index < 0 || index >= len(doc.asset.sources) do return false
+	if doc.allocator.procedure == nil do doc.allocator = context.allocator
 	allocator := doc.allocator
 	if len(doc.asset.sources[index].name) > 0 {
 		delete(doc.asset.sources[index].name, allocator)
@@ -308,6 +311,23 @@ physics_flight_doc_remove_source :: proc(doc: ^Physics_Flight_Doc, index: int) -
 	delete(doc.asset.sources, allocator)
 	doc.asset.sources = new_sources
 	return true
+}
+
+physics_flight_doc_add_curve :: proc(doc: ^Physics_Flight_Doc, kind: u8) -> int {
+	if doc == nil || len(doc.asset.curves) >= formats.BFLT_MAX_CURVES do return -1
+	if doc.allocator.procedure == nil do doc.allocator = context.allocator
+	allocator := doc.allocator
+	old_count := len(doc.asset.curves)
+	new_curves := make([]formats.BFLT_Curve, old_count + 1, allocator)
+	if old_count > 0 do copy(new_curves[:old_count], doc.asset.curves)
+	new_curves[old_count] = formats.BFLT_Curve {
+		kind         = kind,
+		point_offset = u32(len(doc.asset.curve_points)),
+		point_count  = 0,
+	}
+	if doc.asset.curves != nil do delete(doc.asset.curves, allocator)
+	doc.asset.curves = new_curves
+	return old_count
 }
 
 // --- Test flight -----------------------------------------------------------

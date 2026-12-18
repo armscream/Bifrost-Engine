@@ -86,6 +86,7 @@ physics_replay_on_play :: proc "c" (user: rawptr, widget: u64) {
 		physics_replay_set_path_from_widget()
 		if !physics_replay_open(EXT.replay_path) do return
 	}
+	EXT.replay_accum = 0
 	EXT.replay_playing = true
 }
 
@@ -95,6 +96,7 @@ physics_replay_on_pause :: proc "c" (user: rawptr, widget: u64) {
 	_ = user
 	_ = widget
 	EXT.replay_playing = false
+	EXT.replay_accum = 0
 }
 
 @(private)
@@ -103,6 +105,7 @@ physics_replay_on_step :: proc "c" (user: rawptr, widget: u64) {
 	_ = user
 	_ = widget
 	EXT.replay_playing = false
+	EXT.replay_accum = 0
 	_ = physics_replay_step_once()
 }
 
@@ -295,9 +298,9 @@ physics_replay_ui_build :: proc "c" (
 	row = physics_ui_row(column, "physics.replay.settings.row1")
 	physics_ui_field_label(row, "physics.replay.workers.label", "Workers")
 	ui.worker_box = physics_ui_text_box(row, "physics.replay.workers.box", fmt.tprintf("%d", EXT.replay_worker_count))
-	physics_ui_field_label(row, "physics.replay.budget.label", "Keyframe KiB")
+	physics_ui_field_label(row, "physics.replay.budget.label", "Key KiB")
 	ui.budget_box = physics_ui_text_box(row, "physics.replay.budget.box", "0")
-	physics_ui_field_label(row, "physics.replay.interval.label", "Min Interval")
+	physics_ui_field_label(row, "physics.replay.interval.label", "Interval")
 	ui.interval_box = physics_ui_text_box(row, "physics.replay.interval.box", "1")
 	physics_ui_button(row, "physics.replay.settings.apply", "Apply", physics_replay_on_apply_settings, true)
 
@@ -318,6 +321,7 @@ physics_replay_ui_build :: proc "c" (
 physics_replay_ui_step :: proc() {
 	if !EXT.replay_built || EXT.widgets == nil do return
 	ui := &EXT.replay_ui
+	physics_ui_fit_column(ui.scroll, ui.column)
 	flags: Core.Physics_Debug_Draw_Flags
 	if physics_ui_get_checked(ui.shapes_chk, .Shapes in EXT.replay_flags) do flags |= {.Shapes}
 	if physics_ui_get_checked(ui.joints_chk, .Joints in EXT.replay_flags) do flags |= {.Joints}

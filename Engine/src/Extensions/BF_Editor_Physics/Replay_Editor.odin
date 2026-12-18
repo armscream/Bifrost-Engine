@@ -87,6 +87,7 @@ physics_replay_close :: proc() {
 	}
 	EXT.replay_handle = Core.PHYSICS_REPLAY_HANDLE_INVALID
 	EXT.replay_playing = false
+	EXT.replay_accum = 0
 	EXT.replay_info = {}
 	EXT.replay_body_info = {}
 	EXT.replay_selected_body = -1
@@ -127,18 +128,21 @@ physics_replay_step_once :: proc() -> bool {
 
 physics_replay_substep_once :: proc() {
 	if EXT.replay_handle == Core.PHYSICS_REPLAY_HANDLE_INVALID do return
+	EXT.replay_accum = 0
 	Core.engine_physics_replay_substep(EXT.replay_handle)
 	physics_replay_refresh_info()
 }
 
 physics_replay_seek_frame :: proc(frame: i32) {
 	if EXT.replay_handle == Core.PHYSICS_REPLAY_HANDLE_INVALID do return
+	EXT.replay_accum = 0
 	Core.engine_physics_replay_seek(EXT.replay_handle, frame)
 	physics_replay_refresh_info()
 }
 
 physics_replay_restart :: proc() {
 	if EXT.replay_handle == Core.PHYSICS_REPLAY_HANDLE_INVALID do return
+	EXT.replay_accum = 0
 	Core.engine_physics_replay_restart(EXT.replay_handle)
 	physics_replay_refresh_info()
 }
@@ -180,6 +184,10 @@ physics_replay_recording_bytes_len :: proc() -> int {
 physics_replay_start_recording :: proc(capacity_bytes: u32 = 0) -> bool {
 	physics_replay_discard_recording()
 	physics_replay_close()
+	physics_asset_ragdoll_stop()
+	physics_asset_test_stop()
+	physics_vehicle_test_stop()
+	physics_flight_test_stop()
 	physics_editor_preview_exit()
 	desc := physics_editor_preview_desc()
 	if Core.engine_physics_world_reset(&desc).error != .None {
@@ -198,6 +206,8 @@ physics_replay_start_recording :: proc(capacity_bytes: u32 = 0) -> bool {
 	EXT.replay_recording = recording
 	EXT.replay_recording_active = true
 	EXT.preview_active = true
+	EXT.preview_paused = false
+	EXT.preview_accum = 0
 	EXT.preview_tick = Core.engine_physics_world_tick()
 	physics_editor_preview_build_bodies()
 	physics_replay_set_recording_status("Recording: preview active.")

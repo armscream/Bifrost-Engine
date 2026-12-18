@@ -133,7 +133,7 @@ physics_ui_build :: proc "c" (
 	row = physics_ui_row(column, "physics.body.mass")
 	physics_ui_field_label(row, "physics.body.mass.label", "Mass")
 	EXT.ui.mass_box = physics_ui_text_box(row, "physics.body.mass.box", "1.000")
-	physics_ui_field_label(row, "physics.body.gscale.label", "Gravity Scale")
+	physics_ui_field_label(row, "physics.body.gscale.label", "Grav Scale")
 	EXT.ui.gravity_scale_box = physics_ui_text_box(
 		row, "physics.body.gscale.box", "1.000",
 	)

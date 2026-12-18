@@ -5,6 +5,7 @@ package BF_Editor_Physics
 
 import "base:runtime"
 import "core:fmt"
+import "core:math"
 import "core:strconv"
 import "core:strings"
 
@@ -192,10 +193,15 @@ physics_ui_on_apply_collider :: proc "c" (user: rawptr, widget: u64) {
 			ui.param_boxes[axis], shape.params[axis],
 		)
 	}
+	rotation := shape.local_rotation
 	for axis in 0 ..< 4 {
-		shape.local_rotation[axis] = physics_ui_read_f32(
-			ui.rot_boxes[axis], shape.local_rotation[axis],
-		)
+		rotation[axis] = physics_ui_read_f32(ui.rot_boxes[axis], rotation[axis])
+	}
+	length_sq: f32 = 0
+	for axis in 0 ..< 4 do length_sq += rotation[axis] * rotation[axis]
+	if length_sq > 1e-12 {
+		inv := f32(1) / math.sqrt(length_sq)
+		for axis in 0 ..< 4 do shape.local_rotation[axis] = rotation[axis] * inv
 	}
 	shape.surface[0] = physics_ui_read_f32(ui.friction_box, shape.surface[0])
 	shape.surface[1] = physics_ui_read_f32(ui.restitution_box, shape.surface[1])
@@ -282,7 +288,15 @@ physics_ui_on_add_constraint :: proc "c" (user: rawptr, widget: u64) {
 	if other == EXT.selected_entity do return
 	c := physics_authoring_default_constraint(EXT.selected_entity, other)
 	if physics_authoring_add_constraint(c, "Add constraint") {
+		count := int(Core.engine_mapdb_physics_constraint_count())
+		EXT.selected_constraint = count > 0 ? i32(count - 1) : -1
 		physics_ui_after_mutation()
+	} else {
+		physics_editor_log(
+			fmt.tprintf("[BF_Editor_Physics] add joint failed (%d -> %d)\n",
+				EXT.selected_entity, other),
+			true,
+		)
 	}
 }
 

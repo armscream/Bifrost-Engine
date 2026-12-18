@@ -98,6 +98,9 @@ when #config(BUILDING_BF_EDITOR_ANIM_DLL, false) {
 	}
 }
 
+ANIM_GRAPH_MIN_WIDTH  :: f32(660)
+ANIM_PLAYER_MIN_WIDTH :: f32(320)
+
 EXT_STATE :: struct {
 	allocator:  mem.Allocator,
 	settings:   ^Core.Project_Settings,
@@ -112,6 +115,10 @@ EXT_STATE :: struct {
 
 	animation_dialog_registered: bool,
 	rig_dialog_registered:       bool,
+	animation_save_dialog_registered: bool,
+	rig_save_dialog_registered:       bool,
+	animation_skeleton_dialog_registered: bool,
+	rig_skeleton_dialog_registered:       bool,
 }
 
 EXT := EXT_STATE{}
@@ -135,6 +142,8 @@ module_register :: proc(ctx: ^Core.Lib_Context) -> bool {
 	anim_asset_root_resolve()
 	reg := core_service_registry(ctx)
 	EXT.services = reg
+	// A DLL links its own Core: point the SDK service helpers at the host registry.
+	if reg != nil do Core.engine_sdk_bind_registry(reg)
 	if reg != nil {
 		EXT.widgets = cast(^CoreUI.UI_Widget_Service)find_service(
 			reg, CoreUI.UI_WIDGET_SERVICE_NAME,
@@ -177,19 +186,19 @@ module_activate :: proc(ctx: ^Core.Lib_Context) -> bool {
 	}
 	if anim_add_tool(
 		ANIM_ANIMATION_GRAPH_TOOL_KEY, "Animation Graph", "Animation Graph",
-		anim_animation_graph_build,
+		ANIM_GRAPH_MIN_WIDTH, anim_animation_graph_build,
 	) == 0 {
 		log.warn("[BF_Editor_Anim] failed to register the Animation Graph panel")
 	}
 	if anim_add_tool(
 		ANIM_RIG_GRAPH_TOOL_KEY, "Rig Graph", "Rig Graph",
-		anim_rig_graph_build,
+		ANIM_GRAPH_MIN_WIDTH, anim_rig_graph_build,
 	) == 0 {
 		log.warn("[BF_Editor_Anim] failed to register the Rig Graph panel")
 	}
 	if anim_add_tool(
 		ANIM_PLAYER_TOOL_KEY, "Animation Player", "Animation Player",
-		anim_player_build,
+		ANIM_PLAYER_MIN_WIDTH, anim_player_build,
 	) == 0 {
 		log.warn("[BF_Editor_Anim] failed to register the Animation Player panel")
 	}
@@ -199,6 +208,18 @@ module_activate :: proc(ctx: ^Core.Lib_Context) -> bool {
 	EXT.rig_dialog_registered = anim_add_dialog(
 		ANIM_DIALOG_RIG_GRAPH, anim_graph_dialog, rawptr(&ANIM_RIG_PANEL),
 	)
+	EXT.animation_save_dialog_registered = anim_add_dialog(
+		ANIM_DIALOG_ANIMATION_GRAPH_SAVE, anim_graph_save_dialog, rawptr(&ANIM_ANIMATION_PANEL),
+	)
+	EXT.rig_save_dialog_registered = anim_add_dialog(
+		ANIM_DIALOG_RIG_GRAPH_SAVE, anim_graph_save_dialog, rawptr(&ANIM_RIG_PANEL),
+	)
+	EXT.animation_skeleton_dialog_registered = anim_add_dialog(
+		ANIM_DIALOG_ANIMATION_SKELETON, anim_skeleton_dialog, rawptr(&ANIM_ANIMATION_PANEL),
+	)
+	EXT.rig_skeleton_dialog_registered = anim_add_dialog(
+		ANIM_DIALOG_RIG_SKELETON, anim_skeleton_dialog, rawptr(&ANIM_RIG_PANEL),
+	)
 	log.info("[BF_Editor_Anim] activate: done")
 	return true
 }
@@ -207,6 +228,10 @@ module_deactivate :: proc(ctx: ^Core.Lib_Context) {
 	_ = ctx
 	anim_remove_dialog(ANIM_DIALOG_ANIMATION_GRAPH, &EXT.animation_dialog_registered)
 	anim_remove_dialog(ANIM_DIALOG_RIG_GRAPH, &EXT.rig_dialog_registered)
+	anim_remove_dialog(ANIM_DIALOG_ANIMATION_GRAPH_SAVE, &EXT.animation_save_dialog_registered)
+	anim_remove_dialog(ANIM_DIALOG_RIG_GRAPH_SAVE, &EXT.rig_save_dialog_registered)
+	anim_remove_dialog(ANIM_DIALOG_ANIMATION_SKELETON, &EXT.animation_skeleton_dialog_registered)
+	anim_remove_dialog(ANIM_DIALOG_RIG_SKELETON, &EXT.rig_skeleton_dialog_registered)
 	anim_panel_free(&ANIM_ANIMATION_PANEL)
 	anim_panel_free(&ANIM_RIG_PANEL)
 	anim_player_free()
@@ -257,6 +282,7 @@ find_service :: proc(reg: ^Core.Service_Registry, name: string) -> rawptr {
 @(private)
 anim_add_tool :: proc(
 	key, title, menu: string,
+	min_width: f32,
 	build: CoreEditor.Editor_Tool_Build,
 ) -> u64 {
 	desc := CoreEditor.Editor_Tool_Desc {
@@ -265,7 +291,7 @@ anim_add_tool :: proc(
 		menu_label = editor_string(menu),
 		dock       = .Center,
 		default_on = false,
-		min_width  = 0,
+		min_width  = min_width,
 		build      = build,
 		user       = rawptr(&EXT),
 	}

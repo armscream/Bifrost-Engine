@@ -38,6 +38,7 @@ Physics_Vehicle_UI :: struct {
 	wheel_steer_chk: u64,
 
 	curve_combo:     u64,
+	curve_kind_combo: u64,
 	curve_point_box: u64,
 	curve_x_box:     u64,
 	curve_y_box:     u64,
@@ -117,11 +118,19 @@ physics_vehicle_ui_shown :: proc() -> bool {
 @(private)
 physics_vehicle_curve_kind_name :: proc(kind: u8) -> string {
 	switch kind {
-	case formats.BVEH_CURVE_TORQUE:       return "Torque"
+	case formats.BVEH_CURVE_TORQUE:        return "Torque"
 	case formats.BVEH_CURVE_TIRE_FRICTION: return "Tire Friction"
 	case formats.BVEH_CURVE_TIRE_LOAD:     return "Tire Load"
 	}
 	return "Curve"
+}
+
+@(private)
+PHYSICS_VEHICLE_CURVE_KIND_ITEMS := [3]string{"Torque", "Tire Friction", "Tire Load"}
+
+@(private)
+physics_vehicle_curve_kind_items :: proc() -> []string {
+	return PHYSICS_VEHICLE_CURVE_KIND_ITEMS[:]
 }
 
 // --- Callbacks -------------------------------------------------------------
@@ -141,6 +150,7 @@ physics_vehicle_on_load :: proc "c" (user: rawptr, widget: u64) {
 		physics_vehicle_set_status("Load failed: invalid .bvehicle")
 		return
 	}
+	physics_vehicle_test_stop()
 	EXT.vehicle_selected_wheel = len(EXT.vehicle_doc.asset.wheels) > 0 ? 0 : -1
 	EXT.vehicle_selected_curve = len(EXT.vehicle_doc.asset.curves) > 0 ? 0 : -1
 	EXT.vehicle_ui.loaded_signature = 0
@@ -176,6 +186,7 @@ physics_vehicle_on_default :: proc "c" (user: rawptr, widget: u64) {
 	_ = widget
 	allocator := physics_editor_allocator()
 	if physics_vehicle_doc_init(&EXT.vehicle_doc, allocator) {
+		physics_vehicle_test_stop()
 		EXT.vehicle_selected_wheel = 0
 		EXT.vehicle_selected_curve = 0
 		EXT.vehicle_ui.loaded_signature = 0
@@ -244,14 +255,19 @@ physics_vehicle_on_apply_curve_point :: proc "c" (user: rawptr, widget: u64) {
 	ui := &EXT.vehicle_ui
 	curve_index := physics_ui_get_combo_selected(ui.curve_combo)
 	if curve_index < 0 do curve_index = EXT.vehicle_selected_curve
-	point_index := int(physics_ui_read_f32(ui.curve_point_box, 0))
 	if curve_index < 0 do return
 	points := physics_vehicle_doc_curve_points(&EXT.vehicle_doc, int(curve_index))
 	if len(points) == 0 do return
-	old := points[clamp(point_index, 0, len(points) - 1)]
+	point_index := int(physics_ui_read_u32(ui.curve_point_box, 0))
+	if point_index < 0 || point_index >= len(points) {
+		physics_vehicle_set_status(fmt.tprintf("Point index %d out of range (0..%d)", point_index, len(points) - 1))
+		return
+	}
+	old := points[point_index]
 	x := physics_ui_read_f32(ui.curve_x_box, old.x)
 	y := physics_ui_read_f32(ui.curve_y_box, old.y)
 	if physics_vehicle_doc_set_curve_point(&EXT.vehicle_doc, int(curve_index), point_index, x, y) {
+		ui.loaded_signature = 0
 		physics_vehicle_set_status("Edited curve point")
 	}
 }
@@ -268,8 +284,49 @@ physics_vehicle_on_add_curve_point :: proc "c" (user: rawptr, widget: u64) {
 	x := physics_ui_read_f32(ui.curve_x_box, 0)
 	y := physics_ui_read_f32(ui.curve_y_box, 0)
 	if physics_vehicle_doc_add_curve_point(&EXT.vehicle_doc, int(curve_index), x, y) {
+		ui.loaded_signature = 0
 		physics_vehicle_set_status("Added curve point")
+	} else {
+		physics_vehicle_set_status("Add curve point failed")
 	}
+}
+
+@(private)
+physics_vehicle_on_add_curve :: proc "c" (user: rawptr, widget: u64) {
+	context = runtime.default_context()
+	_ = user
+	_ = widget
+	ui := &EXT.vehicle_ui
+	kind_sel := physics_ui_get_combo_selected(ui.curve_kind_combo)
+	if kind_sel < 0 || kind_sel > i32(formats.BVEH_CURVE_TIRE_LOAD) do kind_sel = 0
+	index := physics_vehicle_doc_add_curve(&EXT.vehicle_doc, u8(kind_sel))
+	if index >= 0 {
+		EXT.vehicle_selected_curve = i32(index)
+		ui.loaded_signature = 0
+		physics_vehicle_set_status("Added curve")
+	} else {
+		physics_vehicle_set_status("Add curve failed (limit reached)")
+	}
+}
+
+@(private)
+physics_vehicle_on_test_pause :: proc "c" (user: rawptr, widget: u64) {
+	context = runtime.default_context()
+	_ = user
+	_ = widget
+	if !EXT.vehicle_test_active do return
+	EXT.vehicle_test_paused = true
+	physics_vehicle_set_status("Test drive paused")
+}
+
+@(private)
+physics_vehicle_on_test_resume :: proc "c" (user: rawptr, widget: u64) {
+	context = runtime.default_context()
+	_ = user
+	_ = widget
+	if !EXT.vehicle_test_active do return
+	EXT.vehicle_test_paused = false
+	physics_vehicle_set_status("Test drive running")
 }
 
 @(private)
@@ -421,6 +478,12 @@ physics_vehicle_ui_build :: proc "c" (
 
 	physics_ui_header(column, "physics.vehicle.hdr.curves", "Curves")
 	ui.curve_combo = physics_ui_combo(column, "physics.vehicle.curve.combo", []string{"None"}, 0)
+	row = physics_ui_row(column, "physics.vehicle.curve.kind.row")
+	physics_ui_field_label(row, "physics.vehicle.curve.kind.label", "New Curve")
+	ui.curve_kind_combo = physics_ui_combo(
+		row, "physics.vehicle.curve.kind.combo", physics_vehicle_curve_kind_items(), 0,
+	)
+	physics_ui_button(row, "physics.vehicle.curve.new", "Add Curve", physics_vehicle_on_add_curve, true)
 	row = physics_ui_row(column, "physics.vehicle.curve.point")
 	physics_ui_field_label(row, "physics.vehicle.curve.idx.label", "Point")
 	ui.curve_point_box = physics_ui_text_box(row, "physics.vehicle.curve.idx.box", "0")
@@ -448,6 +511,9 @@ physics_vehicle_ui_build :: proc "c" (
 	physics_ui_button(row, "physics.vehicle.test.start", "Test Drive", physics_vehicle_on_test_start, true)
 	physics_ui_button(row, "physics.vehicle.test.stop", "Stop", physics_vehicle_on_test_stop, true)
 	physics_ui_button(row, "physics.vehicle.test.reset", "Reset", physics_vehicle_on_test_reset, true)
+	row = physics_ui_row(column, "physics.vehicle.test.pause.row")
+	physics_ui_button(row, "physics.vehicle.test.pause", "Pause", physics_vehicle_on_test_pause, true)
+	physics_ui_button(row, "physics.vehicle.test.resume", "Resume", physics_vehicle_on_test_resume, true)
 	row = physics_ui_row(column, "physics.vehicle.test.apply")
 	physics_ui_button(row, "physics.vehicle.input.apply", "Apply Input", physics_vehicle_on_apply_input, true)
 	ui.telemetry_label = physics_ui_label(column, "physics.vehicle.telemetry", "No vehicle telemetry.")
@@ -580,6 +646,7 @@ physics_vehicle_load_fields :: proc() {
 physics_vehicle_ui_step :: proc() {
 	if !EXT.vehicle_built || EXT.widgets == nil do return
 	ui := &EXT.vehicle_ui
+	physics_ui_fit_column(ui.scroll, ui.column)
 	sig := u64(len(EXT.vehicle_doc.asset.wheels)) * 2654435761 ~
 		u64(len(EXT.vehicle_doc.asset.curves)) * 40503 ~
 		u64(EXT.vehicle_selected_wheel + 1) << 8 ~
@@ -602,6 +669,7 @@ physics_vehicle_ui_step :: proc() {
 		if sel >= 0 && int(sel) < ui.curve_item_count && sel != EXT.vehicle_selected_curve {
 			EXT.vehicle_selected_curve = sel
 			ui.loaded_signature = 0
+			if ui.curve_point_box != 0 do physics_ui_set_text(ui.curve_point_box, "0")
 		}
 	}
 	if EXT.vehicle_test_active && physics_vehicle_test_poll() {

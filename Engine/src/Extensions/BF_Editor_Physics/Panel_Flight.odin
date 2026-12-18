@@ -33,6 +33,7 @@ Physics_Flight_UI :: struct {
 	source_disabled_chk: u64,
 
 	curve_combo:     u64,
+	curve_kind_combo: u64,
 	curve_point_box: u64,
 	curve_x_box:     u64,
 	curve_y_box:     u64,
@@ -152,6 +153,16 @@ physics_flight_preset_class_from_combo :: proc(widget: u64) -> formats.Flight_Cl
 	return formats.Flight_Class(sel)
 }
 
+@(private)
+PHYSICS_FLIGHT_CURVE_KIND_ITEMS := [7]string{
+	"Lift", "Drag", "Thrust", "Rotor", "Torque", "Pitch", "Deployment",
+}
+
+@(private)
+physics_flight_curve_kind_items :: proc() -> []string {
+	return PHYSICS_FLIGHT_CURVE_KIND_ITEMS[:]
+}
+
 // --- Callbacks -------------------------------------------------------------
 
 @(private)
@@ -169,12 +180,13 @@ physics_flight_on_load :: proc "c" (user: rawptr, widget: u64) {
 		physics_flight_set_status("Load failed: invalid .bflight")
 		return
 	}
+	physics_flight_test_stop()
 	EXT.flight_selected_source = len(EXT.flight_doc.asset.sources) > 0 ? 0 : -1
 	EXT.flight_selected_curve = len(EXT.flight_doc.asset.curves) > 0 ? 0 : -1
 	EXT.flight_ui.loaded_signature = 0
 	physics_flight_set_status(fmt.tprintf(
-		"Loaded class %s, %d sources, %d curves",
-		EXT.flight_doc.asset.import_source, len(EXT.flight_doc.asset.sources),
+		"Loaded %v, %d sources, %d curves",
+		formats.Flight_Class(EXT.flight_doc.asset.flight_class), len(EXT.flight_doc.asset.sources),
 		len(EXT.flight_doc.asset.curves),
 	))
 }
@@ -205,6 +217,7 @@ physics_flight_on_preset :: proc "c" (user: rawptr, widget: u64) {
 	class := physics_flight_preset_class_from_combo(EXT.flight_ui.class_combo)
 	allocator := physics_editor_allocator()
 	if physics_flight_doc_generate_preset(&EXT.flight_doc, class, allocator) {
+		physics_flight_test_stop()
 		EXT.flight_selected_source = 0
 		EXT.flight_selected_curve = 0
 		EXT.flight_ui.loaded_signature = 0
@@ -284,14 +297,19 @@ physics_flight_on_apply_curve_point :: proc "c" (user: rawptr, widget: u64) {
 	ui := &EXT.flight_ui
 	curve_index := physics_ui_get_combo_selected(ui.curve_combo)
 	if curve_index < 0 do curve_index = EXT.flight_selected_curve
-	point_index := int(physics_ui_read_f32(ui.curve_point_box, 0))
 	if curve_index < 0 do return
 	points := physics_flight_doc_curve_points(&EXT.flight_doc, int(curve_index))
 	if len(points) == 0 do return
-	old := points[clamp(point_index, 0, len(points) - 1)]
+	point_index := int(physics_ui_read_u32(ui.curve_point_box, 0))
+	if point_index < 0 || point_index >= len(points) {
+		physics_flight_set_status(fmt.tprintf("Point index %d out of range (0..%d)", point_index, len(points) - 1))
+		return
+	}
+	old := points[point_index]
 	x := physics_ui_read_f32(ui.curve_x_box, old.x)
 	y := physics_ui_read_f32(ui.curve_y_box, old.y)
 	if physics_flight_doc_set_curve_point(&EXT.flight_doc, int(curve_index), point_index, x, y) {
+		ui.loaded_signature = 0
 		physics_flight_set_status("Edited curve point")
 	}
 }
@@ -308,8 +326,49 @@ physics_flight_on_add_curve_point :: proc "c" (user: rawptr, widget: u64) {
 	x := physics_ui_read_f32(ui.curve_x_box, 0)
 	y := physics_ui_read_f32(ui.curve_y_box, 0)
 	if physics_flight_doc_add_curve_point(&EXT.flight_doc, int(curve_index), x, y) {
+		ui.loaded_signature = 0
 		physics_flight_set_status("Added curve point")
+	} else {
+		physics_flight_set_status("Add curve point failed")
 	}
+}
+
+@(private)
+physics_flight_on_add_curve :: proc "c" (user: rawptr, widget: u64) {
+	context = runtime.default_context()
+	_ = user
+	_ = widget
+	ui := &EXT.flight_ui
+	kind_sel := physics_ui_get_combo_selected(ui.curve_kind_combo)
+	if kind_sel < 0 || kind_sel > i32(formats.BFLT_CURVE_DEPLOYMENT) do kind_sel = 0
+	index := physics_flight_doc_add_curve(&EXT.flight_doc, u8(kind_sel))
+	if index >= 0 {
+		EXT.flight_selected_curve = i32(index)
+		ui.loaded_signature = 0
+		physics_flight_set_status("Added curve")
+	} else {
+		physics_flight_set_status("Add curve failed (limit reached)")
+	}
+}
+
+@(private)
+physics_flight_on_test_pause :: proc "c" (user: rawptr, widget: u64) {
+	context = runtime.default_context()
+	_ = user
+	_ = widget
+	if !EXT.flight_test_active do return
+	EXT.flight_test_paused = true
+	physics_flight_set_status("Test flight paused")
+}
+
+@(private)
+physics_flight_on_test_resume :: proc "c" (user: rawptr, widget: u64) {
+	context = runtime.default_context()
+	_ = user
+	_ = widget
+	if !EXT.flight_test_active do return
+	EXT.flight_test_paused = false
+	physics_flight_set_status("Test flight running")
 }
 
 @(private)
@@ -459,6 +518,12 @@ physics_flight_ui_build :: proc "c" (
 
 	physics_ui_header(column, "physics.flight.hdr.curves", "Shared Curves")
 	ui.curve_combo = physics_ui_combo(column, "physics.flight.curve.combo", []string{"None"}, 0)
+	row = physics_ui_row(column, "physics.flight.curve.kind.row")
+	physics_ui_field_label(row, "physics.flight.curve.kind.label", "New Curve")
+	ui.curve_kind_combo = physics_ui_combo(
+		row, "physics.flight.curve.kind.combo", physics_flight_curve_kind_items(), 0,
+	)
+	physics_ui_button(row, "physics.flight.curve.new", "Add Curve", physics_flight_on_add_curve, true)
 	row = physics_ui_row(column, "physics.flight.curve.point")
 	physics_ui_field_label(row, "physics.flight.curve.idx.label", "Point")
 	ui.curve_point_box = physics_ui_text_box(row, "physics.flight.curve.idx.box", "0")
@@ -490,6 +555,9 @@ physics_flight_ui_build :: proc "c" (
 	physics_ui_button(row, "physics.flight.test.start", "Test Flight", physics_flight_on_test_start, true)
 	physics_ui_button(row, "physics.flight.test.stop", "Stop", physics_flight_on_test_stop, true)
 	physics_ui_button(row, "physics.flight.test.reset", "Reset", physics_flight_on_test_reset, true)
+	row = physics_ui_row(column, "physics.flight.test.pause.row")
+	physics_ui_button(row, "physics.flight.test.pause", "Pause", physics_flight_on_test_pause, true)
+	physics_ui_button(row, "physics.flight.test.resume", "Resume", physics_flight_on_test_resume, true)
 	physics_ui_button(column, "physics.flight.input.apply", "Apply Input", physics_flight_on_apply_input, true)
 	ui.telemetry_label = physics_ui_label(column, "physics.flight.telemetry", "No flight telemetry.")
 	ui.status_label = physics_ui_label(column, "physics.flight.status", "No flight asset loaded.")
@@ -613,6 +681,7 @@ physics_flight_load_fields :: proc() {
 physics_flight_ui_step :: proc() {
 	if !EXT.flight_built || EXT.widgets == nil do return
 	ui := &EXT.flight_ui
+	physics_ui_fit_column(ui.scroll, ui.column)
 	sig := u64(len(EXT.flight_doc.asset.sources)) * 2654435761 ~
 		u64(len(EXT.flight_doc.asset.curves)) * 40503 ~
 		u64(EXT.flight_selected_source + 1) << 8 ~
@@ -635,6 +704,7 @@ physics_flight_ui_step :: proc() {
 		if sel >= 0 && int(sel) < ui.curve_item_count && sel != EXT.flight_selected_curve {
 			EXT.flight_selected_curve = sel
 			ui.loaded_signature = 0
+			if ui.curve_point_box != 0 do physics_ui_set_text(ui.curve_point_box, "0")
 		}
 	}
 	if EXT.flight_test_active && physics_flight_test_poll() {

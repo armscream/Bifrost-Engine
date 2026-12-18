@@ -69,26 +69,29 @@ PHYSICS_ROW_BUTTON_STYLE := CoreUI.UI_Widget_Style {
 
 @(private)
 PHYSICS_TEXT_BOX_STYLE := CoreUI.UI_Widget_Style {
-	min_size      = {0, 18},
+	min_size      = {34, 18},
 	size_flags_h  = CoreUI.UI_SIZE_FILL | CoreUI.UI_SIZE_EXPAND,
 	shrink_weight = 1,
 	has_margin    = true,
 	margin        = {2, 0, 2, 0},
-	text          = {size = 11},
+	clip          = true,
+	text          = {size = 11, clip = true},
 }
 
 @(private)
 PHYSICS_COMBO_STYLE := CoreUI.UI_Widget_Style {
-	min_size      = {0, 18},
+	min_size      = {100, 18},
 	size_flags_h  = CoreUI.UI_SIZE_FILL,
 	shrink_weight = 1,
+	clip          = true,
 	text          = {size = 11, clip = true, overrun = 1},
 }
 
 @(private)
 PHYSICS_FIELD_LABEL_STYLE := CoreUI.UI_Widget_Style {
 	no_margin     = true,
-	min_size      = {58, 18},
+	min_size      = {64, 18},
+	size_flags_h  = CoreUI.UI_SIZE_FILL,
 	shrink_weight = 1,
 	text          = {size = 11, valign = 1, clip = true, overrun = 1},
 }
@@ -97,14 +100,15 @@ PHYSICS_FIELD_LABEL_STYLE := CoreUI.UI_Widget_Style {
 PHYSICS_AXIS_LABEL_STYLE := CoreUI.UI_Widget_Style {
 	no_margin     = true,
 	min_size      = {14, 18},
+	size_flags_h  = CoreUI.UI_SIZE_FILL,
 	shrink_weight = 1,
-	text          = {size = 10, valign = 1, align = 1, clip = true},
+	text          = {size = 10, valign = 1, align = 1, clip = true, overrun = 1},
 }
 
 @(private)
 PHYSICS_CHECK_STYLE := CoreUI.UI_Widget_Style {
 	min_size      = {0, 18},
-	size_flags_h  = CoreUI.UI_SIZE_FILL,
+	size_flags_h  = CoreUI.UI_SIZE_FILL | CoreUI.UI_SIZE_EXPAND,
 	shrink_weight = 1,
 	text          = {size = 11, clip = true, overrun = 1},
 }
@@ -115,15 +119,41 @@ PHYSICS_COLUMN_STYLE := CoreUI.UI_Widget_Style {
 	no_margin      = true,
 	has_separation = true,
 	separation     = 4,
-	min_size       = {220, 0},
+	min_size       = {200, 0},
+	size_flags_h   = CoreUI.UI_SIZE_FILL,
 	shrink_weight  = 1,
 }
 
 @(private)
 PHYSICS_SCROLL_STYLE := CoreUI.UI_Widget_Style {
-	has_anchors = true,
-	anchors     = {0, 0, 1, 1},
-	blank       = true,
+	has_anchors   = true,
+	anchors       = {0, 0, 1, 1},
+	blank         = true,
+	size_flags_h  = CoreUI.UI_SIZE_FILL,
+	size_flags_v  = CoreUI.UI_SIZE_FILL,
+	shrink_weight = 1,
+	clip          = true,
+}
+
+PHYSICS_SCROLL_PAD     :: f32(8)
+PHYSICS_CONTENT_MIN_W  :: f32(200)
+
+// physics_ui_fit_column sizes the scroll content column to the visible panel
+// width (down to the column minimum), so rows shrink with the panel instead of
+// sitting at a fixed preferred width.
+@(private)
+physics_ui_fit_column :: proc(scroll, column: u64) {
+	w := EXT.widgets
+	if w == nil || w.get_rect == nil || w.set_min_size == nil || w.set_max_size == nil {
+		return
+	}
+	if scroll == 0 || column == 0 do return
+	rect: [4]f32
+	if !w.get_rect(w.instance, EXT.ui_ctx, scroll, &rect[0]) do return
+	if rect[2] < 1 do return
+	width := max(rect[2] - PHYSICS_SCROLL_PAD * 2, PHYSICS_CONTENT_MIN_W)
+	w.set_min_size(w.instance, EXT.ui_ctx, column, width, 0)
+	w.set_max_size(w.instance, EXT.ui_ctx, column, width, 0)
 }
 
 @(private)
@@ -186,6 +216,9 @@ PHYSICS_UI :: struct {
 	break_torque_box: u64,
 	constraint_items: [16]string,
 	constraint_item_count: int,
+	constraint_combo_valid: bool,
+	constraint_combo_rev: u64,
+	constraint_combo_count: int,
 	loaded_constraint: i32,
 	loaded_constraint_rev: u64,
 
@@ -205,20 +238,23 @@ PHYSICS_UI :: struct {
 physics_ui_free :: proc() {
 	allocator := physics_editor_allocator()
 	for i in 0 ..< EXT.ui.collider_item_count {
-			if len(EXT.ui.collider_items[i]) > 0 {
-				delete(EXT.ui.collider_items[i], allocator)
-			}
-			EXT.ui.collider_items[i] = ""
+		if len(EXT.ui.collider_items[i]) > 0 {
+			delete(EXT.ui.collider_items[i], allocator)
 		}
-		EXT.ui.collider_item_count = 0
-		for i in 0 ..< EXT.ui.constraint_item_count {
-			if len(EXT.ui.constraint_items[i]) > 0 {
-				delete(EXT.ui.constraint_items[i], allocator)
-			}
-			EXT.ui.constraint_items[i] = ""
-		}
-		EXT.ui.constraint_item_count = 0
+		EXT.ui.collider_items[i] = ""
 	}
+	EXT.ui.collider_item_count = 0
+	for i in 0 ..< EXT.ui.constraint_item_count {
+		if len(EXT.ui.constraint_items[i]) > 0 {
+			delete(EXT.ui.constraint_items[i], allocator)
+		}
+		EXT.ui.constraint_items[i] = ""
+	}
+	EXT.ui.constraint_item_count = 0
+	EXT.ui.constraint_combo_valid = false
+	EXT.ui.constraint_combo_rev = 0
+	EXT.ui.constraint_combo_count = 0
+}
 
 @(private)
 physics_ui_vbox :: proc(parent: u64, name: string) -> u64 {
@@ -431,6 +467,22 @@ physics_ui_body_type_name :: proc(type: u8) -> string {
 }
 
 @(private)
+physics_ui_joint_type_name :: proc(type: Core.Physics_Joint_Type) -> string {
+	switch type {
+	case .Fixed:    return "Fixed"
+	case .Distance: return "Distance"
+	case .Hinge:    return "Hinge"
+	case .Slider:   return "Slider"
+	case .Ball:     return "Ball"
+	case .Wheel:    return "Wheel"
+	case .Motor:    return "Motor"
+	case .Parallel: return "Parallel"
+	case .Filter:   return "Filter"
+	}
+	return "Joint"
+}
+
+@(private)
 physics_ui_doc_revision :: proc() -> u64 {
 	if EXT.mapdb != nil && EXT.mapdb.revision != nil {
 		return EXT.mapdb.revision()
@@ -447,6 +499,7 @@ physics_ui_reset_loaded :: proc() {
 	ui.loaded_constraint = -1
 	ui.loaded_constraint_rev = 0
 	ui.combo_valid = false
+	ui.constraint_combo_valid = false
 }
 
 @(private)
@@ -695,23 +748,35 @@ physics_ui_update_readouts :: proc(
 	)
 }
 
+// physics_ui_sync_constraint_combo rebuilds the joint list only when the
+// document revision or constraint count changes. Calling it every frame would
+// allocate fresh labels and overwrite the user's combo selection before the
+// step can observe it.
 @(private)
-physics_ui_sync_constraint_combo :: proc() {
+physics_ui_sync_constraint_combo :: proc(revision: u64) {
 	ui := &EXT.ui
 	if ui.constraint_combo == 0 do return
+	total := int(Core.engine_mapdb_physics_constraint_count())
+	if ui.constraint_combo_valid && ui.constraint_combo_rev == revision &&
+	   ui.constraint_combo_count == total {
+		return
+	}
+	ui.constraint_combo_valid = true
+	ui.constraint_combo_rev = revision
+	ui.constraint_combo_count = total
 	allocator := physics_editor_allocator()
 	for i in 0 ..< ui.constraint_item_count {
 		if len(ui.constraint_items[i]) > 0 do delete(ui.constraint_items[i], allocator)
 		ui.constraint_items[i] = ""
 	}
 	ui.constraint_item_count = 0
-	count := min(int(Core.engine_mapdb_physics_constraint_count()), len(ui.constraint_items))
+	count := min(total, len(ui.constraint_items))
 	for i in 0 ..< count {
 		c: Core.Map_DB_Physics_Constraint
 		if Core.engine_mapdb_physics_constraint_at(u32(i), &c).error != .None do continue
 		text := fmt.aprintf(
-			"%d: %d -> %d (type %d)", i, c.body_a_entity_index, c.body_b_entity_index, c.type,
-			allocator = allocator,
+			"%d: %d -> %d (%s)", i, c.body_a_entity_index, c.body_b_entity_index,
+			physics_ui_joint_type_name(c.type), allocator = allocator,
 		)
 		ui.constraint_items[ui.constraint_item_count] = text
 		ui.constraint_item_count += 1
@@ -766,6 +831,7 @@ physics_ui_step :: proc() {
 	if !EXT.built do return
 	if EXT.widgets == nil do return
 	ui := &EXT.ui
+	physics_ui_fit_column(ui.scroll, ui.column)
 
 	selected: u32
 	has_selected := false
@@ -788,6 +854,7 @@ physics_ui_step :: proc() {
 		ui.loaded_shape = -1
 		ui.loaded_signature = 0
 		ui.combo_valid = false
+		ui.constraint_combo_valid = false
 		physics_editor_preview_refresh_after_edit()
 	}
 
@@ -833,7 +900,7 @@ physics_ui_step :: proc() {
 
 	physics_ui_update_readouts(have_info ? &info : nil, shape_count)
 
-	physics_ui_sync_constraint_combo()
+	physics_ui_sync_constraint_combo(revision)
 	if ui.constraint_combo != 0 && ui.constraint_item_count > 0 {
 		sel := physics_ui_get_combo_selected(ui.constraint_combo)
 		if sel >= 0 && int(sel) < ui.constraint_item_count && sel != EXT.selected_constraint {

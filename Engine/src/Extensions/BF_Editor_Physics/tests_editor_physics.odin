@@ -1256,6 +1256,61 @@ test_physics_authoring_constraint_undo :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_physics_asset_edit_body_and_shape :: proc(t: ^testing.T) {
+	sync.mutex_lock(&PHYSICS_EDITOR_TEST_LOCK)
+	defer sync.mutex_unlock(&PHYSICS_EDITOR_TEST_LOCK)
+	if !test_setup(t) do return
+	defer test_teardown()
+
+	allocator := physics_editor_allocator()
+	physics_asset_doc_init(&EXT.asset_doc, allocator)
+	defer physics_asset_doc_clear(&EXT.asset_doc, allocator)
+	body_index := physics_asset_doc_add_body(&EXT.asset_doc, allocator)
+	testing.expect_value(t, body_index, 0)
+	testing.expect_value(t, len(EXT.asset_doc.shapes), 1)
+
+	testing.expect(t, physics_asset_doc_edit_body(
+		&EXT.asset_doc, body_index, formats.BPHYS_BODY_TYPE_KINEMATIC,
+		12.5, 0.25, 0.2, 0.3,
+	))
+	body := EXT.asset_doc.bodies[body_index]
+	testing.expect_value(t, body.body_type, formats.BPHYS_BODY_TYPE_KINEMATIC)
+	testing.expect_value(t, body.mass, f32(12.5))
+	testing.expect_value(t, body.gravity_scale, f32(0.25))
+	testing.expect_value(t, body.linear_damping, f32(0.2))
+	testing.expect_value(t, body.angular_damping, f32(0.3))
+	testing.expect(t, !physics_asset_doc_edit_body(&EXT.asset_doc, body_index, 9, 1, 1, 0, 0))
+	testing.expect(t, !physics_asset_doc_edit_body(&EXT.asset_doc, -1, 2, 1, 1, 0, 0))
+
+	shape := EXT.asset_doc.shapes[0]
+	shape.type = formats.BPHYS_SHAPE_BOX
+	shape.local_position = {1, 2, 3}
+	shape.local_rotation = {0, 0, 0, 1}
+	shape.local_scale = {1, 1, 1}
+	shape.params[0] = 0.5
+	shape.params[1] = 0.75
+	shape.params[2] = 1.25
+	shape.surface = {0.8, 0.1, 0.02, 2}
+	shape.flags |= formats.BPHYS_SHAPE_FLAG_QUERY_ONLY
+	testing.expect(t, physics_asset_doc_edit_shape(&EXT.asset_doc, 0, shape))
+	edited := EXT.asset_doc.shapes[0]
+	testing.expect_value(t, edited.type, formats.BPHYS_SHAPE_BOX)
+	testing.expect_value(t, edited.local_position, [3]f32{1, 2, 3})
+	testing.expect_value(t, edited.params[2], f32(1.25))
+	testing.expect_value(t, edited.surface[3], f32(2))
+	testing.expect(t, (edited.flags & formats.BPHYS_SHAPE_FLAG_QUERY_ONLY) != 0)
+	testing.expect(t, !physics_asset_doc_edit_shape(&EXT.asset_doc, 0, shapes_invalid_type()))
+	testing.expect(t, !physics_asset_doc_edit_shape(&EXT.asset_doc, 99, shape))
+}
+
+@(private = "file")
+shapes_invalid_type :: proc() -> formats.BPHYS_Shape {
+	shape: formats.BPHYS_Shape
+	shape.type = 42
+	return shape
+}
+
+@(test)
 test_physics_asset_ragdoll_preview_blend_animation_hitbox :: proc(t: ^testing.T) {
 	sync.mutex_lock(&PHYSICS_EDITOR_TEST_LOCK)
 	defer sync.mutex_unlock(&PHYSICS_EDITOR_TEST_LOCK)

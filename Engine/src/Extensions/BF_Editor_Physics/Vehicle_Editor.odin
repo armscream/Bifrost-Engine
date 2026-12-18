@@ -224,6 +224,7 @@ physics_vehicle_doc_add_curve_point :: proc(
 	x, y: f32,
 ) -> bool {
 	if doc == nil || curve_index < 0 || curve_index >= len(doc.asset.curves) do return false
+	if doc.allocator.procedure == nil do doc.allocator = context.allocator
 	old_count := len(doc.asset.curve_points)
 	if old_count >= formats.BVEH_MAX_CURVE_POINTS do return false
 	start := int(doc.asset.curves[curve_index].point_offset)
@@ -256,6 +257,7 @@ physics_vehicle_doc_add_curve_point :: proc(
 
 physics_vehicle_doc_add_curve :: proc(doc: ^Physics_Vehicle_Doc, kind: u8) -> int {
 	if doc == nil || len(doc.asset.curves) >= formats.BVEH_MAX_CURVES do return -1
+	if doc.allocator.procedure == nil do doc.allocator = context.allocator
 	allocator := doc.allocator
 	old_count := len(doc.asset.curves)
 	new_curves := make([]formats.BVEH_Curve, old_count + 1, allocator)

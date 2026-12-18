@@ -29,12 +29,18 @@ ANIM_PREVIEW :: struct {
 	yaw:             f32,
 	pitch:           f32,
 	distance:        f32,
+	min_distance:    f32,
+	max_distance:    f32,
+	near_plane:      f32,
+	far_plane:       f32,
 	target:          [3]f32,
 	dragging:        bool,
 	last_x:          f32,
 	last_y:          f32,
 	camera_dirty:    bool,
 	tried_create:    bool,
+	skeleton_source: string,
+	actor_dirty:     bool,
 }
 
 @(private)
@@ -70,6 +76,32 @@ anim_asset_root_resolve :: proc() {
 	}
 }
 
+// anim_asset_relative_source converts a project/absolute path inside the asset
+// root into the asset-relative source form the preview actor/asset DB expects.
+@(private)
+anim_asset_relative_source :: proc(
+	path: string,
+	allocator := context.allocator,
+) -> (string, bool) {
+	if len(path) == 0 do return "", false
+	root := anim_asset_root()
+	if len(root) == 0 do return "", false
+	rel, rel_err := filepath.rel(root, path, allocator)
+	if rel_err != nil do return "", false
+	if len(rel) == 0 || strings.has_prefix(rel, "..") || filepath.is_abs(rel) {
+		if len(rel) > 0 do delete(rel, allocator)
+		return "", false
+	}
+	normalized := strings.builder_make(allocator)
+	for i in 0 ..< len(rel) {
+		ch := rel[i]
+		if ch == '\\' do strings.write_byte(&normalized, '/')
+		else do strings.write_byte(&normalized, ch)
+	}
+	delete(rel, allocator)
+	return strings.to_string(normalized), true
+}
+
 @(private)
 anim_strip_extension :: proc(name: string) -> string {
 	for i := len(name) - 1; i >= 0; i -= 1 {
@@ -84,8 +116,8 @@ anim_default_model_source :: proc(allocator := context.temp_allocator) -> string
 	root := anim_asset_root()
 	if len(root) == 0 do return ""
 	preferred := [?]string{
-		"models/Ch36_nonPBR_m0.bmodel",
 		"models/Mesh.bmodel",
+		"models/Ch36_nonPBR_m0.bmodel",
 	}
 	for rel in preferred {
 		path, err := filepath.join({root, rel}, context.temp_allocator)
@@ -105,6 +137,38 @@ anim_default_model_source :: proc(allocator := context.temp_allocator) -> string
 		return strings.clone(fmt.tprintf("models/%s", entry.name), allocator)
 	}
 	return ""
+}
+
+// anim_model_for_skeleton finds a cooked .bmodel whose embedded skeleton
+// matches the graph's skeleton binding, so the preview mesh and skin joint
+// indices come from the same rig. Falls back to the default model when the
+// binding is empty or no model names that skeleton.
+@(private)
+anim_model_for_skeleton :: proc(
+	skeleton_rel: string,
+	allocator := context.temp_allocator,
+) -> string {
+	if len(skeleton_rel) == 0 do return anim_default_model_source(allocator)
+	root := anim_asset_root()
+	if len(root) == 0 do return anim_default_model_source(allocator)
+	dir, dir_err := filepath.join({root, "models"}, context.temp_allocator)
+	if dir_err != nil do return anim_default_model_source(allocator)
+	entries, read_err := os.read_directory_by_path(dir, -1, context.temp_allocator)
+	if read_err != nil do return anim_default_model_source(allocator)
+	for entry in entries {
+		if entry.type != .Regular || !strings.equal_fold(filepath.ext(entry.name), ".bmodel") do continue
+		path, path_err := filepath.join({dir, entry.name}, context.temp_allocator)
+		if path_err != nil do continue
+		data, file_err := os.read_entire_file(path, context.temp_allocator)
+		if file_err != nil do continue
+		view, parsed := formats.bmodel_view_parse(data, context.temp_allocator)
+		if !parsed do continue
+		source := formats.bmodel_skeleton_source(&view, 0)
+		matched := strings.equal_fold(source, skeleton_rel)
+		formats.bmodel_view_destroy(&view)
+		if matched do return strings.clone(fmt.tprintf("models/%s", entry.name), allocator)
+	}
+	return anim_default_model_source(allocator)
 }
 
 @(private)
@@ -253,6 +317,10 @@ anim_preview_init :: proc(preview: ^ANIM_PREVIEW, widget: u64) {
 		yaw          = 0.6,
 		pitch        = 0.25,
 		distance     = 3.6,
+		min_distance = 0.5,
+		max_distance = 40,
+		near_plane   = 0.05,
+		far_plane    = 200,
 		target       = {0, 1.0, 0},
 		camera_dirty = true,
 	}
@@ -271,7 +339,56 @@ anim_preview_destroy :: proc(preview: ^ANIM_PREVIEW) {
 	if preview.actor != CoreEditor.PREVIEW_ACTOR_HANDLE_INVALID {
 		CoreEditor.engine_preview_actor_destroy(preview.actor)
 	}
+	if len(preview.skeleton_source) > 0 do delete(preview.skeleton_source, EXT.allocator)
 	preview^ = {}
+}
+
+@(private)
+anim_preview_identity_transform :: proc() -> [16]f32 {
+	return {
+		1, 0, 0, 0,
+		0, 1, 0, 0,
+		0, 0, 1, 0,
+		0, 0, 0, 1,
+	}
+}
+
+// anim_preview_fit_bounds frames the actor from its world bounds, scaling the
+// orbit limits and clip planes to the model's units (cooked meshes can be any
+// size, so a fixed distance/near/far would clip or bury the camera).
+@(private)
+anim_preview_fit_bounds :: proc(preview: ^ANIM_PREVIEW, lo, hi: [3]f32) {
+	preview.target = {
+		(lo[0] + hi[0]) * 0.5,
+		(lo[1] + hi[1]) * 0.5,
+		(lo[2] + hi[2]) * 0.5,
+	}
+	extent := max(max(hi[0] - lo[0], hi[1] - lo[1]), hi[2] - lo[2])
+	if extent <= 0.01 || extent >= 1e6 do extent = 2
+	preview.distance = clamp(extent * 1.9, 0.5, 1e6)
+	preview.min_distance = max(extent * 0.15, 0.05)
+	preview.max_distance = max(extent * 12.0, preview.min_distance * 4)
+	preview.near_plane = max(extent * 0.005, 0.01)
+	preview.far_plane = max(preview.distance + extent * 4.0, 100)
+}
+
+// anim_preview_set_skeleton drives the preview actor skeleton from the graph's
+// skeleton binding when that binding resolves inside the asset root. An empty
+// or external binding falls back to the model's embedded skeleton.
+@(private)
+anim_preview_set_skeleton :: proc(preview: ^ANIM_PREVIEW, meta: string) {
+	if preview == nil do return
+	desired := ""
+	if len(meta) > 0 {
+		if path := anim_find_skeleton_path(meta, context.temp_allocator); len(path) > 0 {
+			if rel, ok := anim_asset_relative_source(path, context.temp_allocator); ok {
+				desired = rel
+			}
+		}
+	}
+	if strings.equal_fold(preview.skeleton_source, desired) do return
+	anim_string_own(&preview.skeleton_source, desired, EXT.allocator)
+	preview.actor_dirty = true
 }
 
 @(private)
@@ -283,32 +400,20 @@ anim_preview_ensure :: proc(preview: ^ANIM_PREVIEW) -> bool {
 	preview.tried_create = true
 
 	if preview.actor == CoreEditor.PREVIEW_ACTOR_HANDLE_INVALID {
-		model := anim_default_model_source(context.temp_allocator)
+		model := anim_model_for_skeleton(preview.skeleton_source, context.temp_allocator)
 		if len(model) == 0 do return false
 		actor_desc := CoreEditor.Preview_Actor_Desc {
 			model_source    = model,
-			skeleton_source = "",
-			transform       = {
-				1, 0, 0, 0,
-				0, 1, 0, 0,
-				0, 0, 1, 0,
-				0, 0, 0, 1,
-			},
+			skeleton_source = preview.skeleton_source,
+			transform       = anim_preview_identity_transform(),
 			visible         = true,
 		}
 		preview.actor = CoreEditor.engine_preview_actor_create(&actor_desc)
 		if preview.actor == CoreEditor.PREVIEW_ACTOR_HANDLE_INVALID do return false
+		preview.actor_dirty = false
 		lo, hi: [3]f32
 		if CoreEditor.engine_preview_actor_bounds(preview.actor, &lo, &hi) {
-			preview.target = {
-				(lo[0] + hi[0]) * 0.5,
-				(lo[1] + hi[1]) * 0.5,
-				(lo[2] + hi[2]) * 0.5,
-			}
-			extent := max(max(hi[0] - lo[0], hi[1] - lo[1]), hi[2] - lo[2])
-			if extent > 0.01 && extent < 1000 {
-				preview.distance = clamp(extent * 2.0, 1.0, 40.0)
-			}
+			anim_preview_fit_bounds(preview, lo, hi)
 		}
 		preview.camera_dirty = true
 	}
@@ -352,8 +457,8 @@ anim_preview_submit_camera :: proc(preview: ^ANIM_PREVIEW) {
 		target      = preview.target,
 		up          = {0, 1, 0},
 		fov_degrees = 45,
-		near_plane  = 0.05,
-		far_plane   = 200,
+		near_plane  = preview.near_plane,
+		far_plane   = preview.far_plane,
 	}
 	CoreEditor.engine_preview_viewport_set_camera(preview.viewport, &camera)
 	preview.camera_dirty = false
@@ -371,6 +476,25 @@ anim_preview_sync :: proc(preview: ^ANIM_PREVIEW, visible: bool) {
 	}
 	if !anim_preview_ensure(preview) do return
 	if preview.viewport == CoreEditor.PREVIEW_VIEWPORT_HANDLE_INVALID do return
+	if preview.actor_dirty && preview.actor != CoreEditor.PREVIEW_ACTOR_HANDLE_INVALID {
+		model := anim_model_for_skeleton(preview.skeleton_source, context.temp_allocator)
+		if len(model) > 0 {
+			desc := CoreEditor.Preview_Actor_Desc {
+				model_source    = model,
+				skeleton_source = preview.skeleton_source,
+				transform       = anim_preview_identity_transform(),
+				visible         = true,
+			}
+			if CoreEditor.engine_preview_actor_update(preview.actor, &desc) {
+				lo, hi: [3]f32
+				if CoreEditor.engine_preview_actor_bounds(preview.actor, &lo, &hi) {
+					anim_preview_fit_bounds(preview, lo, hi)
+					preview.camera_dirty = true
+				}
+			}
+		}
+		preview.actor_dirty = false
+	}
 
 	w := EXT.widgets
 	if w == nil || EXT.ui_ctx == nil do return
@@ -438,8 +562,8 @@ anim_preview_sync :: proc(preview: ^ANIM_PREVIEW, visible: bool) {
 	if inside && ptr.wheel != 0 {
 		preview.distance = clamp(
 			preview.distance * f32(math.exp(f64(-ptr.wheel * 0.12))),
-			0.5,
-			40.0,
+			preview.min_distance,
+			preview.max_distance,
 		)
 		preview.camera_dirty = true
 	}

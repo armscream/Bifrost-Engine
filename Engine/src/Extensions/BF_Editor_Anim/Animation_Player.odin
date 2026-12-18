@@ -1,10 +1,11 @@
 // Animation Player panel: plays a clip on an embedded preview viewport with
-// play/pause, single-step, timeline scrubbing, speed, loop and root-motion
-// controls. It uses the same preview actor/viewport path as the graph panels.
+// play/pause, single-step, timeline scrubbing, speed and loop controls. It
+// uses the same preview actor/viewport path as the graph panels.
 
 package BF_Editor_Anim
 
 import "base:runtime"
+import "core:fmt"
 import "core:strings"
 import "core:time"
 
@@ -27,7 +28,6 @@ ANIM_PLAYER_STATE :: struct {
 	timeline:          u64,
 	speed_slider:      u64,
 	loop_check:        u64,
-	root_motion_check: u64,
 	selected_clip:     i32,
 	applied_clip:      i32,
 	clip_applied:      bool,
@@ -37,7 +37,6 @@ ANIM_PLAYER_STATE :: struct {
 	slider_applied:    f32,
 	speed:             f32,
 	loop:              bool,
-	root_motion:       bool,
 	playing:           bool,
 	paused:            bool,
 	last_tick:         time.Tick,
@@ -66,6 +65,7 @@ anim_player_apply_clip :: proc(p: ^ANIM_PLAYER_STATE, entity: Core.Entity_Handle
 	if p.selected_clip < 0 || int(p.selected_clip) >= len(p.clip_names) do return
 	name := p.clip_names[p.selected_clip]
 	p.clip_duration = max(anim_clip_duration(name), 0.01)
+	if p.time_value > p.clip_duration do anim_player_set_timeline(p, p.clip_duration)
 	desc := Core.Animation_Playback_Desc {
 		clip       = name,
 		loop       = p.loop,
@@ -168,9 +168,11 @@ anim_player_make_slider :: proc(
 	flags: u32 = CoreUI.UI_SIZE_FILL
 	if expand do flags |= CoreUI.UI_SIZE_EXPAND
 	style := CoreUI.UI_Widget_Style {
-		size_flags_h = flags,
-		size_flags_v = CoreUI.UI_SIZE_FILL,
-		min_size     = expand ? [2]f32{120, 20} : [2]f32{90, 20},
+		size_flags_h  = flags,
+		size_flags_v  = CoreUI.UI_SIZE_FILL,
+		min_size      = expand ? [2]f32{90, 20} : [2]f32{70, 20},
+		shrink_weight = 1,
+		clip          = true,
 	}
 	opts_local := opts
 	return w.make_slider(
@@ -189,8 +191,11 @@ anim_player_make_check :: proc(
 	w := EXT.widgets
 	if w == nil || w.make_check_box == nil do return 0
 	style := CoreUI.UI_Widget_Style {
-		size_flags_v = CoreUI.UI_SIZE_FILL,
-		min_size     = {0, 20},
+		size_flags_v  = CoreUI.UI_SIZE_FILL,
+		min_size      = {56, 20},
+		shrink_weight = 1,
+		clip          = true,
+		text          = {size = 11, clip = true, overrun = 1},
 	}
 	return w.make_check_box(
 		w.instance, EXT.ui_ctx, parent_packed,
@@ -257,9 +262,12 @@ anim_player_build :: proc "c" (
 				items[i] = CoreUI.UI_Widget_String{ptr = raw_data(name), len = u32(len(name))}
 			}
 			style := CoreUI.UI_Widget_Style {
-				size_flags_h = CoreUI.UI_SIZE_FILL,
-				size_flags_v = CoreUI.UI_SIZE_FILL,
-				min_size     = {110, 22},
+				size_flags_h  = CoreUI.UI_SIZE_FILL,
+				size_flags_v  = CoreUI.UI_SIZE_FILL,
+				min_size      = {90, 22},
+				shrink_weight = 1,
+				clip          = true,
+				text          = {size = 11, clip = true, overrun = 1},
 			}
 			name := "anim.player.clip"
 			p.clip_combo = w.make_combo_box(
@@ -270,13 +278,18 @@ anim_player_build :: proc "c" (
 			)
 		}
 		p.loop_check = anim_player_make_check(anim_pack(toolbar), "anim.player.loop", "Loop", p.loop)
-		p.root_motion_check = anim_player_make_check(
-			anim_pack(toolbar), "anim.player.root_motion", "Root Motion", p.root_motion,
-		)
 		speed_label := CGUI.Make_Label(gui, toolbar, CGUI.Label_Opts {
 			Base_Opts = CGUI.Base_Opts {
-				name         = "anim.player.speed_label",
-				size_flags_v = {.Fill},
+				name          = "anim.player.speed_label",
+				size_flags_v  = {.Fill},
+				min_size      = {42, 0},
+				shrink_weight = 1,
+				style         = CGUI.Style{text = CGUI.Text_Style{
+					size    = 11,
+					valign  = .Center,
+					clip    = true,
+					overrun = .Ellipsis,
+				}},
 			},
 			text = "Speed",
 		})
@@ -291,17 +304,27 @@ anim_player_build :: proc "c" (
 
 	timeline_bar := CGUI.Make_HBox(gui, root, CGUI.Box_Opts {
 		Base_Opts = CGUI.Base_Opts {
-			name         = "anim.player.timeline_bar",
-			size_flags_h = {.Fill},
-			size_flags_v = {.Fill},
-			min_size     = {0, 22},
-			separation   = 6,
+			name          = "anim.player.timeline_bar",
+			size_flags_h  = {.Fill},
+			size_flags_v  = {.Fill},
+			min_size      = {0, 22},
+			shrink_weight = 1,
+			separation    = 6,
+			clip_contents = .On,
 		},
 	})
 	_ = CGUI.Make_Label(gui, timeline_bar, CGUI.Label_Opts {
 		Base_Opts = CGUI.Base_Opts {
-			name         = "anim.player.timeline_label",
-			size_flags_v = {.Fill},
+			name          = "anim.player.timeline_label",
+			size_flags_v  = {.Fill},
+			min_size      = {58, 0},
+			shrink_weight = 1,
+			style         = CGUI.Style{text = CGUI.Text_Style{
+				size    = 11,
+				valign  = .Center,
+				clip    = true,
+				overrun = .Ellipsis,
+			}},
 		},
 		text = "Timeline",
 	})
@@ -316,7 +339,7 @@ anim_player_build :: proc "c" (
 		len(p.clip_names) > 0 ? "Previewing clip playback." : "No cooked animations found under the asset root.",
 	)
 
-	preview_widget := anim_make_preview_widget(anim_pack(root), "player")
+	preview_widget := anim_make_preview_widget(anim_pack(root), "player", true)
 	anim_preview_init(&p.preview, preview_widget)
 	p.built = true
 }
@@ -326,8 +349,12 @@ anim_player_step :: proc() {
 	p := &ANIM_PLAYER_PANEL
 	if !p.built || p.gui == nil do return
 	visible := true
-	if w := EXT.widgets; w != nil && w.get_visible != nil && p.panel != 0 {
-		visible = w.get_visible(w.instance, EXT.ui_ctx, p.panel)
+	if w := EXT.widgets; w != nil && p.panel != 0 {
+		if w.get_shown != nil {
+			visible = w.get_shown(w.instance, EXT.ui_ctx, p.panel)
+		} else if w.get_visible != nil {
+			visible = w.get_visible(w.instance, EXT.ui_ctx, p.panel)
+		}
 	}
 	if !visible {
 		anim_preview_sync(&p.preview, false)
@@ -355,9 +382,6 @@ anim_player_step :: proc() {
 			p.clip_applied = false
 		}
 	}
-	if p.root_motion_check != 0 && w.get_checked != nil {
-		p.root_motion = w.get_checked(w.instance, EXT.ui_ctx, p.root_motion_check)
-	}
 	if p.speed_slider != 0 && w.get_slider != nil {
 		speed := w.get_slider(w.instance, EXT.ui_ctx, p.speed_slider)
 		if speed > 0 && abs(speed - p.speed) > 0.001 {
@@ -371,8 +395,12 @@ anim_player_step :: proc() {
 	if p.timeline != 0 && w.get_slider != nil && w.set_slider != nil {
 		slider_value := w.get_slider(w.instance, EXT.ui_ctx, p.timeline)
 		if abs(slider_value - p.slider_applied) > 0.002 {
-			p.time_value = clamp(slider_value, 0, p.timeline_max)
-			p.slider_applied = slider_value
+			limit := p.clip_duration > 0 ? p.clip_duration : p.timeline_max
+			p.time_value = clamp(slider_value, 0, limit)
+			p.slider_applied = p.time_value
+			if abs(slider_value - p.time_value) > 0.0005 {
+				w.set_slider(w.instance, EXT.ui_ctx, p.timeline, p.time_value)
+			}
 			_ = Core.engine_anim_set_time(entity, p.time_value)
 			if p.paused || !p.playing do _ = Core.engine_anim_pause(entity, true)
 			if p.playing && !p.paused do p.last_tick = time.tick_now()
@@ -398,6 +426,14 @@ anim_player_step :: proc() {
 			w.set_slider(w.instance, EXT.ui_ctx, p.timeline, p.time_value)
 			p.slider_applied = p.time_value
 		}
+	}
+	if p.selected_clip >= 0 && int(p.selected_clip) < len(p.clip_names) {
+		state := p.playing && !p.paused ? "playing" : "paused"
+		anim_player_set_status(
+			p,
+			fmt.tprintf("%s  %.2fs / %.2fs  x%.2f  %s",
+				p.clip_names[p.selected_clip], p.time_value, p.clip_duration, p.speed, state),
+		)
 	}
 }
 

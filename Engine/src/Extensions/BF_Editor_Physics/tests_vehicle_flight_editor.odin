@@ -110,6 +110,12 @@ test_vehicle_editor_doc_curves_surface_and_test_drive :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(physics_vehicle_doc_curve_points(&EXT.vehicle_doc, 0)), 5)
 	testing.expect(t, abs(physics_vehicle_doc_curve_sample(&EXT.vehicle_doc, 0, 2500) - 330) < 1e-4)
 	testing.expect(t, abs(physics_vehicle_doc_curve_sample(&EXT.vehicle_doc, 0, 7000) - 190) < 1e-4)
+	curve_count_before := len(EXT.vehicle_doc.asset.curves)
+	added_curve := physics_vehicle_doc_add_curve(&EXT.vehicle_doc, formats.BVEH_CURVE_TIRE_LOAD)
+	testing.expect_value(t, added_curve, curve_count_before)
+	testing.expect_value(t, len(EXT.vehicle_doc.asset.curves), curve_count_before + 1)
+	testing.expect(t, physics_vehicle_doc_add_curve_point(&EXT.vehicle_doc, added_curve, 1, 100))
+	testing.expect_value(t, len(physics_vehicle_doc_curve_points(&EXT.vehicle_doc, added_curve)), 1)
 
 	testing.expect(
 		t,
@@ -257,6 +263,11 @@ test_flight_editor_presets_sources_curves_and_test_flight :: proc(t: ^testing.T)
 		t, len(physics_flight_doc_curve_points(&EXT.flight_doc, 2)), curve_points_before + 1,
 	)
 	testing.expect(t, abs(physics_flight_doc_curve_sample(&EXT.flight_doc, 2, 0.35) - 0.42) < 1e-4)
+	flight_curve_count := len(EXT.flight_doc.asset.curves)
+	flight_added_curve := physics_flight_doc_add_curve(&EXT.flight_doc, formats.BFLT_CURVE_DEPLOYMENT)
+	testing.expect_value(t, flight_added_curve, flight_curve_count)
+	testing.expect(t, physics_flight_doc_add_curve_point(&EXT.flight_doc, flight_added_curve, 0.5, 1))
+	testing.expect_value(t, len(physics_flight_doc_curve_points(&EXT.flight_doc, flight_added_curve)), 1)
 
 	physics_flight_set_environment_preset(&EXT.flight_doc, 2)
 	testing.expect(t, EXT.flight_doc.asset.has_environment)

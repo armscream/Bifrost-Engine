@@ -45,6 +45,7 @@ Physics_Asset_Doc :: struct {
 	import_source: string,
 	bodies:        [dynamic]Physics_Asset_Body_Doc,
 	shapes:        [dynamic]formats.BPHYS_Shape,
+	points:        [dynamic][3]f32,
 	constraints:   [dynamic]formats.BPHYS_Constraint,
 	profiles:      [dynamic]Physics_Asset_Profile_Doc,
 }
@@ -53,6 +54,7 @@ physics_asset_doc_init :: proc(doc: ^Physics_Asset_Doc, allocator: mem.Allocator
 	if doc == nil do return
 	doc.bodies = make([dynamic]Physics_Asset_Body_Doc, 0, 8, allocator)
 	doc.shapes = make([dynamic]formats.BPHYS_Shape, 0, 16, allocator)
+	doc.points = make([dynamic][3]f32, 0, 16, allocator)
 	doc.constraints = make([dynamic]formats.BPHYS_Constraint, 0, 8, allocator)
 	doc.profiles = make([dynamic]Physics_Asset_Profile_Doc, 0, 2, allocator)
 }
@@ -68,6 +70,7 @@ physics_asset_doc_clear :: proc(doc: ^Physics_Asset_Doc, allocator: mem.Allocato
 	if len(doc.import_source) > 0 do delete(doc.import_source, allocator)
 	if doc.bodies != nil do delete(doc.bodies)
 	if doc.shapes != nil do delete(doc.shapes)
+	if doc.points != nil do delete(doc.points)
 	if doc.constraints != nil do delete(doc.constraints)
 	if doc.profiles != nil do delete(doc.profiles)
 	doc^ = {}
@@ -117,6 +120,7 @@ physics_asset_doc_from_view :: proc(
 		})
 	}
 	for shape in view.shapes do append(&doc.shapes, shape)
+	for point in view.points do append(&doc.points, point)
 	for constraint in view.constraints do append(&doc.constraints, constraint)
 	for profile, i in view.profiles {
 		name := formats.bphys_profile_name(view, i)
@@ -186,6 +190,7 @@ physics_asset_doc_to_cook :: proc(
 		import_source = doc.import_source,
 		bodies        = bodies,
 		shapes        = doc.shapes[:],
+		points        = doc.points[:],
 		constraints   = doc.constraints[:],
 		profiles      = profiles,
 	}, true
@@ -272,6 +277,7 @@ physics_asset_doc_generate_from_skeleton :: proc(
 		})
 	}
 	for shape in asset.shapes do append(&doc.shapes, shape)
+	for point in asset.points do append(&doc.points, point)
 	for constraint in asset.constraints do append(&doc.constraints, constraint)
 	for profile in asset.profiles {
 		append(&doc.profiles, Physics_Asset_Profile_Doc {
@@ -464,6 +470,45 @@ physics_asset_doc_set_shape_hitbox :: proc(doc: ^Physics_Asset_Doc, shape_index:
 	} else {
 		shape.flags &= ~formats.BPHYS_SHAPE_FLAG_QUERY_ONLY
 	}
+	return true
+}
+
+physics_asset_doc_edit_body :: proc(
+	doc: ^Physics_Asset_Doc,
+	body_index: int,
+	body_type: u8,
+	mass, gravity_scale, linear_damping, angular_damping: f32,
+) -> bool {
+	if doc == nil || body_index < 0 || body_index >= len(doc.bodies) do return false
+	if body_type > formats.BPHYS_BODY_TYPE_DYNAMIC do return false
+	body := &doc.bodies[body_index]
+	body.body_type = body_type
+	body.mass = max(mass, f32(0.01))
+	body.gravity_scale = gravity_scale
+	body.linear_damping = max(linear_damping, f32(0))
+	body.angular_damping = max(angular_damping, f32(0))
+	return true
+}
+
+physics_asset_doc_edit_shape :: proc(
+	doc: ^Physics_Asset_Doc,
+	shape_index: int,
+	updated: formats.BPHYS_Shape,
+) -> bool {
+	if doc == nil || shape_index < 0 || shape_index >= len(doc.shapes) do return false
+	if updated.type > formats.BPHYS_SHAPE_COMPOUND do return false
+	value := updated
+	old := doc.shapes[shape_index]
+	if value.type == old.type && old.type == formats.BPHYS_SHAPE_CONVEX &&
+	   value.point_count == 0 {
+		value.point_offset = old.point_offset
+		value.point_count = old.point_count
+	}
+	if value.type != formats.BPHYS_SHAPE_CONVEX {
+		value.point_offset = 0
+		value.point_count = 0
+	}
+	doc.shapes[shape_index] = value
 	return true
 }
 
