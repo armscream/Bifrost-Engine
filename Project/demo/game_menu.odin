@@ -103,11 +103,16 @@ project_game_menu_tick :: proc() {
 	project_game_menu_ensure_layer()
 	if st.layer == Core.HUD_LAYER_INVALID do return
 
-	stats: Core.Renderer_Stats
 	vw, vh := f32(800), f32(600)
-	if Core.engine_renderer_stats(&stats) && stats.viewport_w > 0 && stats.viewport_h > 0 {
-		vw = stats.viewport_w
-		vh = stats.viewport_h
+	if w, h, ok := Core.engine_hud_window_size(); ok {
+		vw = w
+		vh = h
+	} else {
+		stats: Core.Renderer_Stats
+		if Core.engine_renderer_stats(&stats) && stats.viewport_w > 0 && stats.viewport_h > 0 {
+			vw = stats.viewport_w
+			vh = stats.viewport_h
+		}
 	}
 	mx, my := Core.engine_input_mouse_position()
 	down := Core.engine_input_mouse_button_down(0)

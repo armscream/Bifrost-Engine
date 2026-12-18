@@ -39,9 +39,20 @@ Input_Key :: enum u32 {
 	LeftControl = 224,
 	LeftShift   = 225,
 	LeftAlt     = 226,
+	LeftBracket = 47,
+	RightBracket = 48,
+	Comma       = 54,
+	Period      = 55,
 	// Letter keys the sample editor camera uses. Values are SDL scancodes.
 	L          = 15,
 	R          = 21,
+	G          = 10,
+	M          = 16,
+	N          = 17,
+	P          = 19,
+	T          = 23,
+	V          = 25,
+	Z          = 29,
 }
 
 Input_Service_ABI :: struct {

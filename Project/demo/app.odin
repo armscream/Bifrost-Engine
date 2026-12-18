@@ -28,6 +28,7 @@ on_init :: proc() {
 		project_demo_input_init()
 		project_demo_hud_init()
 		project_demo_map_init()
+		project_nvg_overlay_init()
 		project_main_menu_init()
 		project_game_menu_init()
 
@@ -66,7 +67,15 @@ on_init :: proc() {
 		) {
 			log.warn("[Project] failed to register Project.GameMenu")
 		}
+		if !Core.engine_register_system(
+			"Project.NVGOverlay",
+			project_nvg_overlay_system,
+			Core.System_Info{stage = .PreRender, domain = .Game},
+		) {
+			log.warn("[Project] failed to register Project.NVGOverlay")
+		}
 		_ = Core.engine_register_system_dependency("BF_Input.Update", "Project.PlayerInput")
+		_ = Core.engine_register_system_dependency("BF_Input.Update", "Project.NVGOverlay")
 		when !Core.RUN_HEADLESS {
 			_ = Core.engine_register_system_dependency("Project.DemoHUD", "BF_UI.Frame")
 			_ = Core.engine_register_system_dependency("Project.MainMenu", "BF_UI.Frame")
@@ -106,6 +115,7 @@ on_shutdown :: proc() {
 		project_demo_map_shutdown()
 		project_game_menu_shutdown()
 		project_main_menu_shutdown()
+		project_nvg_overlay_shutdown()
 		project_demo_shutdown()
 		project_demo_hud_shutdown()
 	}

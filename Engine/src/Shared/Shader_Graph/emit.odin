@@ -647,6 +647,7 @@ emit_fragment :: proc(m: ^Material, allocator := context.allocator) -> string {
 	fmt.sbprintln(&out, "layout(location = 1) in vec3 v_world;")
 	fmt.sbprintln(&out, "layout(location = 2) in vec3 v_normal;")
 	fmt.sbprintln(&out, "layout(location = 0) out vec4 out_colour;")
+	fmt.sbprintln(&out, "layout(location = 1) out vec4 out_temperature;")
 	fmt.sbprintln(&out, "uniform float bf_time;")
 
 	if m != nil {
@@ -673,6 +674,7 @@ emit_fragment :: proc(m: ^Material, allocator := context.allocator) -> string {
 	fmt.sbprintln(&out, "void main() {")
 	base := "vec3(0.8)"
 	alpha := "1.0"
+	temperature := "0.34"
 	if m != nil {
 		if m.surface.base_colour != nil {
 			base = vec3_of(m.surface.base_colour, &expr, samplers, false, &ec)
@@ -680,12 +682,17 @@ emit_fragment :: proc(m: ^Material, allocator := context.allocator) -> string {
 		if m.surface.opacity != nil {
 			alpha = gen(&expr, m.surface.opacity, samplers, false, &ec)
 		}
+		if m.surface.temperature != nil {
+			temperature = float_of(m.surface.temperature, &expr, samplers, false, "0.34", &ec)
+		}
 	}
 	stmts := strings.to_string(ec.statements)
 	if len(stmts) > 0 do strings.write_string(&out, stmts)
 	fmt.sbprintf(&out, "    vec3 bf_base = %s;\n", base)
 	fmt.sbprintf(&out, "    float bf_alpha = %s;\n", alpha)
+	fmt.sbprintf(&out, "    float bf_temperature = clamp(%s, 0.0, 1.0);\n", temperature)
 	fmt.sbprintln(&out, "    out_colour = vec4(bf_base, bf_alpha);")
+	fmt.sbprintln(&out, "    out_temperature = vec4(vec3(bf_temperature), 1.0);")
 	fmt.sbprintln(&out, "}")
 	return strings.to_string(out)
 }
@@ -1108,6 +1115,8 @@ emit_terrain_fragment :: proc(m: ^Material, allocator := context.allocator) -> s
 
 	fmt.sbprintln(&out, "    vec3 bf_eye = vec3(pc.eye_xy, pc.eye_z);")
 	fmt.sbprintln(&out, "    vec3 bf_L = pc.material1.yzw;")
+	fmt.sbprintln(&out, "    float bf_light_scale = uintBitsToFloat(pc.pad2.y);")
+	fmt.sbprintln(&out, "    if (!(bf_light_scale > 0.0)) bf_light_scale = 1.0;")
 	fmt.sbprintln(&out, "    float bf_L_len = length(bf_L);")
 	fmt.sbprintln(&out, "    bf_L = bf_L_len > 1e-5 ? bf_L / bf_L_len : vec3(0.0, 1.0, 0.0);")
 	fmt.sbprintln(&out, "    vec3 bf_V = normalize(bf_eye - v_world);")
@@ -1136,10 +1145,10 @@ emit_terrain_fragment :: proc(m: ^Material, allocator := context.allocator) -> s
 	fmt.sbprintln(&out, "    vec3 bf_F0 = mix(vec3(0.04), bf_base, bf_metallic);")
 	fmt.sbprintln(&out, "    vec3 bf_F = bf_F0 + (1.0 - bf_F0) * pow(1.0 - max(dot(bf_H, bf_V), 0.0), 5.0);")
 	fmt.sbprintln(&out, "    vec3 bf_spec = (bf_D * bf_G) * bf_F / (4.0 * bf_ndl * bf_ndv + 1e-4) * bf_ndl;")
-	fmt.sbprintln(&out, "    bf_spec *= bf_specular * 2.0;")
+	fmt.sbprintln(&out, "    bf_spec *= bf_specular * 2.0 * bf_light_scale;")
 
-	fmt.sbprintln(&out, "    vec3 bf_diffuse = bf_base * (1.0 - bf_metallic) * bf_ndl * bf_ao;")
-	fmt.sbprintln(&out, "    vec3 bf_ambient = bf_base * bf_ao * 0.12;")
+	fmt.sbprintln(&out, "    vec3 bf_diffuse = bf_base * (1.0 - bf_metallic) * bf_ndl * bf_ao * bf_light_scale;")
+	fmt.sbprintln(&out, "    vec3 bf_ambient = bf_base * bf_ao * 0.12 * bf_light_scale;")
 	fmt.sbprintln(&out, "    vec3 bf_colour = bf_diffuse + bf_spec + bf_ambient + bf_emissive;")
 	fmt.sbprintln(&out, "    if (bf_dbg == 19u && pc.terrain.splat_info.z > 0.0) {")
 	fmt.sbprintln(&out, "        float bf_sid = bf_splat_id(v_world.xz);")
@@ -1158,6 +1167,58 @@ emit_terrain_fragment :: proc(m: ^Material, allocator := context.allocator) -> s
 	fmt.sbprintln(&out, "        }")
 	fmt.sbprintln(&out, "    }")
 	fmt.sbprintln(&out, "    out_colour = vec4(bf_colour, bf_alpha);")
+	fmt.sbprintln(&out, "}")
+	return strings.to_string(out)
+}
+
+// emit_terrain_thermal_fragment emits the temperature-only sibling of the
+// terrain surface fragment. It shares the Terrain.vert interface and the same
+// bounds/alpha-test clipping, but writes the authored Temperature channel to
+// the R16 thermal G-buffer instead of shading the surface.
+emit_terrain_thermal_fragment :: proc(m: ^Material, allocator := context.allocator) -> string {
+	out := strings.builder_make(allocator)
+	expr := strings.builder_make(context.temp_allocator)
+	samplers := m != nil ? m.samplers : nil
+	ec := emit_ctx_make()
+
+	info := emit_terrain_prologue(&out, m, true)
+	needs_bindless := info.needs_bindless
+	has_pom := info.has_pom
+
+	fmt.sbprintln(&out, "void main() {")
+	fmt.sbprintln(&out, "    vec4 bf_bounds = pc.terrain.bounds;")
+	fmt.sbprintln(&out, "    if (v_world.x < bf_bounds.x || v_world.z < bf_bounds.y || v_world.x > bf_bounds.z || v_world.z > bf_bounds.w) discard;")
+	if has_pom {
+		fmt.sbprintln(&out, "    vec2 bf_uv = bf_pom(v_uv, vec3(pc.eye_xy, pc.eye_z), v_world);")
+		fmt.sbprintln(&out, "    bf_uv_dx = dFdx(v_uv);")
+		fmt.sbprintln(&out, "    bf_uv_dy = dFdy(v_uv);")
+	} else {
+		fmt.sbprintln(&out, "    vec2 bf_uv = v_uv;")
+	}
+
+	temperature := "0.34"
+	if m != nil && m.surface.temperature != nil {
+		temperature = float_of(m.surface.temperature, &expr, samplers, needs_bindless, "0.34", &ec)
+	}
+	opacity_mask := "1.0"
+	if m != nil && .Alpha_Test in m.features && m.surface.opacity_mask != nil {
+		opacity_mask = float_of(m.surface.opacity_mask, &expr, samplers, needs_bindless, "1.0", &ec)
+	}
+	if has_pom {
+		temperature = pom_rewrite(temperature)
+		opacity_mask = pom_rewrite(opacity_mask)
+	}
+	stmts := strings.to_string(ec.statements)
+	if len(stmts) > 0 {
+		if has_pom do stmts = pom_rewrite(stmts)
+		strings.write_string(&out, stmts)
+	}
+	if m != nil && .Alpha_Test in m.features {
+		cutoff := m.alpha_cutoff > 0 ? m.alpha_cutoff : 0.5
+		fmt.sbprintf(&out, "    if (%s < %.6g) discard;\n", opacity_mask, f64(cutoff))
+	}
+	fmt.sbprintf(&out, "    float bf_temperature = clamp(%s, 0.0, 1.0);\n", temperature)
+	fmt.sbprintln(&out, "    out_colour = vec4(vec3(bf_temperature), 1.0);")
 	fmt.sbprintln(&out, "}")
 	return strings.to_string(out)
 }
@@ -1214,7 +1275,7 @@ uses_op :: proc(s: Surface, op: Op) -> bool {
 		expr_has(s.specular, op) || expr_has(s.roughness, op) ||
 		expr_has(s.anisotropy, op) || expr_has(s.pom, op) ||
 		expr_has(s.emissive, op) || expr_has(s.opacity, op) ||
-		expr_has(s.opacity_mask, op)
+		expr_has(s.opacity_mask, op) || expr_has(s.temperature, op)
 }
 
 @(private = "file")

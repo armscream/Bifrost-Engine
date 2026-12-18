@@ -26,15 +26,37 @@ PROJECT_MENU_UI := Demo_Menu_UI_State{
 	graphics_dropdown = -1,
 }
 
+Demo_Lens_Side :: enum u8 {
+	Left,
+	Middle,
+	Right,
+}
+
 Demo_Demo_Options :: struct {
 	show_controls_hint: bool,
 	show_health_bars:   bool,
+	scope_zoom:         f32,
+	field_of_view:      f32,
+	scope_side:         Demo_Lens_Side,
+	lens_radius:        f32,
 }
 
 PROJECT_DEMO_OPTIONS := Demo_Demo_Options{
 	show_controls_hint = true,
 	show_health_bars   = true,
+	scope_zoom         = SCOPE_MAGNIFICATION,
+	field_of_view      = 60.0,
+	scope_side         = .Middle,
+	lens_radius        = SCOPE_LENS_RADIUS,
 }
+
+DEMO_OPTIONS_ZOOM_STEP :: f32(0.5)
+DEMO_OPTIONS_FOV_MIN :: f32(30.0)
+DEMO_OPTIONS_FOV_MAX :: f32(120.0)
+DEMO_OPTIONS_FOV_STEP :: f32(5.0)
+DEMO_OPTIONS_LENS_RADIUS_MIN :: f32(0.10)
+DEMO_OPTIONS_LENS_RADIUS_MAX :: f32(0.40)
+DEMO_OPTIONS_LENS_RADIUS_STEP :: f32(0.01)
 
 project_ui_text_width :: proc(text: string, size: f32) -> f32 {
 	return f32(len(text)) * size * 0.6
@@ -53,7 +75,7 @@ project_ui_button_rect :: proc(
 
 project_ui_overlay_panel_rect :: proc(vw, vh: f32) -> Demo_Menu_Rect {
 	width := min(f32(560), max(vw - 40, f32(300)))
-	height := min(f32(520), max(vh - 96, f32(300)))
+	height := min(f32(600), max(vh - 96, f32(300)))
 	return Demo_Menu_Rect{(vw - width) * 0.5, 56, width, height}
 }
 
@@ -163,16 +185,34 @@ project_ui_draw_controls_panel :: proc(
 	mx, my: f32,
 	clicked: bool,
 ) {
-	row_h := f32(30)
-	gap := f32(4)
+	opt_row_h := f32(28)
+	opt_gap := f32(6)
+	row_h := f32(26)
+	gap := f32(3)
 	y := panel.y + 56
 	row_w := panel.w - 40
+	click_options := clicked && len(PROJECT_MENU_UI.rebind_action) == 0
+	side_row := Demo_Menu_Rect{panel.x + 20, y, row_w, opt_row_h}
+	if side, changed := project_ui_side_row(layer, side_row, "Lens Side", PROJECT_DEMO_OPTIONS.scope_side, mx, my, click_options); changed {
+		PROJECT_DEMO_OPTIONS.scope_side = side
+	}
+	y += opt_row_h + opt_gap
+	radius_row := Demo_Menu_Rect{panel.x + 20, y, row_w, opt_row_h}
+	radius_text := fmt.tprintf("%.2f", PROJECT_DEMO_OPTIONS.lens_radius)
+	if dir := project_ui_number_row(layer, radius_row, "Lens Radius", radius_text, mx, my, click_options); dir != 0 {
+		PROJECT_DEMO_OPTIONS.lens_radius = clamp(
+			PROJECT_DEMO_OPTIONS.lens_radius + f32(dir) * DEMO_OPTIONS_LENS_RADIUS_STEP,
+			DEMO_OPTIONS_LENS_RADIUS_MIN,
+			DEMO_OPTIONS_LENS_RADIUS_MAX,
+		)
+	}
+	y += opt_row_h + 10
 	for action in DEMO_INPUT_BINDABLE_ACTIONS {
 		if y + row_h > panel.y + panel.h - 84 do break
 		row := Demo_Menu_Rect{panel.x + 20, y, row_w, row_h}
 		hovered := project_main_menu_rect_contains(row, mx, my)
 		project_ui_rect(layer, row, hovered ? [4]f32{0.11, 0.17, 0.27, 1.0} : [4]f32{0.08, 0.12, 0.19, 1.0})
-		project_ui_text(layer, project_demo_input_action_label(action), row.x + 12, row.y + 6, 14, {0.90, 0.94, 0.98, 1.0})
+		project_ui_text(layer, project_demo_input_action_label(action), row.x + 12, row.y + 5, 13, {0.90, 0.94, 0.98, 1.0})
 
 		key_rect := Demo_Menu_Rect{row.x + row.w - 156, row.y + 2, 144, row.h - 4}
 		capturing := PROJECT_MENU_UI.rebind_action == action
@@ -191,8 +231,8 @@ project_ui_draw_controls_panel :: proc(
 				key_text = project_input_key_name(scancode)
 			}
 		}
-		key_w := project_ui_text_width(key_text, 13)
-		project_ui_text(layer, key_text, key_rect.x + (key_rect.w - key_w) * 0.5, key_rect.y + 6, 13, {0.94, 0.97, 1.0, 1.0})
+		key_w := project_ui_text_width(key_text, 12)
+		project_ui_text(layer, key_text, key_rect.x + (key_rect.w - key_w) * 0.5, key_rect.y + 5, 12, {0.94, 0.97, 1.0, 1.0})
 
 		if clicked && len(PROJECT_MENU_UI.rebind_action) == 0 && hovered {
 			PROJECT_MENU_UI.rebind_action = action
@@ -208,6 +248,35 @@ project_ui_draw_controls_panel :: proc(
 		{0.62, 0.68, 0.76, 1.0},
 		.Top_Center,
 	)
+}
+
+@(private = "file")
+project_ui_side_row :: proc(
+	layer: Core.HUD_Layer_Handle,
+	row: Demo_Menu_Rect,
+	label: string,
+	value: Demo_Lens_Side,
+	mx, my: f32,
+	clicked: bool,
+) -> (Demo_Lens_Side, bool) {
+	hovered := project_main_menu_rect_contains(row, mx, my)
+	project_ui_rect(layer, row, hovered ? [4]f32{0.11, 0.17, 0.27, 1.0} : [4]f32{0.08, 0.12, 0.19, 1.0})
+	project_ui_text(layer, label, row.x + 12, row.y + 5, 15, {0.90, 0.94, 0.98, 1.0})
+	labels := [3]string{"LEFT", "MIDDLE", "RIGHT"}
+	sides := [3]Demo_Lens_Side{.Left, .Middle, .Right}
+	button_w := f32(68)
+	button_gap := f32(4)
+	total_w := button_w * 3 + button_gap * 2
+	start_x := row.x + row.w - 12 - total_w
+	for text, i in labels {
+		rect := Demo_Menu_Rect{start_x + f32(i) * (button_w + button_gap), row.y + 3, button_w, row.h - 6}
+		hover := project_main_menu_rect_contains(rect, mx, my)
+		project_ui_draw_button(layer, rect, text, hover, true, sides[i] == value, 12)
+		if clicked && hover {
+			return sides[i], true
+		}
+	}
+	return value, false
 }
 
 @(private = "file")
@@ -229,6 +298,33 @@ project_ui_toggle_row :: proc(
 }
 
 @(private = "file")
+project_ui_number_row :: proc(
+	layer: Core.HUD_Layer_Handle,
+	row: Demo_Menu_Rect,
+	label: string,
+	value_text: string,
+	mx, my: f32,
+	clicked: bool,
+) -> int {
+	hovered := project_main_menu_rect_contains(row, mx, my)
+	project_ui_rect(layer, row, hovered ? [4]f32{0.11, 0.17, 0.27, 1.0} : [4]f32{0.08, 0.12, 0.19, 1.0})
+	project_ui_text(layer, label, row.x + 12, row.y + 7, 15, {0.90, 0.94, 0.98, 1.0})
+	value_w := project_ui_text_width(value_text, 14)
+	project_ui_text(layer, value_text, row.x + row.w - 82 - value_w, row.y + 8, 14, {0.56, 0.82, 1.0, 1.0})
+	minus_rect := Demo_Menu_Rect{row.x + row.w - 74, row.y + 4, 22, row.h - 8}
+	plus_rect := Demo_Menu_Rect{row.x + row.w - 46, row.y + 4, 22, row.h - 8}
+	minus_hover := project_main_menu_rect_contains(minus_rect, mx, my)
+	plus_hover := project_main_menu_rect_contains(plus_rect, mx, my)
+	project_ui_draw_button(layer, minus_rect, "-", minus_hover, true)
+	project_ui_draw_button(layer, plus_rect, "+", plus_hover, true)
+	if clicked {
+		if minus_hover do return -1
+		if plus_hover do return 1
+	}
+	return 0
+}
+
+@(private = "file")
 project_ui_draw_options_panel :: proc(
 	layer: Core.HUD_Layer_Handle,
 	panel: Demo_Menu_Rect,
@@ -246,6 +342,26 @@ project_ui_draw_options_panel :: proc(
 	row = Demo_Menu_Rect{panel.x + 24, y, row_w, row_h}
 	if project_ui_toggle_row(layer, row, "Health Bars", PROJECT_DEMO_OPTIONS.show_health_bars, mx, my, clicked) {
 		PROJECT_DEMO_OPTIONS.show_health_bars = !PROJECT_DEMO_OPTIONS.show_health_bars
+	}
+	y += row_h + 8
+	row = Demo_Menu_Rect{panel.x + 24, y, row_w, row_h}
+	zoom_text := fmt.tprintf("%.1fx", PROJECT_DEMO_OPTIONS.scope_zoom)
+	if dir := project_ui_number_row(layer, row, "Scope Zoom", zoom_text, mx, my, clicked); dir != 0 {
+		PROJECT_DEMO_OPTIONS.scope_zoom = clamp(
+			PROJECT_DEMO_OPTIONS.scope_zoom + f32(dir) * DEMO_OPTIONS_ZOOM_STEP,
+			SCOPE_ZOOM_MIN,
+			SCOPE_ZOOM_MAX,
+		)
+	}
+	y += row_h + 8
+	row = Demo_Menu_Rect{panel.x + 24, y, row_w, row_h}
+	fov_text := fmt.tprintf("%.0f deg", PROJECT_DEMO_OPTIONS.field_of_view)
+	if dir := project_ui_number_row(layer, row, "Field of View", fov_text, mx, my, clicked); dir != 0 {
+		PROJECT_DEMO_OPTIONS.field_of_view = clamp(
+			PROJECT_DEMO_OPTIONS.field_of_view + f32(dir) * DEMO_OPTIONS_FOV_STEP,
+			DEMO_OPTIONS_FOV_MIN,
+			DEMO_OPTIONS_FOV_MAX,
+		)
 	}
 }
 

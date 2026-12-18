@@ -17,7 +17,7 @@ import "base:runtime"
 BMAT_MAGIC :: [4]u8{'B', 'M', 'A', 'T'}
 
 BMAT_VERSION_MAJOR :: u32(1)
-BMAT_VERSION_MINOR :: u32(0)
+BMAT_VERSION_MINOR :: u32(1)
 BMAT_VERSION_PATCH :: u32(0)
 
 BMAT_VERSION :: u32(
@@ -34,7 +34,10 @@ BMAT_SLOT_NORMAL             :: 1
 BMAT_SLOT_METALLIC_ROUGHNESS :: 2
 BMAT_SLOT_EMISSIVE           :: 3
 BMAT_SLOT_OCCLUSION          :: 4
-BMAT_SLOT_COUNT              :: 5
+BMAT_SLOT_THERMAL_MASK       :: 5
+BMAT_SLOT_COUNT              :: 6
+BMAT_SLOT_COUNT_V1           :: 5
+
 
 BMAT_SECTION_NONE      :: u32(0)
 BMAT_SECTION_STRINGS   :: u32(1)
@@ -48,6 +51,24 @@ BMAT_Header_Info :: struct #packed {
 	material_count: u32,
 	async_load:     u32,
 	reserved:       u64,
+}
+
+// BMAT_Material_V1 is the pre-thermal-mask on-disk record (five texture slots).
+// The reader accepts both sizes and expands V1 records with an empty mask slot.
+BMAT_Material_V1 :: struct #packed {
+	name_offset:         u32,
+	texture_sources:     [BMAT_SLOT_COUNT_V1]u32,
+	base_color_factor:   [4]f32,
+	emissive_factor:     [3]f32,
+	emissive_strength:   f32,
+	metallic_factor:     f32,
+	roughness_factor:    f32,
+	occlusion_strength:  f32,
+	double_sided:        u32,
+	transparent:         u32,
+	alpha_tested:        u32,
+	async_load:          u32,
+	alpha_to_coverage:   u32,
 }
 
 BMAT_Material :: struct #packed {
@@ -96,11 +117,15 @@ bmat_view_parse :: proc(
 	}
 
 	material_bytes := container_section(&container, BMAT_SECTION_MATERIALS)
-	if len(material_bytes) % size_of(BMAT_Material) != 0 {
+	new_count := len(material_bytes) / size_of(BMAT_Material) if len(material_bytes) % size_of(BMAT_Material) == 0 else -1
+	old_count := len(material_bytes) / size_of(BMAT_Material_V1) if len(material_bytes) % size_of(BMAT_Material_V1) == 0 else -1
+	if new_count < 0 && old_count < 0 {
 		bmat_view_destroy(&view)
 		return {}, false
 	}
-	count := len(material_bytes) / size_of(BMAT_Material)
+	// Prefer the current record size; an old baked file still loads with V1
+	// defaults (no thermal mask).
+	count := new_count >= 0 ? new_count : old_count
 	if view.header.material_count != 0 && int(view.header.material_count) != count {
 		bmat_view_destroy(&view)
 		return {}, false
@@ -109,7 +134,29 @@ bmat_view_parse :: proc(
 	view.strings = container_section(&container, BMAT_SECTION_STRINGS)
 	view.materials = make([]BMAT_Material, count, allocator)
 	if count > 0 {
-		runtime.mem_copy(raw_data(view.materials), raw_data(material_bytes), len(material_bytes))
+		if new_count >= 0 {
+			runtime.mem_copy(raw_data(view.materials), raw_data(material_bytes), len(material_bytes))
+		} else {
+			old := cast([^]BMAT_Material_V1)raw_data(material_bytes)
+			for i in 0 ..< count {
+				src := old[i]
+				dst := &view.materials[i]
+				dst.name_offset = src.name_offset
+				for s in 0 ..< BMAT_SLOT_COUNT_V1 do dst.texture_sources[s] = src.texture_sources[s]
+				dst.texture_sources[BMAT_SLOT_THERMAL_MASK] = 0
+				dst.base_color_factor = src.base_color_factor
+				dst.emissive_factor = src.emissive_factor
+				dst.emissive_strength = src.emissive_strength
+				dst.metallic_factor = src.metallic_factor
+				dst.roughness_factor = src.roughness_factor
+				dst.occlusion_strength = src.occlusion_strength
+				dst.double_sided = src.double_sided
+				dst.transparent = src.transparent
+				dst.alpha_tested = src.alpha_tested
+				dst.async_load = src.async_load
+				dst.alpha_to_coverage = src.alpha_to_coverage
+			}
+		}
 	}
 	return view, true
 }

@@ -7,7 +7,7 @@ package demo
 import Core "../../Engine/src/Core"
 import mth "../../Engine/src/Core/BF_Math"
 
-DEMO_HUD_HINT :: "WASD Move  •  SPACE Jump  •  CTRL Strafe Mode  •  ALT Free-look  •  TAB Camera  •  Y Character  •  MMB Orbit / Wheel Zoom (Third Person)  •  Mouse Look (First Person)"
+DEMO_HUD_HINT :: "WASD Move  •  SPACE Jump  •  CTRL Strafe Mode  •  ALT Free-look  •  TAB Camera  •  Y Character  •  N NVG / Z Scope / G Guard / T Preset / V Tube / P Polarity / [ ] Gain / < > Focus  •  ESC Menu  •  MMB Orbit / Wheel Zoom (Third Person)  •  Mouse Look (First Person)"
 DEMO_HEALTH_BAR_WIDTH :: f32(60)
 DEMO_HEALTH_BAR_HEIGHT :: f32(8)
 DEMO_HEALTH_BAR_HEAD_OFFSET :: f32(2.05)
@@ -125,11 +125,16 @@ project_demo_hud_system :: proc(_raw: rawptr) {
 	if PROJECT_MAIN_MENU.active do return
 	if PROJECT_GAME_MENU.active do return
 
-	stats: Core.Renderer_Stats
 	vw, vh := f32(800), f32(600)
-	if Core.engine_renderer_stats(&stats) && stats.viewport_w > 0 && stats.viewport_h > 0 {
-		vw = stats.viewport_w
-		vh = stats.viewport_h
+	if w, h, ok := Core.engine_hud_window_size(); ok {
+		vw = w
+		vh = h
+	} else {
+		stats: Core.Renderer_Stats
+		if Core.engine_renderer_stats(&stats) && stats.viewport_w > 0 && stats.viewport_h > 0 {
+			vw = stats.viewport_w
+			vh = stats.viewport_h
+		}
 	}
 	project_demo_hud_draw_health_bars(st.layer, vw, vh)
 

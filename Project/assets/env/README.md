@@ -1,16 +1,19 @@
 # Environment HDR
 
-Drop an equirectangular HDRI in this folder and the traditional shading pass
-uses it for image-based lighting. The engine picks the first `*.hdr` or `*.exr`
-it finds and bakes it into a 256² × 6 cubemap with a box-filtered mip chain at
-startup. The current file is `citrus_orchard_road_puresky_4k.exr`.
+Drop equirectangular HDRI files in this folder. Each `.bmap` level can store
+its own environment HDR source (the ENVIRONMENT section) and the active level's
+source is baked into a 256² × 6 cubemap with a box-filtered mip chain at
+runtime. A level with an empty source falls back to the project's
+`renderer_settings.environment_hdr`.
 
 Resolution order:
 
 1. `BF_ENV_HDR=<path>` environment variable.
-2. First `*.hdr` / `*.exr` in `assets/env`, `bin/Debug/assets/env`,
+2. The active level's environment source.
+3. The project's `renderer_settings.environment_hdr` fallback.
+4. First `*.hdr` / `*.exr` in `assets/env`, `bin/Debug/assets/env`,
    `import/env`, `bin/Debug/import/env`, `assets`, or `import`.
-3. Procedural overcast-sky fallback.
+5. Procedural overcast-sky fallback.
 
 Supported formats:
 

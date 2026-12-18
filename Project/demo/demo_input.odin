@@ -33,6 +33,16 @@ DEMO_INPUT_DEFAULT_BINDINGS := [?]Demo_Input_Binding {
 	{"Player.ToggleOrientation", u32(Core.Input_Key.LeftControl), false},
 	{"Player.ToggleFreeLook", u32(Core.Input_Key.LeftAlt), false},
 	{"Camera.NextView", u32(Core.Input_Key.Tab), false},
+	{"Player.ToggleNVG", u32(Core.Input_Key.N), false},
+	{"Player.ToggleGammaGuard", u32(Core.Input_Key.G), false},
+	{"Player.CycleNVGTube", u32(Core.Input_Key.V), false},
+	{"Player.CycleNVGPreset", u32(Core.Input_Key.T), false},
+	{"Player.ToggleThermalPolarity", u32(Core.Input_Key.P), false},
+	{"Player.ToggleScope", u32(Core.Input_Key.Z), false},
+	{"Player.NVGGainDown", u32(Core.Input_Key.LeftBracket), false},
+	{"Player.NVGGainUp", u32(Core.Input_Key.RightBracket), false},
+	{"Player.NVGFocusDown", u32(Core.Input_Key.Comma), false},
+	{"Player.NVGFocusUp", u32(Core.Input_Key.Period), false},
 	{"Map.TravelCCdemo", u32(Core.Input_Key.F5), true},
 	{"Map.TravelTerrainTest", u32(Core.Input_Key.F6), true},
 }
@@ -47,6 +57,16 @@ DEMO_INPUT_BINDABLE_ACTIONS :: []string {
 	"Player.ToggleOrientation",
 	"Player.ToggleFreeLook",
 	"Camera.NextView",
+	"Player.ToggleNVG",
+	"Player.ToggleGammaGuard",
+	"Player.CycleNVGTube",
+	"Player.CycleNVGPreset",
+	"Player.ToggleThermalPolarity",
+	"Player.ToggleScope",
+	"Player.NVGGainDown",
+	"Player.NVGGainUp",
+	"Player.NVGFocusDown",
+	"Player.NVGFocusUp",
 	"Map.TravelCCdemo",
 	"Map.TravelTerrainTest",
 }
@@ -104,6 +124,16 @@ project_demo_input_init :: proc() {
 	demo_input_register_action("Player.ToggleOrientation", .Bool)
 	demo_input_register_action("Player.ToggleFreeLook", .Bool)
 	demo_input_register_action("Camera.NextView", .Bool)
+	demo_input_register_action("Player.ToggleNVG", .Bool)
+	demo_input_register_action("Player.ToggleGammaGuard", .Bool)
+	demo_input_register_action("Player.CycleNVGTube", .Bool)
+	demo_input_register_action("Player.CycleNVGPreset", .Bool)
+	demo_input_register_action("Player.ToggleThermalPolarity", .Bool)
+	demo_input_register_action("Player.ToggleScope", .Bool)
+	demo_input_register_action("Player.NVGGainDown", .Bool)
+	demo_input_register_action("Player.NVGGainUp", .Bool)
+	demo_input_register_action("Player.NVGFocusDown", .Bool)
+	demo_input_register_action("Player.NVGFocusUp", .Bool)
 	demo_input_register_action("Camera.Orbit", .Bool)
 	demo_input_register_action("Camera.Zoom", .Float)
 	demo_input_register_action("Camera.Look", .Vec2)
@@ -214,6 +244,10 @@ project_input_key_name :: proc(scancode: u32) -> string {
 	case u32(Core.Input_Key.LeftControl): return "Left Control"
 	case u32(Core.Input_Key.LeftShift): return "Left Shift"
 	case u32(Core.Input_Key.LeftAlt): return "Left Alt"
+	case u32(Core.Input_Key.LeftBracket): return "["
+	case u32(Core.Input_Key.RightBracket): return "]"
+	case u32(Core.Input_Key.Comma): return "<"
+	case u32(Core.Input_Key.Period): return ">"
 	case 0: return "-"
 	}
 	if scancode >= 4 && scancode <= 29 do return DEMO_INPUT_KEY_LETTERS[scancode - 4]
@@ -232,6 +266,16 @@ project_demo_input_action_label :: proc(action: string) -> string {
 	case "Player.ToggleOrientation": return "Toggle Strafe Mode"
 	case "Player.ToggleFreeLook": return "Toggle Free-look (First Person)"
 	case "Camera.NextView": return "Next Camera"
+	case "Player.ToggleNVG": return "Toggle NVG Overlay"
+	case "Player.ToggleGammaGuard": return "Toggle Gamma Guard"
+	case "Player.CycleNVGTube": return "Cycle NVG Tube"
+	case "Player.CycleNVGPreset": return "Cycle NVG Preset"
+	case "Player.ToggleThermalPolarity": return "Toggle Thermal Polarity"
+	case "Player.ToggleScope": return "Toggle Scope"
+	case "Player.NVGGainDown": return "NVG Gain Down"
+	case "Player.NVGGainUp": return "NVG Gain Up"
+	case "Player.NVGFocusDown": return "Focus Down"
+	case "Player.NVGFocusUp": return "Focus Up"
 	case "Map.TravelCCdemo": return "Travel: CCdemo"
 	case "Map.TravelTerrainTest": return "Travel: Terrain Test"
 	}

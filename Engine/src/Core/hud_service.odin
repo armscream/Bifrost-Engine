@@ -7,7 +7,7 @@
 package Core
 
 HUD_SERVICE_NAME    :: "BF_HUD.Service"
-HUD_SERVICE_VERSION :: u32(1)
+HUD_SERVICE_VERSION :: u32(2)
 
 HUD_Anchor :: enum u32 {
 	Top_Left,
@@ -59,6 +59,8 @@ HUD_Service_ABI :: struct {
 	rect:             proc(instance: rawptr, layer: HUD_Layer_Handle, desc: ^HUD_Rect_Desc) -> bool,
 	available:        proc(instance: rawptr) -> bool,
 	api_version:      u32,
+	// Logical client size in points; matches the coordinate space HUD draws in.
+	window_size:      proc(instance: rawptr, width, height: ^f32) -> bool,
 }
 
 @(private)
@@ -109,4 +111,12 @@ engine_hud_rect :: proc(
 	if svc == nil || svc.rect == nil do return false
 	d := desc
 	return svc.rect(svc.instance, layer, &d)
+}
+
+engine_hud_window_size :: proc() -> (width, height: f32, ok: bool) {
+	svc := hud_service()
+	if svc == nil || svc.window_size == nil do return 0, 0, false
+	w, h: f32
+	if !svc.window_size(svc.instance, &w, &h) || !(w > 0) || !(h > 0) do return 0, 0, false
+	return w, h, true
 }

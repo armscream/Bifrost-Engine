@@ -86,6 +86,7 @@ Texture_Slot :: enum {
 	Metallic_Roughness,
 	Emissive,
 	Occlusion,
+	Thermal_Mask,
 }
 
 SLOT_FILE_SUFFIX := [Texture_Slot]string {
@@ -94,6 +95,7 @@ SLOT_FILE_SUFFIX := [Texture_Slot]string {
 	.Metallic_Roughness = "_metallicRoughness",
 	.Emissive           = "_emissive",
 	.Occlusion          = "_occlusion",
+	.Thermal_Mask       = "_thermalMask",
 }
 
 // ============================================================================

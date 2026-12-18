@@ -1,4 +1,4 @@
-graph version=1 kind="Terrain Material" zoom=0.606308 pan=67.74494,46.751606 grid=1 grid_size=20 grid_major=4 snap=0
+graph version=1 kind="Terrain Material" zoom=0.6404817 pan=69.30875,2.1153605 grid=1 grid_size=20 grid_major=4 snap=0
 meta key="atlas" value="1"
 meta key="virtual" value="1"
 kind name="Terrain Material" description="Terrain material dataflow" execution=0 allowed=""
@@ -73,6 +73,7 @@ port node=3 id=17 name="Y" direction=Input port_kind=data type="float" capacity=
 port node=3 id=18 name="Z" direction=Input port_kind=data type="float" capacity=1 component_of=15 component=2 visible=1 tooltip=""
 port node=3 id=19 name="Opacity" direction=Input port_kind=data type="float" capacity=1 visible=1 tooltip="" default_kind=Float default=1
 port node=3 id=20 name="Opacity Mask" direction=Input port_kind=data type="float" capacity=1 visible=1 tooltip="" default_kind=Float default=1
+port node=3 id=21 name="Temperature" direction=Input port_kind=data type="float" capacity=1 visible=1 tooltip="" default_kind=Float default=0.34
 config node=3 key="spom" kind=Bool value=0 read_only=1
 config node=3 key="POM Depth" kind=Float value=0.04 read_only=0
 config node=3 key="Triplanar" kind=Bool value=0 read_only=0
@@ -89,7 +90,7 @@ port node=4 id=8 name="Z" direction=Output port_kind=data type="float" capacity=
 port node=4 id=9 name="A" direction=Output port_kind=data type="float" capacity=-1 colour=0.6,0.6,0.6,1 visible=1 tooltip=""
 config node=4 key="Texture" kind=String value="textures\\farm_soil_disp_2k.btex" read_only=0
 config node=4 key="virtual" kind=Bool value=1 read_only=1
-node id=5 type="" kind=reroute input_type="" output_type="" title="Node 5" short="" pos=130.30548,275.14273 size=20,20 collapsed=0
+node id=5 type="" kind=reroute input_type="" output_type="" title="" short="" pos=130.30548,275.14273 size=20,20 collapsed=0
 port node=5 id=1 name="Reroute" direction=Both port_kind=data type="" capacity=-1 visible=1 tooltip=""
 wire id=1 from_node=5 from_port=1 to_node=2 to_port=1
 wire id=2 from_node=2 from_port=5 to_node=3 to_port=1

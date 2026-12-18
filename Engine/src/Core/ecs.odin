@@ -128,6 +128,10 @@ ECS_Service_ABI :: struct {
 	set_active_world: proc(world: rawptr) -> rawptr,
 	clone_world:      proc(source: rawptr) -> rawptr,
 	destroy_world:    proc(world: rawptr) -> bool,
+
+	// Runtime-spawned entities need a visible chunk membership before render
+	// extraction can see them.
+	assign_spawn_chunk: proc(entity: Entity_Handle, position: [3]f32) -> bool,
 }
 
 @(private)
@@ -195,6 +199,12 @@ engine_ecs_component_has :: proc(
 field_slice_ptr :: proc(values: []Component_Field_Value) -> [^]Component_Field_Value {
 	if len(values) == 0 do return nil
 	return raw_data(values)
+}
+
+engine_ecs_assign_spawn_chunk :: proc(entity: Entity_Handle, position: [3]f32) -> bool {
+	svc := ecs_service()
+	if svc == nil || svc.assign_spawn_chunk == nil do return false
+	return svc.assign_spawn_chunk(entity, position)
 }
 
 engine_ecs_component_add :: proc(

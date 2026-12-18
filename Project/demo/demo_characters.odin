@@ -50,6 +50,7 @@ project_demo_release_possession :: proc() {
 		st.possessed = Core.ENTITY_HANDLE_INVALID
 	}
 	project_demo_input_deactivate()
+	project_camera_fov_reset()
 	_ = Core.engine_input_set_mouse_capture(false)
 	project_demo_hud_clear()
 }
@@ -77,6 +78,21 @@ project_demo_select_entity :: proc() -> Core.Entity_Handle {
 }
 
 @(private = "file")
+project_demo_prefer_first_person :: proc(entity: Core.Entity_Handle) {
+	controller := Core.engine_controller_local()
+	// FirstPerson is view order 1; ThirdPerson is the possession default.
+	_ = Core.engine_controller_set_view_index(controller, 1)
+	if entity == Core.ENTITY_HANDLE_INVALID do return
+	if !Core.engine_ecs_entity_is_alive(entity) do return
+	// Orient to Camera (1) keeps the first-person camera attached to the body
+	// instead of the free-look mode (0).
+	update := [1]Core.Component_Field_Value {
+		{name = "look_mode", value = Core.component_value_i32(1)},
+	}
+	_ = Core.engine_ecs_component_set(entity, "camera", "FirstPerson", update[:])
+}
+
+@(private = "file")
 project_demo_try_acquire :: proc() -> bool {
 	if PROJECT_MAIN_MENU.active do return false
 	if PROJECT_GAME_MENU.active do return false
@@ -87,6 +103,7 @@ project_demo_try_acquire :: proc() -> bool {
 	entity := project_demo_select_entity()
 	if entity == Core.ENTITY_HANDLE_INVALID do return false
 	if !Core.engine_controller_possess(controller, entity) do return false
+	project_demo_prefer_first_person(entity)
 	_ = Core.engine_controller_set_input_context(controller, PROJECT_DEMO_INPUT.context_handle)
 	st.possessed = entity
 	project_demo_input_activate()
@@ -236,6 +253,7 @@ project_demo_control_tick :: proc() {
 			project_demo_release_possession()
 			return
 		}
+		project_demo_prefer_first_person(next)
 		st.possessed = next
 		_ = Core.engine_controller_set_input_context(controller, PROJECT_DEMO_INPUT.context_handle)
 	}
@@ -249,6 +267,7 @@ project_demo_control_tick :: proc() {
 		project_demo_toggle_free_look(st.possessed)
 	}
 
+	project_camera_apply_fov(st.possessed)
 	project_demo_write_movement(st.possessed)
 }
 

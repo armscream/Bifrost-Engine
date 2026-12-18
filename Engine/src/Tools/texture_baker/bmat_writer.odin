@@ -16,6 +16,7 @@ import "core:fmt"
 import "core:log"
 import "core:mem"
 import "core:os"
+import formats "../../Shared/Asset_Formats"
 
 // BMAT_Material_Input is the baker-side material record: scalar
 // params plus human-readable texture sources. The writer converts
@@ -41,7 +42,7 @@ BMAT_Material_Input :: struct {
 // the source GLTF has no PBR scalars.
 BMAT_Material_Input_DEFAULT :: BMAT_Material_Input {
 	name               = "",
-	texture_sources    = [BMAT_SLOT_COUNT]string{"", "", "", "", ""},
+	texture_sources    = [BMAT_SLOT_COUNT]string{"", "", "", "", "", ""},
 	base_color_factor  = [4]f32{1, 1, 1, 1},
 	emissive_factor    = [3]f32{0, 0, 0},
 	emissive_strength  = 1.0,

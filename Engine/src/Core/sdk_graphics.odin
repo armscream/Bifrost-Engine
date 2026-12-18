@@ -49,6 +49,10 @@ Terrain_Quality :: enum u8 {
 // settings menus that predate a loaded terrain.
 TERRAIN_QUALITY_DEFAULT_CHUNK_EDGE :: f32(64.0)
 
+// Environment light multiplier: 1 is the baked environment, 0 blacks the sky
+// and environment lighting out.
+AMBIENT_LIGHT_DEFAULT :: f32(1.0)
+
 // Graphics_Settings is the user-facing graphics configuration: the knobs a
 // game's options menu exposes. The renderer mirrors it into
 // GPU_Runtime_Settings and applies it through the renderer service. Fields
@@ -124,6 +128,11 @@ Graphics_Settings :: struct {
 	// --- READ-ONLY DISPLAY ---
 	// 0 = descriptor sets, 1 = VK_EXT_descriptor_buffer. Informational only.
 	descriptor_backend:   u32,
+
+	// --- ENVIRONMENT ---
+	// Scales the visible sky, environment IBL and the environment-derived key
+	// light. Useful for dark HDRs that read too bright at the calibrated exposure.
+	ambient_light: f32,
 
 	// --- TERRAIN (applied live) ---
 	// Terrain draw distance in metres. The renderer's clipmap keeps level 0 (the

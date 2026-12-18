@@ -166,6 +166,8 @@ Surface :: struct {
 	emissive:       ^Expr,
 	opacity:        ^Expr,
 	opacity_mask:   ^Expr,
+	// Authored thermal signature, normalised 0..1 (0 = ambient/cold, 1 = hot).
+	temperature:    ^Expr,
 }
 
 // Sampler is one texture slot a generated shader binds.

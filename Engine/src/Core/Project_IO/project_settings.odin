@@ -399,6 +399,7 @@ renderer_settings_inline_into :: proc(doc: ^ts.Document, r: Core.Renderer_Settin
 	ts.it_add_string(&t, "vsync", vsync_mode_name(r.vsync))
 	ts.it_add_int(&t, "frame_rate_limit", int(r.frame_rate_limit))
 	ts.it_add_string(&t, "environment_hdr", r.environment_hdr)
+	ts.it_add_float(&t, "ambient_light", f64(r.ambient_light))
 	ts.it_add_string(&t, "exposure_mode", exposure_mode_name(r.exposure_mode))
 	ts.it_add_float(&t, "exposure_ev", f64(r.exposure_ev))
 	ts.it_add_string(&t, "tonemap", tonemap_mode_name(r.tonemap))

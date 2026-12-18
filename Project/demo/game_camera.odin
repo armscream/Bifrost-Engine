@@ -15,6 +15,33 @@ project_camera_next_view :: proc() -> i32 {
 	return Core.engine_controller_next_view(Core.engine_controller_local())
 }
 
+@(private = "file")
+DEMO_FOV_APPLIED_ENTITY: Core.Entity_Handle = Core.ENTITY_HANDLE_INVALID
+@(private = "file")
+DEMO_FOV_APPLIED_RADIANS: f32
+
+project_camera_fov_reset :: proc() {
+	DEMO_FOV_APPLIED_ENTITY = Core.ENTITY_HANDLE_INVALID
+	DEMO_FOV_APPLIED_RADIANS = 0
+}
+
+// Pushes the Options field-of-view setting onto the possessed character's
+// camera components. The ECS camera rig copies fov_y to the live cameras.
+project_camera_apply_fov :: proc(entity: Core.Entity_Handle) {
+	if entity == Core.ENTITY_HANDLE_INVALID do return
+	if !Core.engine_ecs_entity_is_alive(entity) do return
+	degrees := clamp(PROJECT_DEMO_OPTIONS.field_of_view, DEMO_OPTIONS_FOV_MIN, DEMO_OPTIONS_FOV_MAX)
+	radians := degrees * f32(3.141592653589793 / 180.0)
+	if entity == DEMO_FOV_APPLIED_ENTITY && radians == DEMO_FOV_APPLIED_RADIANS do return
+	fields := [1]Core.Component_Field_Value {
+		{name = "fov_y", value = Core.component_value_f32(radians)},
+	}
+	_ = Core.engine_ecs_component_set(entity, "camera", "ThirdPerson", fields[:])
+	_ = Core.engine_ecs_component_set(entity, "camera", "FirstPerson", fields[:])
+	DEMO_FOV_APPLIED_ENTITY = entity
+	DEMO_FOV_APPLIED_RADIANS = radians
+}
+
 project_camera_look_yaw :: proc(entity: Core.Entity_Handle) -> f32 {
 	if entity == Core.ENTITY_HANDLE_INVALID do return 0
 	fields: [8]Core.Component_Field_Value
@@ -81,13 +108,18 @@ project_camera_mouse_ray :: proc(
 
 project_camera_mouse_look_direction :: proc(entity: Core.Entity_Handle) -> (dir: [3]f32, ok: bool) {
 	if entity == Core.ENTITY_HANDLE_INVALID do return
-	stats: Core.Renderer_Stats
-	if !Core.engine_renderer_stats(&stats) do return
+	vw, vh, have_size := Core.engine_hud_window_size()
+	if !have_size {
+		stats: Core.Renderer_Stats
+		if !Core.engine_renderer_stats(&stats) do return
+		vw = stats.viewport_w
+		vh = stats.viewport_h
+	}
 	view_proj_arr: [16]f32
 	if !Core.engine_renderer_view_projection(&view_proj_arr) do return
 	mx, my := Core.engine_input_mouse_position()
 	origin, ray_dir, ray_ok := project_camera_mouse_ray(
-		mth.Mat4(view_proj_arr), mx, my, stats.viewport_w, stats.viewport_h,
+		mth.Mat4(view_proj_arr), mx, my, vw, vh,
 	)
 	if !ray_ok do return
 

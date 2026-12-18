@@ -30,6 +30,7 @@ Renderer_Settings :: struct {
 	asset_upload_budget_ms:    f32,
 
 	environment_hdr: string,
+	ambient_light:   f32,
 
 	exposure_mode:  Exposure_Mode,
 	exposure_ev:    f32,
@@ -180,6 +181,7 @@ DEFAULT_RENDERER_SETTINGS := Renderer_Settings {
 	vsync = .Mailbox,
 	frame_rate_limit = 0,
 	environment_hdr = "",
+	ambient_light  = AMBIENT_LIGHT_DEFAULT,
 	exposure_mode  = .Environment,
 	exposure_ev    = 2.0,
 	tonemap        = .Aces,

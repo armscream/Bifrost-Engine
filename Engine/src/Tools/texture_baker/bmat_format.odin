@@ -22,6 +22,7 @@ BMAT_SLOT_NORMAL             :: formats.BMAT_SLOT_NORMAL
 BMAT_SLOT_METALLIC_ROUGHNESS :: formats.BMAT_SLOT_METALLIC_ROUGHNESS
 BMAT_SLOT_EMISSIVE           :: formats.BMAT_SLOT_EMISSIVE
 BMAT_SLOT_OCCLUSION          :: formats.BMAT_SLOT_OCCLUSION
+BMAT_SLOT_THERMAL_MASK       :: formats.BMAT_SLOT_THERMAL_MASK
 BMAT_SLOT_COUNT              :: formats.BMAT_SLOT_COUNT
 
 BMAT_SECTION_NONE            :: formats.BMAT_SECTION_NONE
@@ -36,7 +37,7 @@ BMAT_Material                :: formats.BMAT_Material
 
 BMAT_MATERIAL_DEFAULT :: BMAT_Material {
 	name_offset          = 0,
-	texture_sources      = [BMAT_SLOT_COUNT]u32{0, 0, 0, 0, 0},
+	texture_sources      = [BMAT_SLOT_COUNT]u32{0, 0, 0, 0, 0, 0},
 	base_color_factor    = [4]f32{1, 1, 1, 1},
 	emissive_factor      = [3]f32{0, 0, 0},
 	emissive_strength    = 1.0,
