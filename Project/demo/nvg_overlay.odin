@@ -80,8 +80,6 @@ SCOPE_AUX_MAX_RESOLUTION :: u32(2048)
 SCOPE_AUX_RESOLUTION_QUANTUM :: u32(128)
 // Clears the camera-mounted PVS-14 mesh from the auxiliary scope view.
 SCOPE_AUX_NEAR_PLANE :: f32(0.5)
-// Manual EV for the night map when a per-level post override leaves exposure on Environment.
-DEMO_NIGHT_EXPOSURE_EV :: f32(2.0)
 // Sparse fixed microbolometer dead/stuck dots and a slight COTI clamp parallax.
 DEMO_THERMAL_DEAD_PIXELS :: f32(0.0005)
 DEMO_THERMAL_MISALIGNMENT :: f32(0.25)
@@ -210,12 +208,6 @@ project_nvg_overlay_apply :: proc(force_off := false) {
 	effective_thermal := nvg_active ? st.thermal_mode : Core.Thermal_Overlay_Mode.Off
 	desired_thermal_rect_enabled := effective_thermal != .Off
 	desired_gain_nominal := st.tube_preset != .Custom ? spec.gain : settings.nvg_gain_nominal
-	desired_exposure_mode := settings.exposure_mode
-	desired_exposure_ev := settings.exposure_ev
-	if Core.engine_map_is_active(DEMO_MAP_NAME) && desired_exposure_mode != .Manual {
-		desired_exposure_mode = .Manual
-		desired_exposure_ev = DEMO_NIGHT_EXPOSURE_EV
-	}
 	if (!settings.nvg_overlay &&
 	    settings.nvg_preset == st.tube_preset &&
 	    settings.nvg_phosphor == spec.phosphor &&
@@ -243,9 +235,7 @@ project_nvg_overlay_apply :: proc(force_off := false) {
 	    settings.thermal_nuc_flash == 0.35 &&
 	    settings.anti_gamma_black_floor == black_floor &&
 	    settings.anti_gamma_noise_strength == noise_strength &&
-	    settings.anti_gamma_noise_knee == 0.08 &&
-	    settings.exposure_mode == desired_exposure_mode &&
-	    settings.exposure_ev == desired_exposure_ev) {
+	    settings.anti_gamma_noise_knee == 0.08) {
 		return
 	}
 
@@ -286,8 +276,6 @@ project_nvg_overlay_apply :: proc(force_off := false) {
 	settings.thermal_dead_pixels = DEMO_THERMAL_DEAD_PIXELS
 	settings.thermal_nuc_interval = 8.0
 	settings.thermal_nuc_flash = 0.35
-	settings.exposure_mode = desired_exposure_mode
-	settings.exposure_ev = desired_exposure_ev
 	_ = Core.engine_renderer_set_post_settings(&settings)
 }
 
@@ -666,16 +654,6 @@ project_nvg_model_update :: proc() {
 }
 
 @(private = "file")
-project_nvg_ensure_night_environment :: proc() {
-	if !Core.engine_map_is_active(DEMO_MAP_NAME) do return
-	// Ccdemo is the night showcase; drop any stale level HDR override so the
-	// project night-sky source applies.
-	if len(Core.engine_mapdb_environment_hdr()) > 0 {
-		_ = Core.engine_mapdb_set_environment_hdr("")
-	}
-}
-
-@(private = "file")
 project_nvg_overlay_cycle_tube :: proc() {
 	st := &PROJECT_NVG_OVERLAY
 	next := NVG_TUBE_CYCLE[0]
@@ -843,7 +821,6 @@ project_nvg_adjust_axis :: proc(down_action, up_action: string, timer: ^f32) -> 
 }
 
 project_nvg_overlay_system :: proc(_raw: rawptr) {
-	project_nvg_ensure_night_environment()
 	if !project_demo_controls_allowed() {
 		project_nvg_model_destroy()
 		project_scope_motion_reset()
