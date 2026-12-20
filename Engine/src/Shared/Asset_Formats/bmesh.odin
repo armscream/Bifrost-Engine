@@ -91,6 +91,13 @@ BMESH_SECTION_IMPORT_SOURCE       :: u32(20)
 // SIMPLE_COLLISION is additive: cooked simple collision shapes, quantized hull
 // points and complex-mesh indices (see mesh_collision.odin).
 BMESH_SECTION_SIMPLE_COLLISION    :: u32(21)
+// SOCKETS is additive: authored named local transforms relative to the mesh
+// root. Static meshes resolve them from this table; skeletal meshes live on
+// their skeleton instead.
+BMESH_SECTION_SOCKETS             :: u32(22)
+// MATERIAL_SOURCE is additive: the cooked .bmat container a standalone mesh
+// (one without a referencing .bmodel) binds for its material lookups.
+BMESH_SECTION_MATERIAL_SOURCE     :: u32(23)
 
 BMESH_File_Header            :: File_Header
 BMESH_Section_Header         :: Section_Header
@@ -116,6 +123,10 @@ BMESH_LOD_Entry :: struct #packed {
 }
 
 BMESH_Import_Source :: struct #packed {
+	source_offset: u32,
+}
+
+BMESH_Material_Source :: struct #packed {
 	source_offset: u32,
 }
 
@@ -338,6 +349,9 @@ Bmesh_View :: struct {
 	// offset 0 is a valid string-table entry.
 	has_import_source:    bool,
 	import_source_offset: u32,
+	// material_source_offset points into STRINGS when MATERIAL_SOURCE is present.
+	has_material_source:    bool,
+	material_source_offset: u32,
 	// Cooked simple collision (empty unless BMESH_SECTION_SIMPLE_COLLISION is
 	// present). Parsed on load without touching GPU state.
 	collision_header:  BMESH_Simple_Collision_Header,
@@ -345,6 +359,7 @@ Bmesh_View :: struct {
 	collision_points:  [][3]i16,
 	collision_indices: []u32,
 	has_collision:     bool,
+	sockets:           []Asset_Socket,
 	allocator:      runtime.Allocator,
 }
 
@@ -375,6 +390,14 @@ bmesh_view_parse :: proc(
 		if read_struct_at(import_bytes, &import_record) {
 			view.import_source_offset = import_record.source_offset
 			view.has_import_source = true
+		}
+	}
+	if material_bytes := container_section(&container, BMESH_SECTION_MATERIAL_SOURCE);
+	   len(material_bytes) >= size_of(BMESH_Material_Source) {
+		material_record: BMESH_Material_Source
+		if read_struct_at(material_bytes, &material_record) {
+			view.material_source_offset = material_record.source_offset
+			view.has_material_source = true
 		}
 	}
 	view.vertices = container_section(&container, BMESH_SECTION_VERTICES)
@@ -474,6 +497,16 @@ bmesh_view_parse :: proc(
 		view.has_collision = true
 	}
 
+	if socket_bytes := container_section(&container, BMESH_SECTION_SOCKETS); len(socket_bytes) > 0 {
+		if len(socket_bytes) % size_of(Asset_Socket) != 0 {
+			bmesh_view_destroy(&view)
+			return {}, false
+		}
+		count := len(socket_bytes) / size_of(Asset_Socket)
+		view.sockets = make([]Asset_Socket, count, allocator)
+		runtime.mem_copy(raw_data(view.sockets), raw_data(socket_bytes), len(socket_bytes))
+	}
+
 	// A cooked runtime mesh MUST carry the GPU-ready arrays; fail loudly
 	// instead of uploading garbage.
 	if len(view.gpu_positions) == 0 || len(view.gpu_attributes) == 0 {
@@ -536,6 +569,7 @@ bmesh_view_destroy :: proc(view: ^Bmesh_View) {
 	if view.meshlet_colliders != nil do delete(view.meshlet_colliders, view.allocator)
 	if view.submeshes != nil do delete(view.submeshes, view.allocator)
 	if view.lods != nil do delete(view.lods, view.allocator)
+	if view.sockets != nil do delete(view.sockets, view.allocator)
 	container_destroy(&view.container, view.allocator)
 	view^ = {}
 }
@@ -549,6 +583,19 @@ bmesh_string :: #force_inline proc(view: ^Bmesh_View, offset: u32) -> string {
 bmesh_import_source :: proc(view: ^Bmesh_View) -> string {
 	if view == nil || !view.has_import_source do return ""
 	return string_at(view.strings, view.import_source_offset)
+}
+
+// bmesh_socket_name returns an authored static socket's name, or "".
+bmesh_socket_name :: proc(view: ^Bmesh_View, index: int) -> string {
+	if view == nil || index < 0 || index >= len(view.sockets) do return ""
+	return asset_socket_name(view.strings, view.sockets[index])
+}
+
+// bmesh_material_source returns the cooked .bmat source assigned to a
+// standalone mesh, or "" when none is set.
+bmesh_material_source :: proc(view: ^Bmesh_View) -> string {
+	if view == nil || !view.has_material_source do return ""
+	return string_at(view.strings, view.material_source_offset)
 }
 
 bmesh_index_stride :: #force_inline proc(view: ^Bmesh_View) -> u32 {

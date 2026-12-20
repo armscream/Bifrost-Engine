@@ -62,6 +62,9 @@ BSK_SECTION_JOINT_ALIASES :: u32(8)
 // swing/twist limits, radial/length influence and breakability for procedural
 // tree/skeletal rigs. Readers without it see no constraint metadata.
 BSK_SECTION_CONSTRAINTS :: u32(9)
+// SOCKETS is additive: authored named local transforms attached to a joint (or
+// the mesh root). Sockets are editor data and never change `skeleton_id`.
+BSK_SECTION_SOCKETS :: u32(10)
 
 BSK_CONSTRAINT_STYLE_ABSOLUTE :: u32(0)
 BSK_CONSTRAINT_STYLE_RELATIVE :: u32(1)
@@ -129,6 +132,7 @@ Bsk_View :: struct {
 	joint_name_offsets: []u32,
 	joint_alias_offsets: []u32,
 	constraints:          []BSK_Constraint,
+	sockets:              []Asset_Socket,
 	has_import_source:    bool,
 	import_source_offset: u32,
 	allocator:          runtime.Allocator,
@@ -199,6 +203,15 @@ bsk_view_parse :: proc(
 		view.constraints = make([]BSK_Constraint, joint_count, allocator)
 		runtime.mem_copy(raw_data(view.constraints), raw_data(constraint_bytes), len(constraint_bytes))
 	}
+	if socket_bytes := container_section(&container, BSK_SECTION_SOCKETS); len(socket_bytes) > 0 {
+		if len(socket_bytes) % size_of(Asset_Socket) != 0 {
+			bsk_view_destroy(&view)
+			return {}, false
+		}
+		count := len(socket_bytes) / size_of(Asset_Socket)
+		view.sockets = make([]Asset_Socket, count, allocator)
+		runtime.mem_copy(raw_data(view.sockets), raw_data(socket_bytes), len(socket_bytes))
+	}
 	return view, true
 }
 
@@ -230,6 +243,7 @@ bsk_view_destroy :: proc(view: ^Bsk_View) {
 	if view.joint_name_offsets != nil do delete(view.joint_name_offsets, view.allocator)
 	if view.joint_alias_offsets != nil do delete(view.joint_alias_offsets, view.allocator)
 	if view.constraints != nil do delete(view.constraints, view.allocator)
+	if view.sockets != nil do delete(view.sockets, view.allocator)
 	container_destroy(&view.container, view.allocator)
 	view^ = {}
 }
@@ -261,6 +275,21 @@ bsk_joint_name :: #force_inline proc(view: ^Bsk_View, joint: int) -> string {
 bsk_joint_alias :: #force_inline proc(view: ^Bsk_View, joint: int) -> string {
 	if view == nil || joint < 0 || joint >= len(view.joint_alias_offsets) do return ""
 	return string_at(view.strings, view.joint_alias_offsets[joint])
+}
+
+// bsk_socket_name returns an authored socket's name, or "".
+bsk_socket_name :: proc(view: ^Bsk_View, index: int) -> string {
+	if view == nil || index < 0 || index >= len(view.sockets) do return ""
+	return asset_socket_name(view.strings, view.sockets[index])
+}
+
+// bsk_find_socket returns the authored socket index whose name matches, or -1.
+bsk_find_socket :: proc(view: ^Bsk_View, name: string) -> int {
+	if view == nil || len(name) == 0 do return -1
+	for socket, i in view.sockets {
+		if asset_socket_name(view.strings, socket) == name do return i
+	}
+	return -1
 }
 
 // bsk_joint_constraint returns the joint's constraint record when the rig
