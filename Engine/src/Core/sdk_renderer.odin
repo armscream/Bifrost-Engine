@@ -28,12 +28,13 @@ Camera_Desc :: struct {
 	make_main:    bool,
 }
 
-// Light_Kind selects the Forward+ light class. Area lights are intentionally
-// not exposed because they have no Forward+ representation yet.
+// Light_Kind selects the Forward+ light class. Area lights share the point
+// representation until the Forward+ pools gain a dedicated area kind.
 Light_Kind :: enum u8 {
 	Directional,
 	Point,
 	Spot,
+	Area,
 }
 
 // Light_Desc authors one light entity. `direction` is the world-space vector

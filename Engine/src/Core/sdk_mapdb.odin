@@ -70,6 +70,7 @@ Map_DB_Light_Kind :: enum u8 {
 	Directional,
 	Point,
 	Spot,
+	Area,
 }
 
 Map_DB_Light :: struct {

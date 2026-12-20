@@ -95,10 +95,27 @@ project_config_path :: proc(allocator := context.allocator) -> (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	defer delete(exe_dir)
+	defer delete(exe_dir, allocator)
 	path, jerr := filepath.join({exe_dir, "config", "project.toml"}, allocator)
 	if jerr != nil {
 		return "", false
+	}
+
+	// Dev-tree executables live in <project>/bin/<profile>. The canonical
+	// <project>/config/project.toml is the file the editor's Project Settings
+	// dialog and the cook tools write, so prefer it over the build-time copy
+	// next to the executable.
+	exe_parent := path_dir(exe_dir)
+	if strings.equal_fold(filepath.base(exe_parent), "bin") {
+		project_dir := path_dir(exe_parent)
+		canonical, cerr := filepath.join({project_dir, "config", "project.toml"}, allocator)
+		if cerr == nil {
+			if os.exists(canonical) {
+				delete(path, allocator)
+				return canonical, true
+			}
+			delete(canonical, allocator)
+		}
 	}
 	return path, true
 }
@@ -194,6 +211,24 @@ resolve_asset_root :: proc(s: ^Core.Project_Settings, project_root: string) -> b
 		return false
 	}
 	defer delete(candidate)
+
+	// Dev-tree executables live in <project>/bin/<profile>. Prefer the
+	// canonical <project>/<asset_root> tree there: editor saves land in the
+	// canonical tree, and the build copy mirrored into bin/<profile>/import is
+	// only for distribution. Distributed exes keep using the copy beside them.
+	if strings.equal_fold(filepath.base(path_dir(project_root)), "bin") {
+		project_dir := path_dir(path_dir(project_root))
+		if len(project_dir) > 0 {
+			canonical, cerr := filepath.join({project_dir, s.asset_root}, context.allocator)
+			if cerr == nil {
+				defer delete(canonical)
+				if os.exists(canonical) {
+					s.asset_root_absolute = strings.clone(canonical)
+					return true
+				}
+			}
+		}
+	}
 
 	if os.exists(candidate) {
 		s.asset_root_absolute = strings.clone(candidate)
