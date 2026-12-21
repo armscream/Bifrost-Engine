@@ -6,7 +6,7 @@ import UI "../UI"
 import Core ".."
 
 EDITOR_EXTENSION_POINT_SERVICE_NAME :: "BF_Editor.ExtensionPoint"
-EDITOR_EXTENSION_POINT_VERSION      :: u32(29)
+EDITOR_EXTENSION_POINT_VERSION      :: u32(32)
 
 @(private)
 editor_extension_point :: proc() -> ^Editor_Extension_Point {
@@ -63,6 +63,10 @@ Editor_Tool_Desc :: struct {
 	map_scope_include_count: u32,
 	map_scope_exclude:       [^]Editor_String,
 	map_scope_exclude_count: u32,
+
+	// Optional tab host key (appended). When set, the tool panel docks as a tab
+	// of that host's tab container until the user moves it elsewhere.
+	tab_host: Editor_String,
 }
 
 // Editor_Tool_Tab_Desc registers a page inside an existing tool host's tab
@@ -119,6 +123,11 @@ Editor_Gizmo_Object_End_Pane :: proc "c" (user: rawptr, pane: u32)
 
 Editor_Cancel_Action :: proc "c" (user: rawptr)
 
+// Editor_Editor_Step is an editor-driven per-frame callback. BF_Editor calls
+// every registered step at the start of its UiStep in registration order, before
+// its own panels and viewport update, then passes the frame delta time.
+Editor_Editor_Step :: proc "c" (user: rawptr, dt: f32)
+
 Editor_Pick_Provider :: proc "c" (
 	user: rawptr,
 	origin: [3]f32,
@@ -172,6 +181,14 @@ Editor_Asset_Drag_Handler :: proc "c" (
 	position: [3]f32,
 	active: bool,
 )
+
+// Editor_Asset_Open_Handler handles a double click on an Asset Browser entry.
+// `source` is relative to the asset root. Returning true consumes the
+// activation; returning false lets the host ignore it.
+Editor_Asset_Open_Handler :: proc "c" (
+	user: rawptr,
+	source: Editor_String,
+) -> bool
 
 // Terrain material graph bridge. The level extension owns the terrain document
 // and its material graphs; the editor's Inspector resource slot asks it whether
@@ -237,6 +254,12 @@ Editor_Icon_Click :: proc "c" (
 Editor_Extension_Point :: struct {
 	instance:    rawptr,
 	api_version: u32,
+
+	// Handler setters key their entry by `user`: registering a second extension
+	// never replaces another extension's handler; passing a nil handler removes
+	// that user's entry. Return-bool handlers (open/drop/press/click) run in
+	// registration order until one returns true; void callbacks (drag/cancel)
+	// run for every registered user.
 
 	ui_context: proc "c" (instance: rawptr) -> rawptr,
 	root: proc "c" (instance: rawptr) -> u64,
@@ -484,4 +507,30 @@ Editor_Extension_Point :: struct {
 		pick: Editor_Pick_Provider,
 	) -> bool,
 	remove_pick_provider: proc "c" (instance: rawptr, user: rawptr) -> bool,
+
+	// set_asset_open_handler registers one double-click opener for Asset Browser
+	// entries. `source` is relative to the asset root; returning true consumes
+	// the activation.
+	set_asset_open_handler: proc "c" (
+		instance: rawptr,
+		user: rawptr,
+		handler: Editor_Asset_Open_Handler,
+	) -> bool,
+
+	// register_tool_tab_host publishes a tool's tab container under `host_key`
+	// so extension tools can default-tab into it.
+	register_tool_tab_host: proc "c" (
+		instance: rawptr,
+		host_key: Editor_String,
+		tabs: u64,
+	) -> bool,
+
+	// add_step registers an editor-driven per-frame step callback (v32).
+	// Multiple steps may share one `user`; remove_step drops all of them.
+	add_step: proc "c" (
+		instance: rawptr,
+		user: rawptr,
+		step: Editor_Editor_Step,
+	) -> bool,
+	remove_step: proc "c" (instance: rawptr, user: rawptr) -> bool,
 }
