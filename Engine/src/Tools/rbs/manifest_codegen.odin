@@ -82,11 +82,7 @@ _codegen_all :: proc(check_only: bool) -> int {
     failures := 0
     for root in roots {
         if !os.exists(root) do continue
-        fh, err := os.open(root)
-        if err != nil do continue
-        defer os.close(fh)
-
-        entries, rerr := os.read_directory(fh, -1, context.allocator)
+        entries, rerr := read_dir_entries_fast(root, context.allocator)
         if rerr != nil do continue
 
         for entry in entries {
@@ -94,11 +90,11 @@ _codegen_all :: proc(check_only: bool) -> int {
             pkg_dir := filepath.join({root, entry.name}) or_else ""
             if pkg_dir == "" do continue
             ok, stale := _codegen_package(pkg_dir, check_only)
-            if !ok do failures += 1
-            if check_only && stale {
-                fmt.eprintfln("[codegen] STALE: %s", pkg_dir)
-            }
+            if !ok || stale do failures += 1
+            delete(pkg_dir)
         }
+        for entry in entries do os.file_info_delete(entry, context.allocator)
+        delete(entries)
     }
     return failures
 }
@@ -173,12 +169,12 @@ _codegen_package :: proc(pkg_dir: string, check_only: bool) -> (bool, bool) {
 // Returns the absolute path or an empty string when none exists.
 @(private)
 _find_entry_source :: proc(pkg_dir: string) -> (string, bool) {
-    fh, err := os.open(pkg_dir)
-    if err != nil do return "", false
-    defer os.close(fh)
-
-    entries, rerr := os.read_directory(fh, -1, context.allocator)
+    entries, rerr := read_dir_entries_fast(pkg_dir, context.allocator)
     if rerr != nil do return "", false
+    defer {
+        for entry in entries do os.file_info_delete(entry, context.allocator)
+        delete(entries)
+    }
 
     pkg_name := filepath.base(pkg_dir)
     canonical_pkg := fmt.tprintf("%s.odin", pkg_name)

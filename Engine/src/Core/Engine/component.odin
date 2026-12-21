@@ -436,9 +436,10 @@ component_manager_load_project :: proc(manager: ^Component_Manager, entries: [dy
 					rel_path,
 				)
 				loaded_failed_required = true
-			} else {
-				log.warnf("[%s] DLL not found, skipping: %s", component_kind_name(manager.registry.kind), rel_path)
 			}
+			// Optional components may be absent for this profile (e.g.
+			// Editor_Only extensions in a game build). Skipping them is the
+			// expected outcome, so don't warn.
 			delete(rel_path)
 			continue
 		}
@@ -584,6 +585,23 @@ component_resolve_visit :: proc(
 				return false
 			}
 			continue
+		}
+
+		if registry.kind == .Extension {
+			plugin_registry := &GLOBAL_PLUGIN_MANAGER.registry
+			if plugin_handle, plugin_found := component_lookup_by_name(plugin_registry, dep_name); plugin_found {
+				plugin_comp, valid := component_registry_get(plugin_registry, plugin_handle)
+				if !valid || !version_satisfies(plugin_comp.descriptor.version, dep) {
+					if dep.optional {
+						log.warnf("%s '%s': optional plugin dependency '%s' unsatisfied.", component_kind_name(registry.kind), comp.id_name, dep_name)
+						continue
+					}
+					log.errorf("%s '%s': plugin dependency '%s' unsatisfied.", component_kind_name(registry.kind), comp.id_name, dep_name)
+					registry.visit_state[handle.idx] = .Unvisited
+					return false
+				}
+				continue
+			}
 		}
 
 		if dep.optional {

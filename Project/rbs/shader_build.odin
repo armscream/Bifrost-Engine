@@ -57,15 +57,8 @@ SHADER_DIR_NAME :: "Shaders"
 // rbs.odin. It walks SHADER_SEARCH_ROOTS_REL, collects every shader
 // file, and calls process_shader for each.
 compile_shaders :: proc(profile: rbs.Profile) {
-	fmt.println("")
-	fmt.println("--------------------------------------------------")
-	fmt.println("Compiling shaders (GLSL -> SPIR-V)")
-	fmt.println("--------------------------------------------------")
-
 	if !glslang_validator_available() {
-		fmt.println("  [skip] glslangValidator not found on PATH; shader compile skipped.")
-		fmt.println("         (install the Vulkan SDK or `glslang-tools` package;")
-		fmt.println("          compilation is required once the Vulkan backend lands.)")
+		fmt.println("  [warn] glslangValidator not found on PATH; shader compile skipped.")
 		return
 	}
 
@@ -75,11 +68,9 @@ compile_shaders :: proc(profile: rbs.Profile) {
 		return
 	}
 	if discovered.count == 0 {
-		fmt.println("  [skip] no shader sources discovered.")
+		fmt.println("  [warn] no shader sources discovered.")
 		return
 	}
-
-	fmt.printfln("  Found %d shader source(s).", discovered.count)
 
 	run_shaders_parallel(&discovered, profile)
 }
@@ -133,7 +124,7 @@ discover_shaders :: proc() -> (result: Discover_Result, ok: bool) {
 walk_root :: proc(rel_root: string, result: ^Discover_Result) -> bool {
 	abs_root := absolute_path(rel_root)
 
-	entries, err := os.read_all_directory_by_path(abs_root, context.allocator)
+	entries, err := rbs.read_dir_entries_fast(abs_root, context.allocator)
 	defer {
 		if entries != nil {
 			for e in entries {
@@ -168,7 +159,7 @@ walk_root :: proc(rel_root: string, result: ^Discover_Result) -> bool {
 }
 
 walk_shader_dir :: proc(abs_dir: string, rel_root: string, result: ^Discover_Result) {
-	files, err := os.read_all_directory_by_path(abs_dir, context.allocator)
+	files, err := rbs.read_dir_entries_fast(abs_dir, context.allocator)
 	defer {
 		if files != nil {
 			for f in files {
@@ -336,9 +327,13 @@ glslang_validator_available :: proc() -> bool {
 			continue
 		}
 
-		for dir in strings.split(probe_path, string(os.Path_Separator_String)) {
+		sep_buf := [1]u8{u8(os.Path_List_Separator)}
+		sep := string(sep_buf[:])
+		parts := strings.split(probe_path, sep, context.allocator)
+		for dir in parts {
 			full, _ := filepath.join({dir, c}, context.allocator)
 			if len(full) > 0 && os.exists(full) {
+				delete(parts)
 				delete(probe_path)
 				GLSLANG_EXECUTABLE = full
 				GLSLANG_PROBE_VALUE = .Available
@@ -346,6 +341,7 @@ glslang_validator_available :: proc() -> bool {
 			}
 			delete(full)
 		}
+		delete(parts)
 		delete(probe_path)
 	}
 
@@ -457,8 +453,6 @@ run_shaders_parallel :: proc(discovered: ^Discover_Result, profile: rbs.Profile)
 		return
 	}
 
-	fmt.printfln("[rbs] checking %d shader source(s) with %d worker(s)", len(jobs), n)
-
 	compiled, failed: int
 	next_idx := new(int, context.allocator)
 	defer free(next_idx, context.allocator)
@@ -481,10 +475,11 @@ run_shaders_parallel :: proc(discovered: ^Discover_Result, profile: rbs.Profile)
 @(private="file")
 report_shader_result :: proc(total, compiled, failed: int) {
 	cached := total - compiled - failed
-	fmt.printfln("  Result: %d compiled, %d cached, %d failed", compiled, cached, failed)
 	if failed > 0 {
-		fmt.eprintfln("  [warn] %d shader(s) failed to compile; see the output above.", failed)
-	} else if compiled == 0 {
-		fmt.printfln("  [cached] all %d shader(s) up to date", total)
+		fmt.eprintfln("  [shaders] %d compiled, %d cached, %d failed", compiled, cached, failed)
+	} else if compiled > 0 {
+		fmt.printfln("  [shaders] %d compiled, %d cached", compiled, cached)
+	} else {
+		fmt.printfln("  [shaders] %d up to date", total)
 	}
 }

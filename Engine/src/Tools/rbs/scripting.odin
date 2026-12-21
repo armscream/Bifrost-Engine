@@ -61,7 +61,7 @@ run_argv :: proc(argv: []string, display: string) -> Error {
     }
 
     if state.exit_code != 0 {
-        fmt.eprintfln("Script exited with code: %d", state.exit_code)
+        fmt.eprintfln("Command failed (exit %d): %s", state.exit_code, display)
         return .Script_Error
     }
 

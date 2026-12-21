@@ -155,11 +155,6 @@ command_path :: proc(path: string) -> string {
 // LOAD PROJECT CONFIGURATION
 // ============================================================================
 load_project_config :: proc() -> Core.Project_Settings {
-	fmt.println("")
-	fmt.println("--------------------------------------------------")
-	fmt.println("Loading project configuration")
-	fmt.println("--------------------------------------------------")
-
 	if !os.exists(PROJECT_CONFIG_PATH) {
 		// No project.toml on disk: ask Core to seed its in-memory
 		// defaults, then persist that default file to Project/config/
@@ -186,15 +181,6 @@ load_project_config :: proc() -> Core.Project_Settings {
 	}
 
 	config := Core.project_settings_get()^
-
-	fmt.printfln("  Project: %s", config.project_name)
-
-	fmt.printfln(
-		"  Version: v%d.%d.%d",
-		config.version.major,
-		config.version.minor,
-		config.version.patch,
-	)
 	CONFIG_STATE = .Loaded
 	return config
 }
@@ -283,7 +269,6 @@ _resolve_component_source :: proc(input, kind, project_root, engine_root: string
 	project_source := join_project_path(project_root, name)
 
 	if os.exists(project_source) && os.is_dir(project_source) {
-		fmt.printfln("    Project %s: %s", kind, project_source)
 		return project_source
 	}
 
@@ -294,7 +279,6 @@ _resolve_component_source :: proc(input, kind, project_root, engine_root: string
 	engine_source := join_project_path(engine_root, name)
 
 	if os.exists(engine_source) && os.is_dir(engine_source) {
-		fmt.printfln("    Engine %s:  %s", kind, engine_source)
 		return engine_source
 	}
 
@@ -338,18 +322,11 @@ build_component :: proc(
 
 	name := normalize_module_name(input)
 
-	fmt.println("")
-	fmt.println("--------------------------------------------------")
-	fmt.printfln("Building %s: %s", kind_label, name)
-	fmt.println("--------------------------------------------------")
-
 	// ------------------------------------------------------------------------
 	// Resolve source
 	// ------------------------------------------------------------------------
 
 	source := source_resolver(name)
-
-	fmt.printfln("  Source: %s", source)
 
 	// ------------------------------------------------------------------------
 	// DLL output
@@ -360,8 +337,6 @@ build_component :: proc(
 	defer delete(dll_name)
 
 	output := join_project_path(profile.output, dll_name)
-
-	fmt.printfln("  Output: %s", output)
 
 	// ------------------------------------------------------------------------
 	// Ensure output directory
@@ -443,7 +418,7 @@ build_component :: proc(
 	// (#config(BF_GPU_ENABLE_VALIDATION, false)) resolves to true. EDITOR builds
 	// leave it off: validation is the wrong trade on the weak GPUs the editor
 	// targets, and RELEASE never enables it.
-	if profile.output == DEBUG_OUTPUT_PATH {
+	if profile.output == DEBUG_OUTPUT_PATH && name == "BF_GPU" {
 		component_flags = fmt.tprintf("%s -define:BF_GPU_ENABLE_VALIDATION=true", component_flags)
 	}
 
@@ -471,7 +446,7 @@ build_component :: proc(
 
 	defer delete(command)
 
-	fmt.printfln("  Command: %s", command)
+	fmt.printfln("[build] %s %s", kind_label, name)
 
 	// ------------------------------------------------------------------------
 	// Run Odin
@@ -510,7 +485,7 @@ build_component :: proc(
 		)
 	}
 
-	fmt.printfln("  SUCCESS: %s", output)
+	fmt.printfln("  [ok] %s.dll", name)
 }
 
 // Backwards-compatible alias — older callers used build_module.
@@ -587,12 +562,36 @@ should_build_extension :: proc(name, profile_output, source_dir: string) -> bool
 }
 
 @(private)
+MANIFEST_FLAG_CACHE_MUTEX: sync.Mutex
+@(private)
+MANIFEST_FLAG_CACHE: map[string]bool
+
+@(private)
 module_manifest_flag :: proc(source_dir, name, flag: string) -> bool {
 	if len(source_dir) == 0 do return false
 	path := join_project_path(source_dir, fmt.tprintf("%s.toml", name))
 	defer delete(path)
-	if !os.exists(path) do return false
-	return toml_serializer.manifest_file_has_flag(path, flag)
+	key := fmt.aprintf("%s\x00%s", path, flag)
+	defer delete(key)
+
+	sync.mutex_lock(&MANIFEST_FLAG_CACHE_MUTEX)
+	if cached, ok := MANIFEST_FLAG_CACHE[key]; ok {
+		sync.mutex_unlock(&MANIFEST_FLAG_CACHE_MUTEX)
+		return cached
+	}
+	sync.mutex_unlock(&MANIFEST_FLAG_CACHE_MUTEX)
+
+	value := false
+	if os.exists(path) {
+		value = toml_serializer.manifest_file_has_flag(path, flag)
+	}
+
+	sync.mutex_lock(&MANIFEST_FLAG_CACHE_MUTEX)
+	defer sync.mutex_unlock(&MANIFEST_FLAG_CACHE_MUTEX)
+	if MANIFEST_FLAG_CACHE == nil do MANIFEST_FLAG_CACHE = make(map[string]bool)
+	if cached, ok := MANIFEST_FLAG_CACHE[key]; ok do return cached
+	MANIFEST_FLAG_CACHE[strings.clone(key)] = value
+	return value
 }
 
 
@@ -629,12 +628,17 @@ MTIME_CACHE: map[string]time.Time
 
 @(private)
 source_mtime_key :: proc(root: string) -> string {
+	if filepath.is_abs(root) do return strings.clone(root)
 	abs, err := filepath.abs(root, context.allocator)
 	if err != nil do return strings.clone(root)
 	defer delete(abs)
 	return strings.clone(abs)
 }
 
+// Returns the newest .odin mtime under `root`, memoized per absolute
+// directory. Recursive walks populate the memo for every subdirectory too, so
+// a prefetch of a module root makes the later per-package dependency-cache
+// validation a pure map lookup.
 walk_max_source_mtime :: proc(root: string) -> time.Time {
 	key := source_mtime_key(root)
 	defer delete(key)
@@ -644,73 +648,53 @@ walk_max_source_mtime :: proc(root: string) -> time.Time {
 	sync.mutex_unlock(&MTIME_CACHE_MUTEX)
 	if ok do return cached
 
-	value := walk_max_source_mtime_uncached(root)
-
-	sync.mutex_lock(&MTIME_CACHE_MUTEX)
-	defer sync.mutex_unlock(&MTIME_CACHE_MUTEX)
-	if MTIME_CACHE == nil do MTIME_CACHE = make(map[string]time.Time)
-	if existing, present := MTIME_CACHE[key]; present do return existing
-	MTIME_CACHE[strings.clone(key)] = value
-	return value
-}
-
-@(private)
-walk_max_source_mtime_uncached :: proc(root: string) -> time.Time {
-	// time.Time zero value is "very old" — safe as initial accumulator.
-	max_mt: time.Time
-
 	// os.read_all_directory_by_path on Windows returns garbled UTF-16
 	// bytes when given a relative path. Walk an absolute root so the
 	// comparison is reliable across platforms.
 	abs_root, aerr := filepath.abs(root, context.allocator)
-	if aerr != nil do return max_mt
+	if aerr != nil do return {}
 	defer delete(abs_root)
 
-	stack: [dynamic]string
-	defer delete(stack)
-	append(&stack, abs_root)
-
-	for len(stack) > 0 {
-		dir := pop(&stack)
-		entries, err := os.read_all_directory_by_path(dir, context.allocator)
-		if err != nil do continue
-		if len(entries) == 0 do continue
+	// time.Time zero value is "very old" — safe as initial accumulator.
+	max_mt: time.Time
+	entries, err := rbs.read_dir_entries_fast(abs_root, context.allocator)
+	if err == nil {
+		defer {
+			for e in entries do os.file_info_delete(e, context.allocator)
+			delete(entries)
+		}
 		for e in entries {
-			full, jerr := filepath.join({dir, e.name}, context.allocator)
-			if jerr != nil {
-				os.file_info_delete(e, context.allocator)
-				continue
-			}
 			if e.type == .Directory {
 				// Skip rbs/rcc/rcp build-time caches and version-control
 				// dirs so a stray git checkout doesn't trigger a rebuild.
 				base := e.name
-				if base == ".git" || base == ".odin-cache" || base == "bin" || base == "node_modules" {
-					os.file_info_delete(e, context.allocator)
-					delete(full)
-					continue
+				if base == ".git" || base == ".odin-cache" || base == "bin" || base == "node_modules" do continue
+				child, jerr := filepath.join({abs_root, base}, context.allocator)
+				if jerr != nil do continue
+				child_mt := walk_max_source_mtime(child)
+				delete(child)
+				if time.diff(max_mt, child_mt) > 0 {
+					max_mt = child_mt
 				}
-				append(&stack, full)
 			} else if e.type == .Regular {
 				ext := filepath.ext(e.name)
 				match := false
 				for s in SOURCE_EXTS do if ext == s { match = true; break }
-				if !match {
-					delete(full)
-					os.file_info_delete(e, context.allocator)
-					continue
-				}
+				if !match do continue
 				// Modtime comparison: any newer file wins.
 				// Empirically time.diff(max_mt, e) > 0 when e > max_mt.
 				if time.diff(max_mt, e.modification_time) > 0 {
 					max_mt = e.modification_time
 				}
-				delete(full)
 			}
-			os.file_info_delete(e, context.allocator)
 		}
-		delete(entries)
 	}
+
+	sync.mutex_lock(&MTIME_CACHE_MUTEX)
+	defer sync.mutex_unlock(&MTIME_CACHE_MUTEX)
+	if MTIME_CACHE == nil do MTIME_CACHE = make(map[string]time.Time)
+	if existing, present := MTIME_CACHE[key]; present do return existing
+	MTIME_CACHE[strings.clone(key)] = max_mt
 	return max_mt
 }
 
@@ -784,6 +768,333 @@ forced_rebuild :: proc() -> bool {
 	return len(v) > 0
 }
 
+// Odin packages import sibling packages by relative path (BF_MapDB imports
+// "../BF_ECS"), and each component DLL compiles those packages into itself. A
+// struct-layout change in an imported package must therefore invalidate the
+// importer's DLL even when none of the importer's own files were touched.
+@(private)
+odin_relative_import :: proc(line: string) -> (path: string, ok: bool) {
+	s := strings.trim_space(line)
+	if !strings.has_prefix(s, "import") do return "", false
+	if len(s) <= len("import") do return "", false
+	if s[6] != ' ' && s[6] != '\t' do return "", false
+	s = strings.trim_space(s[6:])
+
+	start := -1
+	for i in 0 ..< len(s) {
+		if s[i] == '"' {
+			start = i + 1
+			break
+		}
+	}
+	if start < 0 do return "", false
+	rest := s[start:]
+	end := strings.index_byte(rest, '"')
+	if end < 0 do return "", false
+	imp := rest[:end]
+	if !strings.has_prefix(imp, ".") do return "", false
+	return imp, true
+}
+
+// Walks one package directory and appends the cleaned absolute paths of the
+// packages it imports via relative import paths. Results are cached in memory
+// and on disk (under rbs/.rcp-cache) keyed by the package's absolute directory
+// and invalidated when its recursive source mtime changes. Without the disk
+// cache every rune invocation re-reads every .odin file in every imported
+// package, which dominates no-op builds under real-time AV scanning.
+@(private)
+PACKAGE_IMPORT_CACHE_MUTEX: sync.Mutex
+@(private)
+PACKAGE_IMPORT_CACHE_FILE :: ".rcp-cache/rune-imports.cache"
+@(private)
+PACKAGE_IMPORT_CACHE_HEADER :: "RUNE_IMPORTS_V1\n"
+
+@(private)
+Import_Cache_Entry :: struct {
+	mtime:     time.Time,
+	imports:   []string,
+	validated: bool,
+}
+
+@(private)
+PACKAGE_IMPORT_CACHE: map[string]Import_Cache_Entry
+@(private)
+PACKAGE_IMPORT_CACHE_LOADED: bool
+@(private)
+PACKAGE_IMPORT_CACHE_DIRTY: bool
+
+// expect_package_import_cache_loaded_locked loads the persisted import graph
+// once. Caller must hold PACKAGE_IMPORT_CACHE_MUTEX.
+@(private)
+expect_package_import_cache_loaded_locked :: proc() {
+	if PACKAGE_IMPORT_CACHE_LOADED do return
+	PACKAGE_IMPORT_CACHE_LOADED = true
+	if PACKAGE_IMPORT_CACHE == nil do PACKAGE_IMPORT_CACHE = make(map[string]Import_Cache_Entry)
+
+	data, read_err := os.read_entire_file_from_path(PACKAGE_IMPORT_CACHE_FILE, context.allocator)
+	if read_err != nil do return
+	defer delete(data)
+
+	s := string(data)
+	if !strings.has_prefix(s, PACKAGE_IMPORT_CACHE_HEADER) do return
+	s = s[len(PACKAGE_IMPORT_CACHE_HEADER):]
+
+	cur_key: string
+	cur_entry: Import_Cache_Entry
+	cur_imports: [dynamic]string
+	for len(s) > 0 {
+		line := s
+		if nl := strings.index_byte(s, '\n'); nl >= 0 {
+			line = s[:nl]
+			s = s[nl + 1:]
+		} else {
+			s = ""
+		}
+		if strings.has_prefix(line, "D\t") {
+			if len(cur_key) > 0 {
+				cur_entry.imports = cur_imports[:]
+				PACKAGE_IMPORT_CACHE[cur_key] = cur_entry
+				cur_imports = nil
+			}
+			rest := line[2:]
+			tab := strings.index_byte(rest, '\t')
+			if tab < 0 {
+				cur_key = ""
+				continue
+			}
+			nsec, _ := strconv.parse_i64(rest[:tab])
+			cur_entry = Import_Cache_Entry {mtime = time.from_nanoseconds(nsec)}
+			cur_key = strings.clone(rest[tab + 1:])
+		} else if strings.has_prefix(line, "I\t") && len(cur_key) > 0 {
+			append(&cur_imports, strings.clone(line[2:]))
+		}
+	}
+	if len(cur_key) > 0 {
+		cur_entry.imports = cur_imports[:]
+		PACKAGE_IMPORT_CACHE[cur_key] = cur_entry
+	}
+}
+
+// save_package_import_cache flushes new/updated entries to disk. Called once at
+// process exit; a no-op when nothing was scanned.
+save_package_import_cache :: proc() {
+	sync.mutex_lock(&PACKAGE_IMPORT_CACHE_MUTEX)
+	if !PACKAGE_IMPORT_CACHE_DIRTY || !PACKAGE_IMPORT_CACHE_LOADED {
+		sync.mutex_unlock(&PACKAGE_IMPORT_CACHE_MUTEX)
+		return
+	}
+	keys := make([dynamic]string)
+	defer delete(keys)
+	entries := make([dynamic]Import_Cache_Entry)
+	defer delete(entries)
+	for k, e in PACKAGE_IMPORT_CACHE {
+		append(&keys, k)
+		append(&entries, e)
+	}
+	PACKAGE_IMPORT_CACHE_DIRTY = false
+	sync.mutex_unlock(&PACKAGE_IMPORT_CACHE_MUTEX)
+
+	builder := strings.builder_make()
+	defer strings.builder_destroy(&builder)
+	strings.write_string(&builder, PACKAGE_IMPORT_CACHE_HEADER)
+	for k, i in keys {
+		e := entries[i]
+		fmt.sbprintf(&builder, "D\t%d\t%s\n", time.time_to_unix_nano(e.mtime), k)
+		for imp in e.imports {
+			fmt.sbprintf(&builder, "I\t%s\n", imp)
+		}
+	}
+	if !os.exists(".rcp-cache") {
+		_ = os.make_directory(".rcp-cache")
+	}
+	_ = os.write_entire_file(PACKAGE_IMPORT_CACHE_FILE, transmute([]byte)strings.to_string(builder))
+}
+
+@(private)
+collect_package_import_roots :: proc(dir: string, out: ^[dynamic]string) {
+	key := source_mtime_key(dir)
+	defer delete(key)
+
+	sync.mutex_lock(&PACKAGE_IMPORT_CACHE_MUTEX)
+	expect_package_import_cache_loaded_locked()
+	if entry, ok := PACKAGE_IMPORT_CACHE[key]; ok && entry.validated {
+		defer sync.mutex_unlock(&PACKAGE_IMPORT_CACHE_MUTEX)
+		for imp in entry.imports do append(out, strings.clone(imp))
+		return
+	}
+	sync.mutex_unlock(&PACKAGE_IMPORT_CACHE_MUTEX)
+
+	// Validate persisted entries against the package's recursive source mtime.
+	own_mtime := walk_max_source_mtime(dir)
+
+	sync.mutex_lock(&PACKAGE_IMPORT_CACHE_MUTEX)
+	if entry, ok := PACKAGE_IMPORT_CACHE[key]; ok && (entry.validated || time.diff(entry.mtime, own_mtime) == 0) {
+		if !entry.validated {
+			entry.validated = true
+			PACKAGE_IMPORT_CACHE[key] = entry
+		}
+		defer sync.mutex_unlock(&PACKAGE_IMPORT_CACHE_MUTEX)
+		for imp in entry.imports do append(out, strings.clone(imp))
+		return
+	}
+	sync.mutex_unlock(&PACKAGE_IMPORT_CACHE_MUTEX)
+
+	imported: [dynamic]string
+	collect_package_import_roots_uncached(dir, &imported)
+
+	stored := make([]string, len(imported))
+	for imp, i in imported do stored[i] = strings.clone(imp)
+
+	sync.mutex_lock(&PACKAGE_IMPORT_CACHE_MUTEX)
+	PACKAGE_IMPORT_CACHE[strings.clone(key)] = Import_Cache_Entry {
+		mtime = own_mtime,
+		imports = stored,
+		validated = true,
+	}
+	PACKAGE_IMPORT_CACHE_DIRTY = true
+	sync.mutex_unlock(&PACKAGE_IMPORT_CACHE_MUTEX)
+
+	for imp in imported do append(out, imp)
+	delete(imported)
+}
+
+@(private)
+collect_package_import_roots_uncached :: proc(dir: string, out: ^[dynamic]string) {
+	abs_dir, abs_err := filepath.abs(dir, context.allocator)
+	if abs_err != nil do return
+
+	stack: [dynamic]string
+	defer delete(stack)
+	append(&stack, abs_dir)
+
+	for len(stack) > 0 {
+		current := pop(&stack)
+		entries, read_err := rbs.read_dir_entries_fast(current, context.allocator)
+		if read_err != nil {
+			delete(current)
+			continue
+		}
+		for e in entries {
+			full, jerr := filepath.join({current, e.name}, context.allocator)
+			if jerr != nil {
+				os.file_info_delete(e, context.allocator)
+				continue
+			}
+			if e.type == .Directory {
+				base := e.name
+				if base == ".git" || base == ".odin-cache" || base == "bin" || base == "node_modules" {
+					delete(full)
+					os.file_info_delete(e, context.allocator)
+					continue
+				}
+				append(&stack, full)
+			} else if e.type == .Regular && filepath.ext(e.name) == ".odin" {
+				data, ferr := os.read_entire_file_from_path(full, context.allocator)
+				if ferr == nil {
+					remaining := string(data)
+					for len(remaining) > 0 {
+						line := remaining
+						if nl := strings.index_byte(remaining, '\n'); nl >= 0 {
+							line = remaining[:nl]
+							remaining = remaining[nl + 1:]
+						} else {
+							remaining = ""
+						}
+						imp, ok := odin_relative_import(line)
+						if !ok do continue
+						joined, ijerr := filepath.join({current, imp}, context.allocator)
+						if ijerr != nil do continue
+						cleaned, cerr := filepath.clean(joined, context.allocator)
+						delete(joined)
+						if cerr != nil do continue
+						if os.is_dir(cleaned) {
+							append(out, cleaned)
+						} else {
+							delete(cleaned)
+						}
+					}
+					delete(data)
+				}
+				delete(full)
+			} else {
+				delete(full)
+			}
+			os.file_info_delete(e, context.allocator)
+		}
+		delete(entries)
+		delete(current)
+	}
+}
+
+// Returns the transitive closure of relative package imports for `source_dir`,
+// excluding `source_dir` itself. Returned strings are owned by the caller.
+// The closure is cached per absolute source dir so repeated staleness checks
+// (component check, job collection, asset converter) do no file I/O at all.
+@(private)
+COMPONENT_DEP_CACHE_MUTEX: sync.Mutex
+@(private)
+COMPONENT_DEP_CACHE: map[string][]string
+
+@(private)
+component_dependency_roots :: proc(source_dir: string) -> [dynamic]string {
+	key := source_mtime_key(source_dir)
+	defer delete(key)
+
+	sync.mutex_lock(&COMPONENT_DEP_CACHE_MUTEX)
+	cached, ok := COMPONENT_DEP_CACHE[key]
+	sync.mutex_unlock(&COMPONENT_DEP_CACHE_MUTEX)
+	if ok {
+		roots: [dynamic]string
+		for root in cached do append(&roots, strings.clone(root))
+		return roots
+	}
+
+	roots: [dynamic]string
+
+	seen := make(map[string]bool)
+	defer {
+		for seen_key in seen do delete(seen_key)
+		delete(seen)
+	}
+
+	queue: [dynamic]string
+	defer delete(queue)
+
+	start := strings.clone(key)
+	seen[start] = true
+	append(&queue, strings.clone(start))
+
+	for len(queue) > 0 {
+		dir := pop(&queue)
+		imported: [dynamic]string
+		collect_package_import_roots(dir, &imported)
+		for imp in imported {
+			imp_key := source_mtime_key(imp)
+			if imp_key in seen {
+				delete(imp_key)
+				delete(imp)
+				continue
+			}
+			seen[imp_key] = true
+			append(&roots, imp)
+			append(&queue, strings.clone(imp))
+		}
+		delete(imported)
+		delete(dir)
+	}
+
+	sync.mutex_lock(&COMPONENT_DEP_CACHE_MUTEX)
+	if COMPONENT_DEP_CACHE == nil do COMPONENT_DEP_CACHE = make(map[string][]string)
+	if _, present := COMPONENT_DEP_CACHE[key]; !present {
+		stored := make([]string, len(roots))
+		for root, i in roots do stored[i] = strings.clone(root)
+		COMPONENT_DEP_CACHE[strings.clone(key)] = stored
+	}
+	sync.mutex_unlock(&COMPONENT_DEP_CACHE_MUTEX)
+
+	return roots
+}
+
 needs_rebuild :: proc(source_dir, output_dll: string) -> bool {
 	if forced_rebuild() do return true
 
@@ -808,6 +1119,20 @@ needs_rebuild :: proc(source_dir, output_dll: string) -> bool {
 		core_mt := walk_max_source_mtime(core_rel)
 		if time.diff(src_max, core_mt) > 0 {
 			src_max = core_mt
+		}
+	}
+
+	// Imported component packages (BF_MapDB -> ../BF_ECS, ...) are compiled into
+	// this DLL, so their sources are part of its staleness check too.
+	dep_roots := component_dependency_roots(source_dir)
+	defer {
+		for root in dep_roots do delete(root)
+		delete(dep_roots)
+	}
+	for dep_root in dep_roots {
+		dep_mt := walk_max_source_mtime(dep_root)
+		if time.diff(src_max, dep_mt) > 0 {
+			src_max = dep_mt
 		}
 	}
 
@@ -857,19 +1182,9 @@ resolve_job_source :: proc(kind, name: string) -> string {
 	return ""
 }
 
-// dispatch_job runs the stale-source check and either invokes the
-// matching build_* proc or prints a cached line. Used by both the
-// single-worker fast path and the parallel worker loop.
+// dispatch_job invokes the matching build_* proc. Callers have already
+// filtered out up-to-date components with needs_rebuild().
 dispatch_job :: proc(job: ^Build_Job) {
-	dll_rel := join_project_path(job.profile.output, fmt.tprintf("%s.dll", job.name))
-	dll_abs, _ := filepath.abs(dll_rel, context.allocator)
-	defer delete(dll_abs)
-
-	if !needs_rebuild(job.source_dir, dll_abs) {
-		fmt.printfln("  [cached] %s.dll (no source changes)", job.name)
-		return
-	}
-
 	#no_bounds_check switch job.kind {
 	case "module":
 		build_module(job.name, job.profile)
@@ -974,7 +1289,7 @@ exe_max_dep_mtime :: proc(project_root, profile_output: string) -> time.Time {
 
 	for len(stack) > 0 {
 		dir := pop(&stack)
-		entries, err := os.read_all_directory_by_path(dir, context.allocator)
+		entries, err := rbs.read_dir_entries_fast(dir, context.allocator)
 		if err != nil do continue
 		for e in entries {
 			full, jerr := filepath.join({dir, e.name}, context.allocator)
@@ -1049,25 +1364,26 @@ exe_max_dep_mtime :: proc(project_root, profile_output: string) -> time.Time {
 	// fresh checkout where cleanup hasn't run yet.
 	out_abs, _ := filepath.abs(profile_output, context.allocator)
 	defer delete(out_abs)
-	libs, lerr := os.read_all_directory_by_path(out_abs, context.allocator)
+	libs, lerr := rbs.read_dir_entries_fast(out_abs, context.allocator)
 	if lerr == nil {
 		for e in libs {
-			if e.type != .Regular do continue
+			if e.type != .Regular {
+				os.file_info_delete(e, context.allocator)
+				continue
+			}
 			ext := filepath.ext(e.name)
 			match := false
 			for t in DLL_DEPS_EXTS do if ext == t { match = true; break }
-			if !match do continue
-			if time.diff(max_mt, e.modification_time) > 0 {
+			if match && time.diff(max_mt, e.modification_time) > 0 {
 				max_mt = e.modification_time
 			}
+			os.file_info_delete(e, context.allocator)
 		}
 		delete(libs)
 	}
 
-	// Engine module / extension source dirs. See comment block above;
-	// this catches "user edited a source file but the DLL hasn't been
-	// rebuilt yet on this run" — the previous logic skipped the whole
-	// build chain in that case.
+	// Engine module / extension source dirs. This catches edits made since
+	// the last build before the component DLLs have been rebuilt.
 	for m in project_config.modules {
 		if !m.enabled do continue
 		src := resolve_module_source(m.name)
@@ -1126,34 +1442,33 @@ exe_ext_for :: proc(profile: rbs.Profile) -> string {
 	return ".exe"
 }
 
-// Wrapped exec_odin_cmd that skips the odin invocation when the exe is
-// already up-to-date. Falls through to the rbs default for everything
-// else (Run command, errors, missing exe, etc).
-//
-// On a cache hit we still run cleanup_bin ourselves because the
-// rbs post_build_steps live inside exec_odin_cmd and so do not fire
-// when we return early. This guarantees the bin/<config>/ dir is
-// scrubbed of .exp/.pdb/.lib every invocation, even a no-op one.
-exec_odin_cmd_cached :: proc(ctx: rbs.Context, cmd: rbs.Odin_Command, profile: rbs.Profile) -> rbs.Error {
-	// Only the Build command is cacheable this way — Run always
-	// needs a fresh exe (it loads the result into memory).
-	//
-	// The cache also has to account for the COMPONENT DLLs: they are
-	// built by the pre-build step, which this function skips when it
-	// returns early. A component that is stale (for example because
-	// Core changed) must therefore force the full pipeline to run.
-	if cmd == .Build && !needs_exe_rebuild(profile) && !components_need_rebuild(profile) {
-		if profile.output == EDITOR_OUTPUT_PATH do ensure_asset_converter_tool()
-		exe_name := fmt.tprintf("%s%s", profile.name, exe_ext_for(profile))
-		exe_path := join_project_path(profile.output, exe_name)
-		fmt.printfln("  [cached] %s (no project or DLL changes)", exe_path)
-		cleanup_bin(profile)
-		copy_project_assets(profile)
-		copy_gns_runtime(profile)
-		prepare_headless_output(profile)
-		return nil
+// build_cached runs the full build pipeline only when the executable or a
+// component DLL is stale. On a hit it still refreshes the copied config,
+// scripts, shaders, runtime DLLs and asset tree so `rune run` picks up
+// non-code changes without re-linking the executable.
+build_cached :: proc(ctx: rbs.Context, profile: rbs.Profile) -> rbs.Error {
+	exe_fresh := !needs_exe_rebuild(profile)
+	comps_fresh := false
+	if exe_fresh {
+		comps_fresh = !components_need_rebuild(profile)
 	}
-	return rbs.exec_odin_cmd(ctx, cmd, profile)
+	if !exe_fresh || !comps_fresh {
+		fmt.printfln("[build] compiling %s", profile.name)
+		return rbs.exec_odin_cmd(ctx, .Build, profile)
+	}
+
+	if profile.output == EDITOR_OUTPUT_PATH do ensure_asset_converter_tool()
+	seed_default_project_config()
+	exe_name := fmt.tprintf("%s%s", profile.name, exe_ext_for(profile))
+	cleanup_bin(profile)
+	copy_project_config(profile)
+	copy_project_scripts(profile)
+	copy_sdl3_runtime(profile)
+	copy_gns_runtime(profile)
+	copy_project_assets(profile)
+	if !profile_is_headless(profile.output) do compile_shaders(profile)
+	fmt.printfln("[cached] %s", exe_name)
+	return nil
 }
 
 // components_need_rebuild reports whether any enabled component DLL is
@@ -1217,16 +1532,11 @@ run_build_jobs_parallel :: proc(jobs_in: [dynamic]Build_Job, parallelism: int) {
 	if n < 1 do n = 1
 	if n > len(jobs_in) do n = len(jobs_in)
 	if n == 1 {
-		// Single-worker fast path — no thread overhead. dispatch_job
-		// runs the needs_rebuild check first so the cache hit works
-		// for the n==1 case too.
 		for i in 0 ..< len(jobs_in) {
 			dispatch_job(&jobs_in[i])
 		}
 		return
 	}
-
-	fmt.printfln("[rbs] building %d component(s) with %d workers", len(jobs_in), n)
 
 	// Heap-allocate so the workers can take its address (parameters
 	// in Odin can't be addressed).
@@ -1255,18 +1565,10 @@ run_build_jobs_parallel :: proc(jobs_in: [dynamic]Build_Job, parallelism: int) {
 // BUILD MODULES
 // ============================================================================
 build_modules :: proc(settings: ^Core.Project_Settings, profile: rbs.Profile) {
-	fmt.println("")
-	fmt.println("==================================================")
-	fmt.println(" ENGINE COMPONENTS")
-	fmt.println("==================================================")
-
 	jobs := collect_build_jobs(settings, profile)
 	defer delete(jobs)
 
-	if len(jobs) == 0 {
-		fmt.println("  [skip] no enabled components to build")
-		return
-	}
+	if len(jobs) == 0 do return
 
 	// Warm source mtimes in parallel before the worker pool dispatches jobs, so
 	// each job's needs_rebuild is a memo lookup rather than a fresh tree walk.
@@ -1276,7 +1578,25 @@ build_modules :: proc(settings: ^Core.Project_Settings, profile: rbs.Profile) {
 	append(&roots, "../../Engine/src/Core", "../../Engine/src/Shared")
 	prefetch_source_mtimes(roots[:])
 
-	run_build_jobs_parallel(jobs, detect_parallelism())
+	stale: [dynamic]Build_Job
+	defer delete(stale)
+	for j in jobs {
+		dll_rel := join_project_path(j.profile.output, fmt.tprintf("%s.dll", j.name))
+		dll_abs, abs_err := filepath.abs(dll_rel, context.allocator)
+		if abs_err == nil && needs_rebuild(j.source_dir, dll_abs) {
+			append(&stale, j)
+		}
+		delete(dll_abs)
+		delete(dll_rel)
+	}
+
+	if len(stale) == 0 {
+		fmt.printfln("[build] %d components up to date", len(jobs))
+		return
+	}
+
+	fmt.printfln("[build] compiling %d of %d component(s)", len(stale), len(jobs))
+	run_build_jobs_parallel(stale, detect_parallelism())
 }
 
 
@@ -1323,30 +1643,47 @@ build_plugins :: proc(settings: ^Core.Project_Settings, profile: rbs.Profile) {
 //
 
 copy_project_config :: proc(profile: rbs.Profile) {
-	fmt.println("")
-	fmt.println("--------------------------------------------------")
-	fmt.println("Copying project configuration")
-	fmt.println("--------------------------------------------------")
-
-	// Always overwrite: the config is a few KB and a stale copy next to the
-	// executable silently wins over every setting the user just edited (it
-	// dropped environment_hdr, so the renderer fell back to the procedural sky).
-	err := rbs.copy(profile, "../config", "config", overwrite = true)
-
-	if err != nil {
-		fatal(
-			fmt.aprintf(
-				"ERROR: Failed to copy project configuration:\n\n" +
-				"  Source: ../config\n" +
-				"  Destination: %s/config\n" +
-				"  Error: %s",
-				profile.output,
-				err,
-			),
-		)
+	output_config_dir := join_project_path(profile.output, "config")
+	defer delete(output_config_dir)
+	if mkdir_err := os.make_directory_all(output_config_dir); mkdir_err != nil {
+		fatal(fmt.aprintf("ERROR: Failed to create config output directory:\n\n  %s\n  %v", output_config_dir, mkdir_err))
 	}
 
-	fmt.printfln("  ../config -> %s/config", profile.output)
+	// Copy everything except project.toml; that one is rendered below with
+	// entries this profile does not build disabled.
+	entries, read_err := rbs.read_dir_entries_fast("../config", context.allocator)
+	if read_err != nil {
+		fatal(fmt.aprintf("ERROR: Failed to read project configuration:\n\n  ../config\n  %s", read_err))
+	}
+	defer {
+		for e in entries do os.file_info_delete(e, context.allocator)
+		delete(entries)
+	}
+
+	for e in entries {
+		if e.name == "project.toml" do continue
+		from := fmt.aprintf("../config/%s", e.name)
+		to := fmt.aprintf("config/%s", e.name)
+		err := rbs.copy(profile, from, to, overwrite = true)
+		delete(from)
+		delete(to)
+		if err != nil {
+			fatal(
+				fmt.aprintf(
+					"ERROR: Failed to copy project configuration:\n\n" +
+					"  Source: ../config/%s\n" +
+					"  Destination: %s/config/%s\n" +
+					"  Error: %s",
+					e.name,
+					profile.output,
+					e.name,
+					err,
+				),
+			)
+		}
+	}
+
+	write_profile_project_config(profile)
 
 	if profile_is_headless(profile.output) {
 		prepare_headless_output(profile)
@@ -1354,12 +1691,10 @@ copy_project_config :: proc(profile: rbs.Profile) {
 }
 
 // prepare_headless_output keeps the headless output dir consistent with the
-// profile: the copied project.toml disables components that are not built, and
-// stale DLLs from an older build are removed. Called from both the full
-// pre-build path (via copy_project_config) and the cached build path.
+// profile: stale DLLs from an older build are removed and compiled shaders are
+// dropped because no GPU module is built.
 prepare_headless_output :: proc(profile: rbs.Profile) {
 	if !profile_is_headless(profile.output) do return
-	write_headless_project_config(profile)
 	prune_headless_component_dlls(profile)
 	// No GPU module is built, so compiled shaders are dead weight in the
 	// server distribution. A fresh headless build never creates them; this
@@ -1367,28 +1702,30 @@ prepare_headless_output :: proc(profile: rbs.Profile) {
 	remove_optional_dir(profile.output, "shaders")
 }
 
-// write_headless_project_config rewrites the copied project.toml so it matches
-// the DLLs RBS just built: GPU/UI/Editor modules and editor-only extensions are
-// disabled, and `required` is cleared alongside `enabled` because the runtime's
-// validate_entry_list rejects a required-but-disabled entry. Without this the
-// headless exe would abort at load on the missing required DLLs.
-write_headless_project_config :: proc(profile: rbs.Profile) {
+// write_profile_project_config renders the copied project.toml so it matches
+// the components this profile actually builds: Editor_Only entries are disabled
+// in game/debug builds, Game_Only entries in editor builds, and headless skips
+// GPU/UI/Editor entries. `required` is cleared alongside `enabled` because the
+// runtime's validate_entry_list rejects a required-but-disabled entry.
+write_profile_project_config :: proc(profile: rbs.Profile) {
 	filtered := project_config
 
 	filtered.modules = make([dynamic]Core.Component_Project_Entry, len(project_config.modules))
 	defer delete(filtered.modules)
 	for entry, i in project_config.modules {
 		filtered.modules[i] = entry
-		if contains_name(HEADLESS_SKIP_MODULES, entry.name) {
-			filtered.modules[i].enabled = false
-			filtered.modules[i].required = false
-		}
+		if !entry.enabled do continue
+		src := resolve_module_source(entry.name)
+		if should_build_module(entry.name, profile.output, src) do continue
+		filtered.modules[i].enabled = false
+		filtered.modules[i].required = false
 	}
 
 	filtered.extensions = make([dynamic]Core.Component_Project_Entry, len(project_config.extensions))
 	defer delete(filtered.extensions)
 	for entry, i in project_config.extensions {
 		filtered.extensions[i] = entry
+		if !entry.enabled do continue
 		src := resolve_extension_source(entry.name)
 		if should_build_extension(entry.name, profile.output, src) do continue
 		filtered.extensions[i].enabled = false
@@ -1398,18 +1735,18 @@ write_headless_project_config :: proc(profile: rbs.Profile) {
 	text := ProjectIO.render_project_settings_toml(filtered)
 	defer delete(text)
 
-	config_dir := join_project_path(profile.output, "config")
-	defer delete(config_dir)
-	if mkdir_err := os.make_directory_all(config_dir); mkdir_err != nil {
-		fatal(fmt.aprintf("ERROR: Failed to create headless config dir:\n\n  %s\n  %v", config_dir, mkdir_err))
-	}
-
 	path := join_project_path(profile.output, "config/project.toml")
 	defer delete(path)
-	if write_err := os.write_entire_file(path, transmute([]byte)text); write_err != nil {
-		fatal(fmt.aprintf("ERROR: Failed to write headless config:\n\n  %s\n  %v", path, write_err))
+
+	if existing, read_err := os.read_entire_file_from_path(path, context.allocator); read_err == nil {
+		same := string(existing) == text
+		delete(existing)
+		if same do return
 	}
-	fmt.printfln("  headless config: disabled GPU/UI/Editor entries in %s", path)
+
+	if write_err := os.write_entire_file(path, transmute([]byte)text); write_err != nil {
+		fatal(fmt.aprintf("ERROR: Failed to write profile config:\n\n  %s\n  %v", path, write_err))
+	}
 }
 
 // prune_headless_component_dlls removes DLLs that a previous build left in
@@ -1458,13 +1795,8 @@ remove_optional_dir :: proc(output, name: string) {
 }
 
 copy_project_scripts :: proc(profile: rbs.Profile) {
-	fmt.println("")
-	fmt.println("--------------------------------------------------")
-	fmt.println("Copying project scripts")
-	fmt.println("--------------------------------------------------")
-
 	if !os.exists("../scripts") {
-		fmt.println("  WARNING: ../scripts does not exist; skipping scripts copy.")
+		fmt.eprintln("  [warn] ../scripts does not exist; skipping scripts copy.")
 		return
 	}
 
@@ -1482,20 +1814,10 @@ copy_project_scripts :: proc(profile: rbs.Profile) {
 			),
 		)
 	}
-
-	fmt.printfln("  ../assets -> %s/assets", profile.output)
 }
 
 copy_project_assets :: proc(profile: rbs.Profile) {
-	fmt.println("")
-	fmt.println("--------------------------------------------------")
-	fmt.println("Copying project assets")
-	fmt.println("--------------------------------------------------")
-
 	if !sync_project_assets(profile, true) do fatal(fmt.aprintf("ERROR: Failed to copy the project asset trees into %s", profile.output))
-
-	if os.exists("../import") do fmt.printfln("  ../import -> %s/import", profile.output)
-	if os.exists("../assets") do fmt.printfln("  ../assets -> %s/assets", profile.output)
 }
 
 // sync_project_assets mirrors the cooked (../import) and raw (../assets) trees
@@ -1573,9 +1895,34 @@ asset_watch_worker :: proc(profile: ^rbs.Profile) {
 	}
 }
 
-// run_with_asset_watch syncs once before the program starts, then keeps
-// syncing until it exits. Tool profiles have no runtime asset tree, so they
-// run unwatched.
+// run_built_exe launches the compiled executable directly. `rune run` used
+// to delegate to `odin run`, which recompiles and re-links the entry package on
+// every invocation even when the cached executable was already current.
+@(private)
+run_built_exe :: proc(exe_path: string) {
+	p, start_err := os.process_start({
+		command = {exe_path},
+		stdin   = os.stdin,
+		stdout  = os.stdout,
+		stderr  = os.stderr,
+	})
+	if start_err != nil {
+		fmt.eprintfln("Failed to start %s: %v", exe_path, start_err)
+		return
+	}
+	state, wait_err := os.process_wait(p)
+	if wait_err != nil {
+		fmt.eprintfln("Process %s failed: %v", exe_path, wait_err)
+		return
+	}
+	if state.exit_code != 0 {
+		fmt.eprintfln("Process %s exited with code: %d", exe_path, state.exit_code)
+	}
+}
+
+// run_with_asset_watch builds when needed, then keeps the runtime asset tree
+// current while the program is alive. Tool profiles have no runtime asset tree,
+// so they run unwatched.
 @(private)
 run_with_asset_watch :: proc(ctx: rbs.Context, profile: rbs.Profile) {
 	if profile.output == ASSET_CONVERTER_OUTPUT_PATH {
@@ -1583,7 +1930,7 @@ run_with_asset_watch :: proc(ctx: rbs.Context, profile: rbs.Profile) {
 		return
 	}
 
-	copy_project_assets(profile)
+	if build_cached(ctx, profile) != nil do os.exit(1)
 
 	sync.mutex_lock(&ASSET_WATCH_STATE.mutex)
 	ASSET_WATCH_STATE.stop = false
@@ -1600,7 +1947,10 @@ run_with_asset_watch :: proc(ctx: rbs.Context, profile: rbs.Profile) {
 		thread.destroy(watch)
 	}
 
-	rbs.exec_odin_cmd(ctx, .Run, profile)
+	exe_name := fmt.tprintf("%s%s", profile.name, exe_ext_for(profile))
+	exe_path := join_project_path(profile.output, exe_name)
+	defer delete(exe_path)
+	run_built_exe(exe_path)
 }
 
 
@@ -1633,6 +1983,33 @@ find_odin_root :: proc() -> string {
 		if len(root) > 0 do return strings.clone(root, context.allocator)
 	}
 
+	// Look for the odin binary on PATH first: its directory is the install root
+	// on the standard layouts, so the common case avoids spawning `odin root`.
+	if probe_path, ok := os.lookup_env_alloc("PATH", context.allocator); ok {
+		defer delete(probe_path)
+		sep_buf := [1]u8{u8(os.Path_List_Separator)}
+		sep := string(sep_buf[:])
+		exe_name := "odin"
+		when ODIN_OS == .Windows {
+			exe_name = "odin.exe"
+		}
+		parts := strings.split(probe_path, sep)
+		defer delete(parts)
+		for dir in parts {
+			if len(dir) == 0 do continue
+			candidate, jerr := filepath.join({dir, exe_name}, context.allocator)
+			if jerr != nil do continue
+			found := os.exists(candidate)
+			delete(candidate)
+			if !found do continue
+			root, jerr2 := filepath.join({dir, "core"}, context.allocator)
+			if jerr2 != nil do continue
+			has_core := os.is_dir(root)
+			delete(root)
+			if has_core do return strings.clone(dir, context.allocator)
+		}
+	}
+
 	stdout_r, stdout_w, _ := os.pipe()
 	defer os.close(stdout_r)
 
@@ -1655,20 +2032,36 @@ find_odin_root :: proc() -> string {
 	return strings.clone(strings.trim_space(string(buf[:n])), context.allocator)
 }
 
+// copy_file_if_different copies src to dst only when the destination is missing
+// or has a different size/mtime. The destination keeps the source mtime so
+// subsequent builds skip the copy.
+@(private)
+copy_file_if_different :: proc(src, dst: string) -> (copied: bool, err: os.Error) {
+	src_info, src_err := os.stat(src, context.allocator)
+	if src_err != nil do return false, src_err
+	defer os.file_info_delete(src_info, context.allocator)
+
+	if dst_info, dst_err := os.stat(dst, context.allocator); dst_err == nil {
+		same := dst_info.size == src_info.size &&
+			dst_info.modification_time == src_info.modification_time
+		os.file_info_delete(dst_info, context.allocator)
+		if same do return false, nil
+	}
+
+	if copy_err := os.copy_file(dst, src); copy_err != nil do return false, copy_err
+	_ = os.chtimes(dst, src_info.modification_time, src_info.modification_time)
+	return true, nil
+}
+
 // copy_sdl3_runtime copies SDL3.dll from `<odin_root>/vendor/sdl3/` to
 // `<profile.output>/`. Silently no-ops if the source file doesn't
 // exist (e.g. platforms where SDL3 is system-linked rather than
 // vendored). Logs a warning and returns on copy failure so a missing
 // DLL doesn't fail the build outright.
 copy_sdl3_runtime :: proc(profile: rbs.Profile) {
-	fmt.println("")
-	fmt.println("--------------------------------------------------")
-	fmt.println("Copying native runtime libraries")
-	fmt.println("--------------------------------------------------")
-
 	root := find_odin_root()
 	if len(root) == 0 {
-		fmt.println("  [warn] could not locate Odin root (ODIN_ROOT / `odin root` failed); SDL3.dll not deployed")
+		fmt.eprintln("  [warn] could not locate Odin root (ODIN_ROOT / `odin root` failed); SDL3.dll not deployed")
 		return
 	}
 	defer delete(root)
@@ -1681,7 +2074,6 @@ copy_sdl3_runtime :: proc(profile: rbs.Profile) {
 		// Not all Odin installs ship the sdl3 vendor directory (e.g.
 		// older builds, custom installs). On Linux/macOS the SDL3
 		// binding links via system:SDL3 so there's nothing to copy.
-		fmt.printfln("  [skip] %s not found (system-linked or non-vendored SDL3)", src_path)
 		return
 	}
 
@@ -1689,12 +2081,9 @@ copy_sdl3_runtime :: proc(profile: rbs.Profile) {
 	dst_path, _ = filepath.join({profile.output, "SDL3.dll"}, context.allocator)
 	defer delete(dst_path)
 
-	if copy_err := os.copy_file(dst_path, src_path); copy_err != nil {
+	if _, copy_err := copy_file_if_different(src_path, dst_path); copy_err != nil {
 		fmt.eprintf("  [warn] failed to copy SDL3.dll (%s -> %s): %s\n", src_path, dst_path, copy_err)
-		return
 	}
-
-	fmt.printfln("  %s -> %s", src_path, dst_path)
 }
 
 // gns_native_library_name returns the platform GameNetworkingSockets shared
@@ -1744,17 +2133,15 @@ copy_gns_runtime :: proc(profile: rbs.Profile) {
 		}
 	}
 	if len(src) == 0 {
-		fmt.printfln("  [skip] %s not found (place it in BF_ENet/native/ or set BF_GNS_LIBRARY)", lib_name)
+		fmt.printfln("  [warn] %s not found (place it in BF_ENet/native/ or set BF_GNS_LIBRARY)", lib_name)
 		return
 	}
 	dst, dst_err := filepath.join({profile.output, lib_name}, context.allocator)
 	if dst_err != nil do return
 	defer delete(dst, context.allocator)
-	if copy_err := os.copy_file(dst, src); copy_err != nil {
+	if _, copy_err := copy_file_if_different(src, dst); copy_err != nil {
 		fmt.eprintf("  [warn] failed to copy %s (%s -> %s): %s\n", lib_name, src, dst, copy_err)
-		return
 	}
-	fmt.printfln("  %s -> %s", src, dst)
 }
 
 
@@ -1873,23 +2260,13 @@ canonicalize_project_config :: proc() {
 CLEANUP_TARGET_EXTS :: []string{".exp", ".pdb", ".lib"}
 
 cleanup_bin :: proc(profile: rbs.Profile) {
-	fmt.println("")
-	fmt.println("--------------------------------------------------")
-	fmt.println("Cleaning up build artifacts")
-	fmt.println("--------------------------------------------------")
-
-	if !os.exists(profile.output) {
-		fmt.printfln("  [skip] %s does not exist", profile.output)
-		return
-	}
+	if !os.exists(profile.output) do return
 
 	removed, failed: int
 	cleanup_walk(profile.output, &removed, &failed)
 
 	if removed > 0 {
-		fmt.printfln("  Removed %d file(s).", removed)
-	} else {
-		fmt.println("  Nothing to remove.")
+		fmt.printfln("  [clean] removed %d build artifact(s)", removed)
 	}
 	if failed > 0 {
 		fmt.eprintfln(
@@ -1912,7 +2289,7 @@ cleanup_walk :: proc(dir: string, removed, failed: ^int) {
 	if abs_err != nil do return
 	defer delete(abs_dir)
 
-	entries, err := os.read_all_directory_by_path(abs_dir, context.allocator)
+	entries, err := rbs.read_dir_entries_fast(abs_dir, context.allocator)
 	if err != nil do return
 	defer {
 		for e in entries {
@@ -1938,7 +2315,6 @@ cleanup_walk :: proc(dir: string, removed, failed: ^int) {
 				fmt.eprintfln("  [warn] could not remove %s: %v", full, rm_err)
 				failed^ += 1
 			} else {
-				fmt.printfln("  - %s", full)
 				removed^ += 1
 			}
 		case .Symlink, .Named_Pipe, .Socket, .Block_Device, .Character_Device, .Undetermined:
@@ -1957,10 +2333,9 @@ post_build_cleanup_bin :: proc(ctx: rbs.Context, profile: rbs.Profile) {
 	cleanup_bin(profile)
 
 	// The runtime asset tree is refreshed AFTER the build so the
-	// executable always serves the freshly cooked assets. This runs on
-	// the cached path too (exec_odin_cmd_cached calls cleanup_bin
-	// directly), so a build that changed nothing still re-syncs the
-	// asset tree with the source tree.
+	// executable always serves the freshly cooked assets. The cached
+	// path calls copy_project_assets directly as well, so a build that
+	// changed nothing still re-syncs the asset tree with the source tree.
 	copy_project_assets(profile)
 }
 
@@ -1983,7 +2358,7 @@ pre_build_debug :: proc(ctx: rbs.Context, profile: rbs.Profile) {
 	// no-ops for source compatibility.
 	build_modules(&project_config, profile)
 
- 	compile_shaders(profile)
+	compile_shaders(profile)
 
 	copy_project_config(profile)
 
@@ -2193,6 +2568,7 @@ main :: proc() {
 	// Free the dynamic arrays owned by Core.Project_Settings at exit. Safe to
 	// call on the zero-value returned by the .None / failed-read paths.
 	defer cleanup_project_config(&project_config)
+	defer save_package_import_cache()
 
 	// ========================================================================
 	// DEBUG PROFILE
@@ -2383,28 +2759,7 @@ main :: proc() {
 		log.destroy_console_logger(context.logger)
 		os.exit(1)
 	case .Loaded:
-		log.info("Loaded project configuration.")
-		// ------------------------------------------------------------------------
-		// Header
-		// ------------------------------------------------------------------------
-
-		fmt.println("")
-		fmt.println("==================================================")
-		fmt.println(" Odin Practice Build System")
-		fmt.println("==================================================")
-
-		fmt.printfln(" Project: %s", project_config.project_name)
-
-		fmt.printfln(
-			" Version: v%d.%d.%d",
-			project_config.version.major,
-			project_config.version.minor,
-			project_config.version.patch,
-		)
-
-		fmt.printfln(" Config:  %s", PROJECT_CONFIG_PATH)
-
-		fmt.println("==================================================")
+		// Configuration loaded; commands print their own concise status.
 	}
 
 	// ========================================================================
@@ -2440,7 +2795,7 @@ main :: proc() {
 	// ========================================================================
 
 	rbs.add_command(&ctx, "build", proc(ctx: rbs.Context, profile: rbs.Profile) {
-		exec_odin_cmd_cached(ctx, rbs.Odin_Command.Build, profile)
+		if build_cached(ctx, profile) != nil do os.exit(1)
 	})
 
 	// ========================================================================
@@ -2517,9 +2872,8 @@ main :: proc() {
 		exe_path, _ := filepath.join({profile.output, "bmap_baker.exe"}, context.allocator)
 		defer delete(exe_path)
 
-		// Auto-build if the binary is missing. This mirrors
-		// exec_odin_cmd_cached's "needs_rebuild" heuristic, just
-		// for the bake tool's output binary.
+		// Auto-build if the binary is missing. Mirrors build_cached's
+		// "needs_rebuild" heuristic for the bake tool's output binary.
 		if !os.exists(exe_path) {
 			fmt.printfln("[bake] %s missing; building", exe_path)
 			build_bmap_baker(profile)

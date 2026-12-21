@@ -30,7 +30,6 @@ exec_odin_cmd :: proc(ctx: Context, cmd: Odin_Command, profile: Profile) -> Erro
     defer delete(argv)
 
     script := strings.join(argv, " ", context.allocator)
-    fmt.printfln("%s\n", script)
     defer delete(script)
     
     if err := run_argv(argv, script); err != nil do return err
