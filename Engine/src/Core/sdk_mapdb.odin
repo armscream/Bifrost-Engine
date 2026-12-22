@@ -301,6 +301,24 @@ Map_DB_Terrain_Info :: struct {
 	tiled:        bool,
 }
 
+// Map_DB_Terrain_Material is the applied terrain surface material carried in the
+// .bmap TERRAIN_MATERIAL section. The graph is an authoring asset; this is the
+// resolved result the renderer needs: base material values plus the generated
+// surface/depth/thermal shader sources with placeholder bindless tokens and the
+// cooked texture paths that resolve them at runtime.
+Map_DB_Terrain_Material :: struct {
+	present:        bool,
+	applied:        bool,
+	base_color:     [4]f32,
+	grid_spacing:   f32,
+	grid_strength:  f32,
+	asset:          string,
+	samplers:       []string,
+	surface_source: string,
+	depth_source:   string,
+	thermal_source: string,
+}
+
 // Map_DB_Physics_Constraint mirrors Map_Physics_Constraint from BF_MapDB.
 Map_DB_Physics_Constraint :: struct {
 	type:                 Physics_Joint_Type,
@@ -576,6 +594,19 @@ Map_DB_Service_ABI :: struct {
 	// clears it) and applies it to the renderer.
 	environment_hdr:     proc() -> string,
 	set_environment_hdr: proc(path: string) -> bool,
+
+	// Per-level Environment intensity authored into the .bmap ENVIRONMENT
+	// section. environment_intensity reports false for legacy maps without one
+	// (fall back to the project renderer_settings.ambient_light).
+	environment_intensity:     proc() -> (value: f32, ok: bool),
+	set_environment_intensity: proc(value: f32) -> bool,
+
+	// Applied terrain material (the .bmap TERRAIN_MATERIAL section).
+	// terrain_material returns false when the map has no saved material.
+	// set_terrain_material stores the material and applies it to the renderer;
+	// passing nil clears it back to the prototype surface.
+	terrain_material:     proc(out: ^Map_DB_Terrain_Material) -> bool,
+	set_terrain_material: proc(material: ^Map_DB_Terrain_Material) -> bool,
 }
 
 // map_db_service resolves the BF_MapDB.Service handle from the
@@ -646,9 +677,9 @@ engine_release_map :: proc() -> Map_DB_Service_Result {
 }
 
 // engine_mapdb_stream_all eagerly streams every chunk in the
-// currently-loaded document. Use after engine_load_bmap if the
-// eager default was disabled (future-proofing) or to re-stream
-// after an unstream-all.
+// currently-loaded document and reconciles already-loaded chunks with document
+// edits. Use after engine_load_bmap if the eager default was disabled
+// (future-proofing) or to re-stream after an unstream-all.
 engine_mapdb_stream_all :: proc() -> Map_DB_Service_Result {
 	svc := map_db_service()
 	if svc == nil do return Map_DB_Service_Result{error = .Service_Missing}
@@ -842,6 +873,38 @@ engine_mapdb_set_environment_hdr :: proc(path: string) -> bool {
 	svc := map_db_service()
 	if svc == nil || svc.set_environment_hdr == nil do return false
 	return svc.set_environment_hdr(path)
+}
+
+// engine_mapdb_environment_intensity returns the loaded document's per-level
+// Environment intensity. ok is false for legacy maps that stored no value.
+engine_mapdb_environment_intensity :: proc() -> (value: f32, ok: bool) {
+	svc := map_db_service()
+	if svc == nil || svc.environment_intensity == nil do return 0, false
+	return svc.environment_intensity()
+}
+
+// engine_mapdb_set_environment_intensity stores the per-level Environment
+// intensity on the loaded document and applies it to the renderer.
+engine_mapdb_set_environment_intensity :: proc(value: f32) -> bool {
+	svc := map_db_service()
+	if svc == nil || svc.set_environment_intensity == nil do return false
+	return svc.set_environment_intensity(value)
+}
+
+// engine_mapdb_terrain_material reads the loaded document's applied terrain
+// material. Returned strings and slices are borrowed from the document.
+engine_mapdb_terrain_material :: proc(out: ^Map_DB_Terrain_Material) -> bool {
+	svc := map_db_service()
+	if svc == nil || svc.terrain_material == nil || out == nil do return false
+	return svc.terrain_material(out)
+}
+
+// engine_mapdb_set_terrain_material stores and applies the loaded document's
+// terrain material. Passing nil clears it back to the prototype surface.
+engine_mapdb_set_terrain_material :: proc(material: ^Map_DB_Terrain_Material) -> bool {
+	svc := map_db_service()
+	if svc == nil || svc.set_terrain_material == nil do return false
+	return svc.set_terrain_material(material)
 }
 
 //* DOCUMENT MUTATION (DP1)

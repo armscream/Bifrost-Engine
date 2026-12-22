@@ -270,12 +270,11 @@ Renderer_Service_ABI :: struct {
 		texture_index: u32,
 	) -> bool,
 	terrain_decals_clear_at: proc(index: u32),
-	// Temperature-only sibling of the terrain surface shader, used by the
-	// thermal G-buffer pass. Call before set_terrain_shader_source.
-	set_terrain_thermal_shader_source: proc(source: [^]u8, len: u32) -> bool,
-	// Auxiliary scope view, appended so the ABI is never reordered.
-	scope_settings:     proc(out: ^Renderer_Scope_Settings),
-	set_scope_settings: proc(settings: ^Renderer_Scope_Settings),
+	// reload_material re-reads a cooked material container (`materials/materials.bmat`)
+	// and updates its GPU material slots in place, so a material graph rebake is
+	// visible on existing mesh instances without reloading the model. Appended so
+	// the ABI is never reordered.
+	reload_material: proc(path: [^]u8, len: u32) -> bool,
 }
 
 @(private)
@@ -577,19 +576,6 @@ engine_renderer_set_post_settings :: proc(settings: ^Renderer_Post_Settings) -> 
 	return true
 }
 
-engine_renderer_scope_settings :: proc(out: ^Renderer_Scope_Settings) -> bool {
-	svc := renderer_service()
-	if svc == nil || svc.scope_settings == nil do return false
-	svc.scope_settings(out)
-	return true
-}
-
-engine_renderer_set_scope_settings :: proc(settings: ^Renderer_Scope_Settings) -> bool {
-	svc := renderer_service()
-	if svc == nil || svc.set_scope_settings == nil do return false
-	svc.set_scope_settings(settings)
-	return true
-}
 
 engine_renderer_graphics_settings :: proc(out: ^Graphics_Settings) -> bool {
 	svc := renderer_service()

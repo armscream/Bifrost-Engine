@@ -953,6 +953,17 @@ emit_bmat :: proc(
 		replaced := false
 		for &existing in materials {
 			if existing.name == mi.name {
+				// Once a material graph exists, the graph and the baked .bmat entry
+				// are the user's edit surface; a reimport of the source scene keeps
+				// them. Delete the graph to regenerate the material from source.
+				if merge && material_graph_exists_for(out_dir, mi.name) {
+					fmt.printfln(
+						"texture_baker: material %q has an editable graph; keeping the existing entry",
+						mi.name,
+					)
+					replaced = true
+					break
+				}
 				// A textureless source (typically an animation-only glTF that
 				// reuses the art material's name) must not erase the textures and
 				// factors a previous art cook installed. Re-cooking the same
@@ -1066,7 +1077,9 @@ main :: proc() {
 	// gltf_slots maps a PNG stem to its glTF-declared slot; nil means the
 	// scene had no readable glTF block and suffix grouping is all we have.
 	gltf_slots: map[string]int
+	scene_found := false
 	if scene_path, found := find_scene_file(cli.gltf_dir); found {
+		scene_found = true
 		if from_gltf, from_slots, gltf_ok := groups_from_gltf(scene_path); gltf_ok {
 			groups = from_gltf
 			gltf_slots = from_slots
@@ -1084,6 +1097,13 @@ main :: proc() {
 	defer delete(groups)
 
 	if len(groups) == 0 {
+		// A scene with no material block (for example an animation-only glTF
+		// cook) is a valid input: leave the existing material container or
+		// sidecars untouched instead of failing the cook.
+		if scene_found {
+			fmt.println("texture_baker: the scene has no materials; leaving materials unchanged")
+			return
+		}
 		fmt.eprintf("texture_baker: no materials in %s\n", cli.gltf_dir)
 		os.exit(4)
 	}
@@ -1126,6 +1146,17 @@ main :: proc() {
 
 	if !emit_bmat(groups, cli.output_dir, ap, cli.merge) {
 		os.exit(1)
+	}
+
+	graphs_written, graphs_kept, graphs_ok := emit_material_graphs(
+		groups, cli.output_dir, cli.merge,
+	)
+	if !graphs_ok do os.exit(1)
+	if graphs_written > 0 || graphs_kept > 0 {
+		fmt.printfln(
+			"[ok] wrote %d material graph(s), kept %d existing",
+			graphs_written, graphs_kept,
+		)
 	}
 
 	fmt.printfln("[ok] baked %d texture(s), %d failed", baked_ok, baked_failed)

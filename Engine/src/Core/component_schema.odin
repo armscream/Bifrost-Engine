@@ -181,14 +181,18 @@ component_field_asset :: proc(
 	}
 }
 
+@(private = "file")
+component_string_list_clone :: proc(src: []string, allocator: runtime.Allocator) -> []string {
+	if len(src) == 0 do return nil
+	out := make([]string, len(src), allocator)
+	for s, i in src do out[i] = strings.clone(s, allocator)
+	return out
+}
+
 component_value_clone :: proc(v: Component_Value, allocator := context.allocator) -> Component_Value {
 	out := v
-	if len(v.string_value) > 0 do out.string_value = strings.clone(v.string_value, allocator)
-	if len(v.string_list) > 0 {
-		values := make([]string, len(v.string_list), allocator)
-		for s, i in v.string_list do values[i] = strings.clone(s, allocator)
-		out.string_list = values
-	}
+	out.string_value = len(v.string_value) > 0 ? strings.clone(v.string_value, allocator) : ""
+	out.string_list = component_string_list_clone(v.string_list, allocator)
 	return out
 }
 
@@ -207,7 +211,7 @@ component_value_destroy :: proc(v: ^Component_Value, allocator: runtime.Allocato
 
 component_field_value_clone :: proc(v: Component_Field_Value, allocator := context.allocator) -> Component_Field_Value {
 	out := v
-	if len(v.name) > 0 do out.name = strings.clone(v.name, allocator)
+	out.name = len(v.name) > 0 ? strings.clone(v.name, allocator) : ""
 	out.value = component_value_clone(v.value, allocator)
 	return out
 }

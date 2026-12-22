@@ -58,11 +58,7 @@ system_schema_clone :: proc(src: System_Schema, allocator: runtime.Allocator) ->
 	out.required_components = clone_string_slice(src.required_components, allocator)
 	out.map_scope_include = clone_string_slice(src.map_scope_include, allocator)
 	out.map_scope_exclude = clone_string_slice(src.map_scope_exclude, allocator)
-	if len(src.fields) > 0 {
-		fields := make([]Core.Component_Field_Desc, len(src.fields), allocator)
-		for f, i in src.fields do fields[i] = component_field_desc_clone(f, allocator)
-		out.fields = fields
-	}
+	out.fields = component_field_desc_slice_clone(src.fields, allocator)
 	return out
 }
 
@@ -207,13 +203,13 @@ system_schema_register_builtins :: proc(registry: ^System_Schema_Registry) {
 		category = "AI",
 		default_enabled = true,
 		required_components = []string{"transform", "character_mover", "character_move_intent"},
-		stage = .Update,
+		stage = .PreUpdate,
 		domain = .Game,
 		map_scope_include = []string{"CCdemo"},
 		runtime_system = "Project.AIWander",
 		fields = []Core.Component_Field_Desc {
 			Core.component_field_f32("radius", "Wander Radius", 10.0, 0.5, 500, 0.5),
-			Core.component_field_f32("speed", "Move Speed Scale", 2.0, 0, 50, 0.1),
+			Core.component_field_f32("speed", "Move Speed Scale", 1.0, 0, 1.0, 0.05),
 			Core.component_field_f32("idle_min", "Idle Min", 1.0, 0, 60, 0.1),
 			Core.component_field_f32("idle_max", "Idle Max", 3.0, 0, 60, 0.1),
 			Core.component_field_f32("arrival_radius", "Arrival Radius", 0.5, 0.05, 10, 0.05),
@@ -273,32 +269,40 @@ Archetype_Registry :: struct {
 }
 
 @(private = "file")
+clone_archetype_components :: proc(src: []Archetype_Component, allocator: runtime.Allocator) -> []Archetype_Component {
+	if len(src) == 0 do return nil
+	components := make([]Archetype_Component, len(src), allocator)
+	for c, i in src {
+		components[i] = Archetype_Component{
+			type_key = len(c.type_key) > 0 ? strings.clone(c.type_key, allocator) : "",
+			name = len(c.name) > 0 ? strings.clone(c.name, allocator) : "",
+			fields = Core.component_field_values_clone(c.fields, allocator),
+		}
+	}
+	return components
+}
+
+@(private = "file")
+clone_archetype_systems :: proc(src: []Archetype_System, allocator: runtime.Allocator) -> []Archetype_System {
+	if len(src) == 0 do return nil
+	systems := make([]Archetype_System, len(src), allocator)
+	for s, i in src {
+		systems[i] = Archetype_System{
+			type_key = len(s.type_key) > 0 ? strings.clone(s.type_key, allocator) : "",
+			enabled = s.enabled,
+			config = Core.component_field_values_clone(s.config, allocator),
+		}
+	}
+	return systems
+}
+
+@(private = "file")
 archetype_desc_clone :: proc(src: Archetype_Desc, allocator: runtime.Allocator) -> Archetype_Desc {
 	out := src
 	out.key = len(src.key) > 0 ? strings.clone(src.key, allocator) : ""
 	out.display_name = len(src.display_name) > 0 ? strings.clone(src.display_name, allocator) : ""
-	if len(src.components) > 0 {
-		components := make([]Archetype_Component, len(src.components), allocator)
-		for c, i in src.components {
-			components[i] = Archetype_Component{
-				type_key = len(c.type_key) > 0 ? strings.clone(c.type_key, allocator) : "",
-				name = len(c.name) > 0 ? strings.clone(c.name, allocator) : "",
-				fields = Core.component_field_values_clone(c.fields, allocator),
-			}
-		}
-		out.components = components
-	}
-	if len(src.systems) > 0 {
-		systems := make([]Archetype_System, len(src.systems), allocator)
-		for s, i in src.systems {
-			systems[i] = Archetype_System{
-				type_key = len(s.type_key) > 0 ? strings.clone(s.type_key, allocator) : "",
-				enabled = s.enabled,
-				config = Core.component_field_values_clone(s.config, allocator),
-			}
-		}
-		out.systems = systems
-	}
+	out.components = clone_archetype_components(src.components, allocator)
+	out.systems = clone_archetype_systems(src.systems, allocator)
 	return out
 }
 
@@ -487,7 +491,7 @@ archetype_register_human_character :: proc(registry: ^Archetype_Registry) {
 			{type_key = "camera_rig", enabled = true, config = []Core.Component_Field_Value {}},
 			{type_key = "ai_wander", enabled = true, config = []Core.Component_Field_Value {
 				fv("radius", Core.component_value_f32(10.0)),
-				fv("speed", Core.component_value_f32(2.0)),
+				fv("speed", Core.component_value_f32(1.0)),
 				fv("idle_min", Core.component_value_f32(1.0)),
 				fv("idle_max", Core.component_value_f32(3.0)),
 				fv("arrival_radius", Core.component_value_f32(0.5)),

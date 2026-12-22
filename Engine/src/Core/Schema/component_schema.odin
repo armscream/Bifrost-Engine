@@ -13,19 +13,29 @@ Component_Schema_Registry :: struct {
 }
 
 @(private)
+component_string_slice_clone :: proc(src: []string, allocator: runtime.Allocator) -> []string {
+	if len(src) == 0 do return nil
+	out := make([]string, len(src), allocator)
+	for s, i in src do out[i] = len(s) > 0 ? strings.clone(s, allocator) : ""
+	return out
+}
+
+@(private)
 component_field_desc_clone :: proc(src: Core.Component_Field_Desc, allocator: runtime.Allocator) -> Core.Component_Field_Desc {
 	out := src
 	out.name = len(src.name) > 0 ? strings.clone(src.name, allocator) : ""
 	out.display_name = len(src.display_name) > 0 ? strings.clone(src.display_name, allocator) : ""
 	out.default_value = Core.component_value_clone(src.default_value, allocator)
-	if len(src.enum_labels) > 0 {
-		labels := make([]string, len(src.enum_labels), allocator)
-		for label, i in src.enum_labels {
-			labels[i] = len(label) > 0 ? strings.clone(label, allocator) : ""
-		}
-		out.enum_labels = labels
-	}
+	out.enum_labels = component_string_slice_clone(src.enum_labels, allocator)
 	return out
+}
+
+@(private)
+component_field_desc_slice_clone :: proc(src: []Core.Component_Field_Desc, allocator: runtime.Allocator) -> []Core.Component_Field_Desc {
+	if len(src) == 0 do return nil
+	fields := make([]Core.Component_Field_Desc, len(src), allocator)
+	for f, i in src do fields[i] = component_field_desc_clone(f, allocator)
+	return fields
 }
 
 @(private)
@@ -48,11 +58,7 @@ component_schema_clone :: proc(src: Core.Component_Schema, allocator: runtime.Al
 	out.display_name = len(src.display_name) > 0 ? strings.clone(src.display_name, allocator) : ""
 	out.category = len(src.category) > 0 ? strings.clone(src.category, allocator) : ""
 	out.ecs_name = len(src.ecs_name) > 0 ? strings.clone(src.ecs_name, allocator) : ""
-	if len(src.fields) > 0 {
-		fields := make([]Core.Component_Field_Desc, len(src.fields), allocator)
-		for f, i in src.fields do fields[i] = component_field_desc_clone(f, allocator)
-		out.fields = fields
-	}
+	out.fields = component_field_desc_slice_clone(src.fields, allocator)
 	return out
 }
 
@@ -279,6 +285,244 @@ component_schema_register_builtins :: proc(registry: ^Component_Schema_Registry)
 		ecs_name = "Script",
 		fields = []Core.Component_Field_Desc {
 			Core.component_field_string("graph_path", "Graph Path", .String, ""),
+		},
+	})
+
+	component_schema_register(registry, Core.Component_Schema{
+		key = "gui_layer",
+		display_name = "GUI Layer",
+		category = "GUI",
+		ecs_name = "GUI_Layer",
+		fields = []Core.Component_Field_Desc {
+			Core.component_field_string("scene", "Scene", .String, ""),
+			Core.component_field_bool("visible", "Visible", true),
+			Core.component_field_bool("interactive", "Interactive", true),
+			Core.component_field_i32("sort_order", "Sort Order", 0, -1000, 1000, 1),
+		},
+	})
+
+	component_schema_register(registry, Core.Component_Schema{
+		key = "audio_source",
+		display_name = "Audio Source",
+		category = "Audio",
+		ecs_name = "Audio_Source",
+		fields = []Core.Component_Field_Desc {
+			Core.component_field_asset("sound", "Sound", "", .Audio),
+			Core.component_field_f32("volume", "Volume", 1.0, 0, 4, 0.05),
+			Core.component_field_f32("pitch", "Pitch", 1.0, 0.1, 4, 0.05),
+			Core.component_field_bool("loop", "Loop", false),
+			Core.component_field_bool("play_on_start", "Play On Start", true),
+			Core.component_field_bool("spatial", "Spatial", true),
+			Core.component_field_f32("min_distance", "Min Distance", 1.0, 0, 1000, 0.1),
+			Core.component_field_f32("max_distance", "Max Distance", 30.0, 0, 10000, 1),
+		},
+	})
+
+	component_schema_register(registry, Core.Component_Schema{
+		key = "particle_emitter",
+		display_name = "Particle Emitter",
+		category = "Effects",
+		ecs_name = "Particle_Emitter",
+		fields = []Core.Component_Field_Desc {
+			Core.component_field_bool("enabled", "Enabled", true),
+			Core.component_field_f32("rate", "Rate", 10.0, 0, 10000, 1),
+			Core.component_field_f32("lifetime", "Lifetime", 2.0, 0.01, 1000, 0.1),
+			Core.component_field_i32("max_particles", "Max Particles", 128, 1, 100000, 1),
+			Core.component_field_f32("speed", "Speed", 3.0, 0, 1000, 0.1),
+			Core.component_field_f32("spread", "Spread", 0.5, 0, 3.1415927, 0.01),
+			Core.component_field_f32("size", "Size", 0.1, 0.001, 100, 0.01),
+			Core.component_field_vec3("color", "Colour", {1, 1, 1}),
+			Core.component_field_vec3("gravity", "Gravity", {0, -9.8, 0}),
+			Core.component_field_f32("drag", "Drag", 0.1, 0, 100, 0.01),
+			Core.component_field_enum("blend", "Blend", 0, []string{"Additive", "Alpha"}),
+		},
+	})
+
+	component_schema_register(registry, Core.Component_Schema{
+		key = "player_start",
+		display_name = "Player Start",
+		category = "Gameplay",
+		ecs_name = "Player_Start",
+		fields = []Core.Component_Field_Desc {
+			Core.component_field_string("spawn_group", "Spawn Group", .String, ""),
+			Core.component_field_bool("respawn", "Respawn", true),
+		},
+	})
+
+	component_schema_register(registry, Core.Component_Schema{
+		key = "decal",
+		display_name = "Decal",
+		category = "Rendering",
+		ecs_name = "Decal",
+		fields = []Core.Component_Field_Desc {
+			Core.component_field_asset("texture", "Texture", "", .Texture),
+			Core.component_field_vec3("size", "Size", {1, 1, 1}),
+			Core.component_field_f32("opacity", "Opacity", 1.0, 0, 1, 0.01),
+			Core.component_field_f32("fade", "Fade", 0.1, 0, 1, 0.01),
+			Core.component_field_bool("lit", "Lit", true),
+		},
+	})
+
+	component_schema_register(registry, Core.Component_Schema{
+		key = "reflection_probe",
+		display_name = "Reflection Probe",
+		category = "Rendering",
+		ecs_name = "Reflection_Probe",
+		fields = []Core.Component_Field_Desc {
+			Core.component_field_i32("resolution", "Resolution", 128, 16, 1024, 16),
+			Core.component_field_f32("intensity", "Intensity", 1.0, 0, 100, 0.05),
+			Core.component_field_f32("radius", "Radius", 10.0, 0.1, 10000, 0.5),
+			Core.component_field_bool("box_projection", "Box Projection", false),
+		},
+	})
+
+	component_schema_register(registry, Core.Component_Schema{
+		key = "trigger_volume",
+		display_name = "Trigger Volume",
+		category = "Volume",
+		ecs_name = "Trigger_Volume",
+		fields = []Core.Component_Field_Desc {
+			Core.component_field_string("trigger_tag", "Trigger Tag", .String, ""),
+			Core.component_field_bool("once", "Once", false),
+			Core.component_field_bool("enabled", "Enabled", true),
+		},
+	})
+
+	component_schema_register(registry, Core.Component_Schema{
+		key = "kill_volume",
+		display_name = "Kill Volume",
+		category = "Volume",
+		ecs_name = "Kill_Volume",
+		fields = []Core.Component_Field_Desc {
+			Core.component_field_f32("damage", "Damage", 1000, 0, 1000000, 10),
+			Core.component_field_bool("enabled", "Enabled", true),
+		},
+	})
+
+	component_schema_register(registry, Core.Component_Schema{
+		key = "audio_volume",
+		display_name = "Audio Volume",
+		category = "Volume",
+		ecs_name = "Audio_Volume",
+		fields = []Core.Component_Field_Desc {
+			Core.component_field_asset("sound", "Sound", "", .Audio),
+			Core.component_field_f32("volume", "Volume", 1.0, 0, 4, 0.05),
+			Core.component_field_bool("loop", "Loop", true),
+			Core.component_field_i32("priority", "Priority", 0, -1000, 1000, 1),
+			Core.component_field_bool("enabled", "Enabled", true),
+		},
+	})
+
+	component_schema_register(registry, Core.Component_Schema{
+		key = "post_process_volume",
+		display_name = "Post-Process Volume",
+		category = "Volume",
+		ecs_name = "Post_Process_Volume",
+		fields = []Core.Component_Field_Desc {
+			Core.component_field_string("profile", "Profile", .String, ""),
+			Core.component_field_f32("blend_distance", "Blend Distance", 2.0, 0, 100, 0.1),
+			Core.component_field_i32("priority", "Priority", 0, -1000, 1000, 1),
+			Core.component_field_bool("enabled", "Enabled", true),
+		},
+	})
+
+	component_schema_register(registry, Core.Component_Schema{
+		key = "fog_volume",
+		display_name = "Fog Volume",
+		category = "Volume",
+		ecs_name = "Fog_Volume",
+		fields = []Core.Component_Field_Desc {
+			Core.component_field_vec3("color", "Colour", {0.5, 0.5, 0.5}),
+			Core.component_field_f32("density", "Density", 0.1, 0, 10, 0.01),
+			Core.component_field_f32("height_falloff", "Height Falloff", 1.0, 0, 100, 0.1),
+			Core.component_field_bool("enabled", "Enabled", true),
+		},
+	})
+
+	component_schema_register(registry, Core.Component_Schema{
+		key = "nav_bounds",
+		display_name = "Nav Mesh Bounds",
+		category = "Volume",
+		ecs_name = "Nav_Bounds",
+		fields = []Core.Component_Field_Desc {
+			Core.component_field_f32("agent_radius", "Agent Radius", 0.35, 0, 10, 0.01),
+			Core.component_field_f32("agent_height", "Agent Height", 1.8, 0, 20, 0.01),
+			Core.component_field_bool("enabled", "Enabled", true),
+		},
+	})
+
+	component_schema_register(registry, Core.Component_Schema{
+		key = "light_probe_volume",
+		display_name = "Light Probe Volume",
+		category = "Volume",
+		ecs_name = "Light_Probe_Volume",
+		fields = []Core.Component_Field_Desc {
+			Core.component_field_i32("resolution", "Resolution", 4, 1, 64, 1),
+			Core.component_field_f32("spacing", "Spacing", 2.0, 0.1, 1000, 0.1),
+			Core.component_field_f32("intensity", "Intensity", 1.0, 0, 100, 0.05),
+			Core.component_field_bool("enabled", "Enabled", true),
+		},
+	})
+
+	component_schema_register(registry, Core.Component_Schema{
+		key = "reflection_probe_volume",
+		display_name = "Reflection Probe Volume",
+		category = "Volume",
+		ecs_name = "Reflection_Probe_Volume",
+		fields = []Core.Component_Field_Desc {
+			Core.component_field_i32("resolution", "Resolution", 128, 16, 1024, 16),
+			Core.component_field_f32("intensity", "Intensity", 1.0, 0, 100, 0.05),
+			Core.component_field_bool("box_projection", "Box Projection", false),
+			Core.component_field_bool("enabled", "Enabled", true),
+		},
+	})
+
+	component_schema_register(registry, Core.Component_Schema{
+		key = "occlusion_volume",
+		display_name = "Occlusion Volume",
+		category = "Volume",
+		ecs_name = "Occlusion_Volume",
+		fields = []Core.Component_Field_Desc {
+			Core.component_field_i32("priority", "Priority", 0, -1000, 1000, 1),
+			Core.component_field_bool("enabled", "Enabled", true),
+		},
+	})
+
+	component_schema_register(registry, Core.Component_Schema{
+		key = "streaming_volume",
+		display_name = "Streaming Volume",
+		category = "Volume",
+		ecs_name = "Streaming_Volume",
+		fields = []Core.Component_Field_Desc {
+			Core.component_field_string("streaming_level", "Streaming Level", .String, ""),
+			Core.component_field_i32("priority", "Priority", 0, -1000, 1000, 1),
+			Core.component_field_bool("enabled", "Enabled", true),
+		},
+	})
+
+	component_schema_register(registry, Core.Component_Schema{
+		key = "spawn_volume",
+		display_name = "Spawn Volume",
+		category = "Volume",
+		ecs_name = "Spawn_Volume",
+		fields = []Core.Component_Field_Desc {
+			Core.component_field_string("spawn_tag", "Spawn Tag", .String, ""),
+			Core.component_field_bool("player_only", "Player Only", false),
+			Core.component_field_i32("max_spawned", "Max Spawned", 0, 0, 10000, 1),
+			Core.component_field_bool("enabled", "Enabled", true),
+		},
+	})
+
+	component_schema_register(registry, Core.Component_Schema{
+		key = "culling_portal",
+		display_name = "Culling Portal",
+		category = "Volume",
+		ecs_name = "Culling_Portal",
+		fields = []Core.Component_Field_Desc {
+			Core.component_field_string("portal_tag", "Portal Tag", .String, ""),
+			Core.component_field_string("cull_group", "Cull Group", .String, ""),
+			Core.component_field_bool("two_sided", "Two Sided", true),
+			Core.component_field_bool("enabled", "Enabled", true),
 		},
 	})
 }

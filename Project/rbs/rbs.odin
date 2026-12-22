@@ -599,12 +599,13 @@ module_manifest_flag :: proc(source_dir, name, flag: string) -> bool {
 // STALE-SOURCE CHECK
 // ============================================================================
 //
-// Odin has no incremental linker on Windows — every `odin build -build-mode:dll`
+// Odin has no incremental linker on Windows - every `odin build -build-mode:dll`
 // re-runs the full link (~3-4s per DLL on this machine) even when nothing
-// changed. We side-step that by comparing the source tree's mtime to the
-// output DLL's mtime: if every .odin file is older than the .dll, we skip
-// the odin invocation entirely. Warm rebuilds used to take ~17s of pure
-// linker work; with this they take 0s for any unchanged module.
+// changed. We side-step that by comparing the newest source mtime of the
+// component and its imported packages to the output DLL's mtime: if every
+// .odin file is older than the .dll, we skip the odin invocation entirely.
+// Warm rebuilds used to take ~17s of pure linker work; with this they take
+// 0s for any unchanged module.
 //
 // Set RUNE_FORCE_REBUILD=1 to disable the optimisation (debug rbs itself).
 //
@@ -616,11 +617,12 @@ module_manifest_flag :: proc(source_dir, name, flag: string) -> bool {
 
 SOURCE_EXTS :: []string{".odin"}
 
-// The source-mtime walk is memoized per absolute root for the life of the
-// process: one build checks Core, Shared and every component tree several times
-// (exe staleness, component staleness, then each build job), and sources do not
-// change during a single `rune` invocation. `prefetch_source_mtimes` fills the
-// memo in parallel so the later checks are pure lookups.
+// The source-mtime walk is memoized per absolute directory for the life of the
+// process: one build checks the Project package, each component and every
+// imported package several times (exe staleness, component staleness, then each
+// build job), and sources do not change during a single `rune` invocation.
+// `prefetch_source_mtimes` fills the memo in parallel so the later checks are
+// pure lookups.
 @(private)
 MTIME_CACHE_MUTEX: sync.Mutex
 @(private)
@@ -635,10 +637,11 @@ source_mtime_key :: proc(root: string) -> string {
 	return strings.clone(abs)
 }
 
-// Returns the newest .odin mtime under `root`, memoized per absolute
-// directory. Recursive walks populate the memo for every subdirectory too, so
-// a prefetch of a module root makes the later per-package dependency-cache
-// validation a pure map lookup.
+// Returns the newest .odin mtime in `root` itself, memoized per absolute
+// directory. An Odin package is one directory; subdirectories are separate
+// packages and only participate when reached through a relative import (see
+// component_dependency_roots). Walking the whole subtree here made any edit to
+// a nested package or to Core/Shared invalidate every component.
 walk_max_source_mtime :: proc(root: string) -> time.Time {
 	key := source_mtime_key(root)
 	defer delete(key)
@@ -655,7 +658,7 @@ walk_max_source_mtime :: proc(root: string) -> time.Time {
 	if aerr != nil do return {}
 	defer delete(abs_root)
 
-	// time.Time zero value is "very old" — safe as initial accumulator.
+	// time.Time zero value is "very old" - safe as initial accumulator.
 	max_mt: time.Time
 	entries, err := rbs.read_dir_entries_fast(abs_root, context.allocator)
 	if err == nil {
@@ -664,28 +667,15 @@ walk_max_source_mtime :: proc(root: string) -> time.Time {
 			delete(entries)
 		}
 		for e in entries {
-			if e.type == .Directory {
-				// Skip rbs/rcc/rcp build-time caches and version-control
-				// dirs so a stray git checkout doesn't trigger a rebuild.
-				base := e.name
-				if base == ".git" || base == ".odin-cache" || base == "bin" || base == "node_modules" do continue
-				child, jerr := filepath.join({abs_root, base}, context.allocator)
-				if jerr != nil do continue
-				child_mt := walk_max_source_mtime(child)
-				delete(child)
-				if time.diff(max_mt, child_mt) > 0 {
-					max_mt = child_mt
-				}
-			} else if e.type == .Regular {
-				ext := filepath.ext(e.name)
-				match := false
-				for s in SOURCE_EXTS do if ext == s { match = true; break }
-				if !match do continue
-				// Modtime comparison: any newer file wins.
-				// Empirically time.diff(max_mt, e) > 0 when e > max_mt.
-				if time.diff(max_mt, e.modification_time) > 0 {
-					max_mt = e.modification_time
-				}
+			if e.type != .Regular do continue
+			ext := filepath.ext(e.name)
+			match := false
+			for s in SOURCE_EXTS do if ext == s { match = true; break }
+			if !match do continue
+			// Modtime comparison: any newer file wins.
+			// Empirically time.diff(max_mt, e) > 0 when e > max_mt.
+			if time.diff(max_mt, e.modification_time) > 0 {
+				max_mt = e.modification_time
 			}
 		}
 	}
@@ -769,9 +759,10 @@ forced_rebuild :: proc() -> bool {
 }
 
 // Odin packages import sibling packages by relative path (BF_MapDB imports
-// "../BF_ECS"), and each component DLL compiles those packages into itself. A
-// struct-layout change in an imported package must therefore invalidate the
-// importer's DLL even when none of the importer's own files were touched.
+// "../BF_ECS", Core imports "BF_Math" without a leading dot), and each
+// component DLL compiles those packages into itself. A struct-layout change in
+// an imported package must therefore invalidate the importer's DLL even when
+// none of the importer's own files were touched.
 @(private)
 odin_relative_import :: proc(line: string) -> (path: string, ok: bool) {
 	s := strings.trim_space(line)
@@ -792,7 +783,12 @@ odin_relative_import :: proc(line: string) -> (path: string, ok: bool) {
 	end := strings.index_byte(rest, '"')
 	if end < 0 do return "", false
 	imp := rest[:end]
-	if !strings.has_prefix(imp, ".") do return "", false
+	if len(imp) == 0 do return "", false
+	// A colon marks a collection import (core:, base:, vendor:), a drive
+	// letter, or a system library; anything else is relative to the
+	// importing file's directory.
+	if strings.contains(imp, ":") do return "", false
+	if filepath.is_abs(imp) do return "", false
 	return imp, true
 }
 
@@ -807,7 +803,7 @@ PACKAGE_IMPORT_CACHE_MUTEX: sync.Mutex
 @(private)
 PACKAGE_IMPORT_CACHE_FILE :: ".rcp-cache/rune-imports.cache"
 @(private)
-PACKAGE_IMPORT_CACHE_HEADER :: "RUNE_IMPORTS_V1\n"
+PACKAGE_IMPORT_CACHE_HEADER :: "RUNE_IMPORTS_V2\n"
 
 @(private)
 Import_Cache_Entry :: struct {
@@ -924,7 +920,7 @@ collect_package_import_roots :: proc(dir: string, out: ^[dynamic]string) {
 	}
 	sync.mutex_unlock(&PACKAGE_IMPORT_CACHE_MUTEX)
 
-	// Validate persisted entries against the package's recursive source mtime.
+	// Validate persisted entries against the package's own source mtime.
 	own_mtime := walk_max_source_mtime(dir)
 
 	sync.mutex_lock(&PACKAGE_IMPORT_CACHE_MUTEX)
@@ -962,67 +958,49 @@ collect_package_import_roots :: proc(dir: string, out: ^[dynamic]string) {
 collect_package_import_roots_uncached :: proc(dir: string, out: ^[dynamic]string) {
 	abs_dir, abs_err := filepath.abs(dir, context.allocator)
 	if abs_err != nil do return
+	defer delete(abs_dir)
 
-	stack: [dynamic]string
-	defer delete(stack)
-	append(&stack, abs_dir)
-
-	for len(stack) > 0 {
-		current := pop(&stack)
-		entries, read_err := rbs.read_dir_entries_fast(current, context.allocator)
-		if read_err != nil {
-			delete(current)
-			continue
-		}
-		for e in entries {
-			full, jerr := filepath.join({current, e.name}, context.allocator)
-			if jerr != nil {
-				os.file_info_delete(e, context.allocator)
-				continue
-			}
-			if e.type == .Directory {
-				base := e.name
-				if base == ".git" || base == ".odin-cache" || base == "bin" || base == "node_modules" {
-					delete(full)
-					os.file_info_delete(e, context.allocator)
-					continue
-				}
-				append(&stack, full)
-			} else if e.type == .Regular && filepath.ext(e.name) == ".odin" {
-				data, ferr := os.read_entire_file_from_path(full, context.allocator)
-				if ferr == nil {
-					remaining := string(data)
-					for len(remaining) > 0 {
-						line := remaining
-						if nl := strings.index_byte(remaining, '\n'); nl >= 0 {
-							line = remaining[:nl]
-							remaining = remaining[nl + 1:]
-						} else {
-							remaining = ""
-						}
-						imp, ok := odin_relative_import(line)
-						if !ok do continue
-						joined, ijerr := filepath.join({current, imp}, context.allocator)
-						if ijerr != nil do continue
-						cleaned, cerr := filepath.clean(joined, context.allocator)
-						delete(joined)
-						if cerr != nil do continue
-						if os.is_dir(cleaned) {
-							append(out, cleaned)
-						} else {
-							delete(cleaned)
-						}
-					}
-					delete(data)
-				}
-				delete(full)
-			} else {
-				delete(full)
-			}
-			os.file_info_delete(e, context.allocator)
-		}
+	// Read only this package's own .odin files. Subdirectories are separate
+	// packages; imports pulled in by the BFS walk discover them when compiled,
+	// so scanning the whole subtree would over-approximate the dependency graph.
+	entries, read_err := rbs.read_dir_entries_fast(abs_dir, context.allocator)
+	if read_err != nil do return
+	defer {
+		for e in entries do os.file_info_delete(e, context.allocator)
 		delete(entries)
-		delete(current)
+	}
+
+	for e in entries {
+		if e.type != .Regular || filepath.ext(e.name) != ".odin" do continue
+		full, jerr := filepath.join({abs_dir, e.name}, context.allocator)
+		if jerr != nil do continue
+		data, ferr := os.read_entire_file_from_path(full, context.allocator)
+		delete(full)
+		if ferr != nil do continue
+
+		remaining := string(data)
+		for len(remaining) > 0 {
+			line := remaining
+			if nl := strings.index_byte(remaining, '\n'); nl >= 0 {
+				line = remaining[:nl]
+				remaining = remaining[nl + 1:]
+			} else {
+				remaining = ""
+			}
+			imp, ok := odin_relative_import(line)
+			if !ok do continue
+			joined, ijerr := filepath.join({abs_dir, imp}, context.allocator)
+			if ijerr != nil do continue
+			cleaned, cerr := filepath.clean(joined, context.allocator)
+			delete(joined)
+			if cerr != nil do continue
+			if os.is_dir(cleaned) {
+				append(out, cleaned)
+			} else {
+				delete(cleaned)
+			}
+		}
+		delete(data)
 	}
 }
 
@@ -1103,27 +1081,12 @@ needs_rebuild :: proc(source_dir, output_dll: string) -> bool {
 	if dll_err != nil do return true
 	defer os.file_info_delete(dll_info, context.allocator)
 
-	// No sources → can't tell; rebuild to be safe.
+	// Newest source mtime of the component package and every package it imports
+	// transitively through relative imports. This includes Core and Shared (both
+	// are compiled into each DLL) without pulling in unrelated subpackages the
+	// component never imports.
 	src_max := walk_max_source_mtime(source_dir)
 
-	// Every component links the engine's Core package DIRECTLY (Core is
-	// not a DLL), so a change in Core has to invalidate every component
-	// that imports it. Without this a component keeps running against a
-	// stale Core - for example an old PROJECT_SETTINGS_API_VERSION, which
-	// makes the engine silently refuse to hand the settings over.
-	core_rels := []string {
-		"../../Engine/src/Core",
-		"../../Engine/src/Shared",
-	}
-	for core_rel in core_rels {
-		core_mt := walk_max_source_mtime(core_rel)
-		if time.diff(src_max, core_mt) > 0 {
-			src_max = core_mt
-		}
-	}
-
-	// Imported component packages (BF_MapDB -> ../BF_ECS, ...) are compiled into
-	// this DLL, so their sources are part of its staleness check too.
 	dep_roots := component_dependency_roots(source_dir)
 	defer {
 		for root in dep_roots do delete(root)
@@ -1136,9 +1099,7 @@ needs_rebuild :: proc(source_dir, output_dll: string) -> bool {
 		}
 	}
 
-	// A zero Time means we found nothing .odin — fall back to rebuild.
-	// time.diff(zero, zero) returns a non-negative zero duration, so
-	// comparing to zero is the natural "is this still the zero value" check.
+	// A zero Time means we found nothing .odin - fall back to rebuild.
 	if time.diff(src_max, {}) == 0 do return true
 
 	// Source newer than DLL → rebuild. Older → skip.
@@ -1245,123 +1206,48 @@ detect_parallelism :: proc() -> int {
 // EXE STALE-SOURCE CHECK
 // ============================================================================
 //
-// The final exe links against every DLL's import library (.lib) plus
-// Project/main.odin's own source tree. If none of those have been
-// touched since the exe was built, skip the odin invocation that
-// would otherwise re-link for ~3-4s.
+// The final exe links against every DLL's import library (.lib) plus the
+// Project package and everything it imports (Project/main.odin -> demo, Core,
+// Core/Engine, and the modules demo imports directly). If none of those have
+// been touched since the exe was built, skip the odin invocation that would
+// otherwise re-link for ~3-4s.
 //
-// We compare the maximum mtime of any tracked dependency against the
-// exe's mtime. Tracked dependencies:
-//   1. Project/*.odin (the project source tree; excludes rbs/, bin/, etc.)
-//   2. <output>/*.dll + <output>/*.lib (every DLL produced by step 1)
-//      - .dll is what survives the post_build_cleanup_bin pass; it's
-//        tracked alongside .lib so the cache stays valid whether or
-//        not the cleanup has run yet (e.g. fresh checkout, disabled
-//        post-build hook, etc.). .dll and .lib share the same mtime
-//        (produced by the same linker invocation) so tracking both is
-//        redundant but harmless.
-//   3. Engine/src/{Modules,Extensions}/* (every module/extension
-//      source dir listed in project.toml). The DLL staleness check
-//      inside needs_rebuild() catches source-vs-DLL mtimes, but that
-//      check only runs AFTER the DLL has been rebuilt. On the first
-//      invocation after editing a source file the DLL is still stale,
-//      so the exe check would otherwise see an old DLL mtime and skip
-//      the entire build chain. Walking engine source dirs here lets the
-//      exe check detect "source edited since last build" directly.
+// Tracked dependencies:
+//   1. The Project package and its transitive relative-import closure (each
+//      package contributes only the .odin files in its own directory).
+//   2. <output>/*.dll + <output>/*.lib: .dll is what survives the
+//      post_build_cleanup_bin pass; tracking both keeps the cache correct
+//      whether or not cleanup has run yet (fresh checkout, disabled hook).
+//
+// Component staleness is checked separately by components_need_rebuild, so
+// this check does not need to walk every module/extension source tree.
 
-EXE_TRACKED_EXTS   :: []string{".odin", ".lib", ".dll"}
-
-// DLL_DEPS_EXTS is the subset of EXE_TRACKED_EXTS matched by the
-// DLL-specific walker inside exe_max_dep_mtime (it only walks the
-// profile output dir, not the project source tree, so .odin is
-// irrelevant here).
+// DLL_DEPS_EXTS are the extensions produced by linker invocations in the
+// profile output directory.
 DLL_DEPS_EXTS      :: []string{".lib", ".dll"}
 
 exe_max_dep_mtime :: proc(project_root, profile_output: string) -> time.Time {
 	max_mt: time.Time
 
-	// Walk Project/ source files.
-	proj_abs, _ := filepath.abs(project_root, context.allocator)
-	defer delete(proj_abs)
-	stack: [dynamic]string
-	defer delete(stack)
-	append(&stack, proj_abs)
-
-	for len(stack) > 0 {
-		dir := pop(&stack)
-		entries, err := rbs.read_dir_entries_fast(dir, context.allocator)
-		if err != nil do continue
-		for e in entries {
-			full, jerr := filepath.join({dir, e.name}, context.allocator)
-			if jerr != nil {
-				os.file_info_delete(e, context.allocator)
-				continue
-			}
-			if e.type == .Directory {
-				base := e.name
-				if base == ".git" || base == ".odin-cache" || base == "bin" || base == "rbs" || base == "config" || base == "scripts" || base == "assets" || base == "node_modules" {
-					os.file_info_delete(e, context.allocator)
-					delete(full)
-					continue
-				}
-				append(&stack, full)
-			} else if e.type == .Regular {
-				ext := filepath.ext(e.name)
-				match := false
-				for s in EXE_TRACKED_EXTS do if ext == s { match = true; break }
-				if !match {
-					delete(full)
-					os.file_info_delete(e, context.allocator)
-					continue
-				}
-				if time.diff(max_mt, e.modification_time) > 0 {
-					max_mt = e.modification_time
-				}
-				delete(full)
-			}
-			os.file_info_delete(e, context.allocator)
-		}
-		delete(entries)
+	dep_roots := component_dependency_roots(project_root)
+	defer {
+		for root in dep_roots do delete(root)
+		delete(dep_roots)
 	}
-
-	// The executable links the engine's Core package and the shared asset
-	// formats DIRECTLY - they are not DLLs - so a change in those sources
-	// has to invalidate the cached executable. Without this the engine
-	// keeps running against a stale Core after a Core-only edit.
-	//
-	// Warm Core/Shared and every component source tree in parallel: the
-	// accumulation below and the later per-component checks then read the memo
-	// instead of re-walking the same trees.
-	core_rels := []string {
-		"../../Engine/src/Core",
-		"../../Engine/src/Shared",
-	}
-
-	prefetch_roots: [dynamic]string
-	defer delete(prefetch_roots)
-	append(&prefetch_roots, core_rels[0], core_rels[1])
-	for m in project_config.modules {
-		if !m.enabled do continue
-		if src := resolve_module_source(m.name); src != "" do append(&prefetch_roots, src)
-	}
-	for e in project_config.extensions {
-		if !e.enabled do continue
-		if src := resolve_extension_source(e.name); src != "" do append(&prefetch_roots, src)
-	}
-	prefetch_source_mtimes(prefetch_roots[:])
-
-	for core_rel in core_rels {
-		core_mt := walk_max_source_mtime(core_rel)
-		if time.diff(max_mt, core_mt) > 0 {
-			max_mt = core_mt
+	project_mt := walk_max_source_mtime(project_root)
+	if time.diff(max_mt, project_mt) > 0 do max_mt = project_mt
+	for root in dep_roots {
+		t := walk_max_source_mtime(root)
+		if time.diff(max_mt, t) > 0 {
+			max_mt = t
 		}
 	}
 
-	// Also check the DLL .lib + .dll files — the exe links the .lib
+	// Also check the DLL .lib + .dll files - the exe links the .lib
 	// produced by each DLL build, and the .dll is what survives the
-	// post_build_cleanup_bin pass (see EXE_TRACKED_EXTS). Both share
-	// the same mtime, but tracking both keeps the cache correct on a
-	// fresh checkout where cleanup hasn't run yet.
+	// post_build_cleanup_bin pass. Both share the same mtime, but tracking
+	// both keeps the cache correct on a fresh checkout where cleanup hasn't
+	// run yet.
 	out_abs, _ := filepath.abs(profile_output, context.allocator)
 	defer delete(out_abs)
 	libs, lerr := rbs.read_dir_entries_fast(out_abs, context.allocator)
@@ -1380,27 +1266,6 @@ exe_max_dep_mtime :: proc(project_root, profile_output: string) -> time.Time {
 			os.file_info_delete(e, context.allocator)
 		}
 		delete(libs)
-	}
-
-	// Engine module / extension source dirs. This catches edits made since
-	// the last build before the component DLLs have been rebuilt.
-	for m in project_config.modules {
-		if !m.enabled do continue
-		src := resolve_module_source(m.name)
-		if src == "" do continue
-		t := walk_max_source_mtime(src)
-		if time.diff(max_mt, t) > 0 {
-			max_mt = t
-		}
-	}
-	for e in project_config.extensions {
-		if !e.enabled do continue
-		src := resolve_extension_source(e.name)
-		if src == "" do continue
-		t := walk_max_source_mtime(src)
-		if time.diff(max_mt, t) > 0 {
-			max_mt = t
-		}
 	}
 
 	return max_mt

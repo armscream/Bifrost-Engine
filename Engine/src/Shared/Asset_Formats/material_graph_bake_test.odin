@@ -1,0 +1,204 @@
+// Engine/src/Shared/Asset_Formats/material_graph_bake_test.odin
+package asset_formats
+
+import "core:os"
+import "core:path/filepath"
+import "core:strings"
+import "core:testing"
+
+@(private)
+mg_bake_test_near :: proc(t: ^testing.T, got, want: f32, label: string) {
+	testing.expectf(t, abs(got - want) < 1e-4, "%s: got %v, want %v", label, got, want)
+}
+
+@(private)
+mg_bake_test_source :: proc() -> Material_Graph_Source {
+	src := Material_Graph_Source {
+		name               = "Brick Wall.001",
+		base_color_factor  = {0.8, 0.7, 0.6, 0.5},
+		emissive_factor    = {0.2, 0.1, 0.05},
+		emissive_strength  = 2,
+		metallic_factor    = 0.5,
+		roughness_factor   = 0.75,
+		occlusion_strength = 0.8,
+		double_sided       = true,
+		transparent        = true,
+		alpha_to_coverage  = true,
+	}
+	src.texture_sources[BMAT_SLOT_BASE_COLOR] = "textures/brick_base.btex"
+	src.texture_sources[BMAT_SLOT_NORMAL] = "textures/brick_normal.btex"
+	src.texture_sources[BMAT_SLOT_METALLIC_ROUGHNESS] = "textures/brick_mr.btex"
+	src.texture_sources[BMAT_SLOT_EMISSIVE] = "textures/brick_emissive.btex"
+	src.texture_sources[BMAT_SLOT_OCCLUSION] = "textures/brick_occ.btex"
+	return src
+}
+
+@(test)
+material_graph_bake_round_trips_generated_material :: proc(t: ^testing.T) {
+	src := mg_bake_test_source()
+	text := material_graph_build_text(src, context.allocator)
+	defer delete(text, context.allocator)
+
+	bake := material_graph_bake_text(text, "", context.allocator)
+	defer material_graph_bake_destroy(&bake, context.allocator)
+	testing.expect(t, bake.ok, bake.message)
+	if !bake.ok do return
+
+	testing.expect_value(t, bake.source.name, src.name)
+	for slot in 0 ..< BMAT_SLOT_COUNT {
+		testing.expect_value(t, bake.source.texture_sources[slot], src.texture_sources[slot])
+	}
+	mg_bake_test_near(t, bake.source.base_color_factor[0], 0.8, "base r")
+	mg_bake_test_near(t, bake.source.base_color_factor[1], 0.7, "base g")
+	mg_bake_test_near(t, bake.source.base_color_factor[2], 0.6, "base b")
+	mg_bake_test_near(t, bake.source.base_color_factor[3], 0.5, "base alpha")
+	mg_bake_test_near(t, bake.source.metallic_factor, 0.5, "metallic")
+	mg_bake_test_near(t, bake.source.roughness_factor, 0.75, "roughness")
+	mg_bake_test_near(t, bake.source.occlusion_strength, 0.8, "occlusion")
+	mg_bake_test_near(t, bake.source.emissive_factor[0], 0.4, "emissive r")
+	mg_bake_test_near(t, bake.source.emissive_factor[1], 0.2, "emissive g")
+	mg_bake_test_near(t, bake.source.emissive_factor[2], 0.1, "emissive b")
+	mg_bake_test_near(t, bake.source.emissive_strength, 1, "emissive strength")
+	testing.expect(t, bake.source.double_sided, "double sided flag")
+	testing.expect(t, bake.source.transparent, "transparent flag")
+	testing.expect(t, !bake.source.alpha_tested, "blend is not alpha tested")
+	testing.expect(t, bake.source.alpha_to_coverage, "alpha to coverage metadata")
+}
+
+@(test)
+material_graph_bake_untextured_preserves_factors_and_mask :: proc(t: ^testing.T) {
+	src := Material_Graph_Source {
+		name              = "Cutout Plastic",
+		base_color_factor = {0.2, 0.4, 0.6, 0.3},
+		emissive_factor   = {0, 0, 0},
+		emissive_strength = 1,
+		metallic_factor   = 0,
+		roughness_factor  = 0.4,
+		alpha_tested      = true,
+	}
+	text := material_graph_build_text(src, context.allocator)
+	defer delete(text, context.allocator)
+
+	bake := material_graph_bake_text(text, "", context.allocator)
+	defer material_graph_bake_destroy(&bake, context.allocator)
+	testing.expect(t, bake.ok, bake.message)
+	if !bake.ok do return
+
+	for slot in 0 ..< BMAT_SLOT_COUNT {
+		testing.expect_value(t, bake.source.texture_sources[slot], "")
+	}
+	mg_bake_test_near(t, bake.source.base_color_factor[0], 0.2, "base r")
+	mg_bake_test_near(t, bake.source.base_color_factor[1], 0.4, "base g")
+	mg_bake_test_near(t, bake.source.base_color_factor[2], 0.6, "base b")
+	mg_bake_test_near(t, bake.source.base_color_factor[3], 0.3, "base alpha")
+	mg_bake_test_near(t, bake.source.metallic_factor, 0, "metallic")
+	mg_bake_test_near(t, bake.source.roughness_factor, 0.4, "roughness")
+	testing.expect(t, bake.source.alpha_tested, "alpha tested flag")
+	testing.expect(t, !bake.source.transparent, "mask is not a blend")
+	testing.expect(t, !bake.source.double_sided, "default single sided")
+}
+
+@(test)
+material_graph_bake_reflects_edited_graph_values :: proc(t: ^testing.T) {
+	src := Material_Graph_Source {
+		name              = "Edited Bricks",
+		base_color_factor = {0.8, 0.7, 0.6, 1},
+		emissive_factor   = {0, 0, 0},
+		emissive_strength = 1,
+		metallic_factor   = 0.25,
+		roughness_factor  = 0.5,
+	}
+	src.texture_sources[BMAT_SLOT_BASE_COLOR] = "textures/brick_base.btex"
+	text := material_graph_build_text(src, context.allocator)
+	defer delete(text, context.allocator)
+
+	edited_colour, colour_changed := strings.replace_all(
+		text, "0.8,0.7,0.6,1", "0.25,0.5,0.75,1", context.allocator,
+	)
+	defer if colour_changed do delete(edited_colour, context.allocator)
+	edited_flags, flags_changed := strings.replace_all(
+		edited_colour, "key=\"Transparent\" kind=Bool value=0", "key=\"Transparent\" kind=Bool value=1",
+		context.allocator,
+	)
+	defer if flags_changed do delete(edited_flags, context.allocator)
+	bake_text := flags_changed ? edited_flags : edited_colour
+
+	bake := material_graph_bake_text(bake_text, "", context.allocator)
+	defer material_graph_bake_destroy(&bake, context.allocator)
+	testing.expect(t, bake.ok, bake.message)
+	if !bake.ok do return
+	mg_bake_test_near(t, bake.source.base_color_factor[0], 0.25, "edited base r")
+	mg_bake_test_near(t, bake.source.base_color_factor[1], 0.5, "edited base g")
+	mg_bake_test_near(t, bake.source.base_color_factor[2], 0.75, "edited base b")
+	testing.expect_value(t, bake.source.texture_sources[BMAT_SLOT_BASE_COLOR], "textures/brick_base.btex")
+	mg_bake_test_near(t, bake.source.metallic_factor, 0.25, "edited metallic")
+	mg_bake_test_near(t, bake.source.roughness_factor, 0.5, "edited roughness")
+	testing.expect(t, bake.source.transparent, "edited transparent switch")
+}
+
+@(test)
+material_graph_bake_rejects_unsupported_node_with_diagnostic :: proc(t: ^testing.T) {
+	src := mg_bake_test_source()
+	text := material_graph_build_text(src, context.allocator)
+	defer delete(text, context.allocator)
+
+	edited, changed := strings.replace_all(text, "Multiply Colour", "Mystery Node", context.allocator)
+	defer if changed do delete(edited, context.allocator)
+	bake := material_graph_bake_text(changed ? edited : text, "", context.allocator)
+	defer material_graph_bake_destroy(&bake, context.allocator)
+	testing.expect(t, !bake.ok, "an unsupported node fails the bake")
+	testing.expect(t, strings.contains(bake.message, "Mystery Node"), "the diagnostic names the node")
+}
+
+@(test)
+bmat_upsert_material_preserves_other_entries :: proc(t: ^testing.T) {
+	dir, dir_err := os.temp_directory(context.allocator)
+	if dir_err != nil do return
+	defer delete(dir, context.allocator)
+	path, join_err := filepath.join({dir, "bf_material_bake_upsert.bmat"}, context.allocator)
+	if join_err != nil do return
+	defer {
+		delete(path, context.allocator)
+		_ = os.remove(path)
+	}
+	_ = os.remove(path)
+
+	first := BMAT_MATERIAL_INPUT_DEFAULT
+	first.name = "First"
+	first.base_color_factor = {0.1, 0.2, 0.3, 1}
+	first.texture_sources[BMAT_SLOT_BASE_COLOR] = "textures/first.btex"
+	testing.expect(t, bmat_file_upsert_material(path, first, context.allocator), "first material writes")
+
+	second := BMAT_MATERIAL_INPUT_DEFAULT
+	second.name = "Second"
+	second.base_color_factor = {0.4, 0.5, 0.6, 1}
+	second.double_sided = true
+	testing.expect(t, bmat_file_upsert_material(path, second, context.allocator), "second material appends")
+
+	updated := first
+	updated.base_color_factor = {0.9, 0.8, 0.7, 0.6}
+	updated.roughness_factor = 0.33
+	testing.expect(t, bmat_file_upsert_material(path, updated, context.allocator), "first material replaces in place")
+
+	data, read_err := os.read_entire_file(path, context.allocator)
+	if read_err != nil {
+		testing.expect(t, false, "the upserted container should be readable")
+		return
+	}
+	defer delete(data, context.allocator)
+	view, parsed := bmat_view_parse(data, context.allocator)
+	if !parsed {
+		testing.expect(t, false, "the upserted container should parse")
+		return
+	}
+	defer bmat_view_destroy(&view)
+	testing.expect_value(t, len(view.materials), 2)
+	if len(view.materials) != 2 do return
+	testing.expect_value(t, bmat_material_name(&view, &view.materials[0]), "First")
+	testing.expect_value(t, bmat_material_name(&view, &view.materials[1]), "Second")
+	mg_bake_test_near(t, view.materials[0].base_color_factor[0], 0.9, "first updated r")
+	mg_bake_test_near(t, view.materials[0].roughness_factor, 0.33, "first updated roughness")
+	testing.expect_value(t, bmat_texture_source(&view, &view.materials[0], BMAT_SLOT_BASE_COLOR), "textures/first.btex")
+	mg_bake_test_near(t, view.materials[1].base_color_factor[0], 0.4, "second preserved r")
+	testing.expect(t, view.materials[1].double_sided != 0, "second preserved double sided")
+}

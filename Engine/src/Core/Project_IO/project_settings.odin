@@ -78,6 +78,7 @@ inject_default_project_settings :: proc() {
 
 	default_extensions := []Core.Project_Extension {
 		{name = "BF_GPU_Mesh", version = Core.BASEVERSION, enabled = false},
+		{name = "BF_GPU_Optics", version = Core.BASEVERSION, enabled = true},
 		{name = "BF_Editor_Level", version = Core.Version{0, 1, 0}, enabled = true},
 	}
 	append(&s.extensions, ..default_extensions)

@@ -39,10 +39,10 @@ net_server_metadata_clone :: proc(
 ) -> (out: Net_Server_Metadata, ok: bool) {
 	if allocator.procedure == nil do return {}, false
 	out = meta
-	if len(meta.server_name) > 0 do out.server_name = clone_string(meta.server_name, allocator)
-	if len(meta.map_key) > 0 do out.map_key = clone_string(meta.map_key, allocator)
-	if len(meta.game_version) > 0 do out.game_version = clone_string(meta.game_version, allocator)
-	if len(meta.rules) > 0 do out.rules = clone_string(meta.rules, allocator)
+	out.server_name = len(meta.server_name) > 0 ? clone_string(meta.server_name, allocator) : ""
+	out.map_key = len(meta.map_key) > 0 ? clone_string(meta.map_key, allocator) : ""
+	out.game_version = len(meta.game_version) > 0 ? clone_string(meta.game_version, allocator) : ""
+	out.rules = len(meta.rules) > 0 ? clone_string(meta.rules, allocator) : ""
 	return out, true
 }
 

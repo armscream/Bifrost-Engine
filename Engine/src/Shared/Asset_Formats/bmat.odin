@@ -34,7 +34,7 @@ BMAT_SLOT_NORMAL             :: 1
 BMAT_SLOT_METALLIC_ROUGHNESS :: 2
 BMAT_SLOT_EMISSIVE           :: 3
 BMAT_SLOT_OCCLUSION          :: 4
-BMAT_SLOT_THERMAL_MASK       :: 5
+BMAT_SLOT_CUSTOM_0       :: 5
 BMAT_SLOT_COUNT              :: 6
 BMAT_SLOT_COUNT_V1           :: 5
 
@@ -143,7 +143,7 @@ bmat_view_parse :: proc(
 				dst := &view.materials[i]
 				dst.name_offset = src.name_offset
 				for s in 0 ..< BMAT_SLOT_COUNT_V1 do dst.texture_sources[s] = src.texture_sources[s]
-				dst.texture_sources[BMAT_SLOT_THERMAL_MASK] = 0
+				dst.texture_sources[BMAT_SLOT_CUSTOM_0] = 0
 				dst.base_color_factor = src.base_color_factor
 				dst.emissive_factor = src.emissive_factor
 				dst.emissive_strength = src.emissive_strength

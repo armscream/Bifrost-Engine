@@ -40,6 +40,7 @@ cook_write_bmodel :: proc(
 	import_source: string = "",
 	nodes: []Cook_Model_Node = nil,
 	provenance: ^Cook_Model_Provenance = nil,
+	wind: ^Cook_Model_Wind = nil,
 ) -> (ok: bool, message: string) {
 	group := Cook_Model_Group {
 		name       = model_name,
@@ -47,7 +48,7 @@ cook_write_bmodel :: proc(
 		bounds_max = model_bounds_max,
 		meshes     = meshes,
 	}
-	return cook_write_bmodel_groups(path, {group}, skeleton_source, import_source, nodes, provenance)
+	return cook_write_bmodel_groups(path, {group}, skeleton_source, import_source, nodes, provenance, wind)
 }
 
 // cook_write_bmodel_groups serializes a manifest with one BMODEL_Model per
@@ -60,6 +61,7 @@ cook_write_bmodel_groups :: proc(
 	import_source: string = "",
 	nodes: []Cook_Model_Node = nil,
 	provenance: ^Cook_Model_Provenance = nil,
+	wind: ^Cook_Model_Wind = nil,
 ) -> (ok: bool, message: string) {
 	mesh_total := 0
 	for group in groups do mesh_total += len(group.meshes)
@@ -206,6 +208,22 @@ cook_write_bmodel_groups :: proc(
 		append(&sections, formats.Container_Section_Data{
 			id = formats.BMODEL_SECTION_PROVENANCE,
 			data = mem.ptr_to_bytes(&provenance_record),
+		})
+	}
+	wind_record: formats.BMODEL_Wind_Input
+	if wind != nil {
+		wind_record = formats.BMODEL_Wind_Input {
+			direction = wind.direction,
+			strength  = wind.strength,
+			speed     = wind.speed,
+			rolling   = wind.rolling,
+			amplitude = wind.amplitude,
+			phase     = wind.phase,
+			flags     = wind.flags,
+		}
+		append(&sections, formats.Container_Section_Data{
+			id = formats.BMODEL_SECTION_WIND,
+			data = mem.ptr_to_bytes(&wind_record),
 		})
 	}
 

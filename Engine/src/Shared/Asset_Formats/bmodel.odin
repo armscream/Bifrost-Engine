@@ -27,7 +27,7 @@ import "base:runtime"
 BMODEL_MAGIC :: [4]u8{'B', 'M', 'O', 'D'}
 
 BMODEL_VERSION_MAJOR :: u32(1)
-BMODEL_VERSION_MINOR :: u32(4)
+BMODEL_VERSION_MINOR :: u32(5)
 BMODEL_VERSION_PATCH :: u32(0)
 
 BMODEL_VERSION :: u32(
@@ -60,6 +60,14 @@ BMODEL_SECTION_NODES :: u32(7)
 // versions, seed, source object id and resolved-parameter hash for generated
 // models. Readers skip it when absent.
 BMODEL_SECTION_PROVENANCE :: u32(8)
+// WIND is additive: foliage/generated models publish the wind input the
+// runtime chunk wind system may drive either the material or a skeletal clip
+// with. Readers skip it when absent.
+BMODEL_SECTION_WIND :: u32(9)
+
+BMODEL_WIND_FLAG_ENABLED  :: u32(1 << 0)
+BMODEL_WIND_FLAG_MATERIAL :: u32(1 << 1)
+BMODEL_WIND_FLAG_SKELETAL :: u32(1 << 2)
 
 BMODEL_File_Header :: File_Header
 BMODEL_Section_Header :: Section_Header
@@ -105,6 +113,22 @@ BMODEL_Provenance :: struct #packed {
 	source_id_hi:          u64,
 }
 
+// BMODEL_Wind_Input is the model-level wind descriptor consumed by the
+// runtime chunk wind system. `direction` is the world-space breeze vector
+// (unit length), `amplitude` the authored sway scale and `phase` a stable
+// per-species offset. Flags select whether material and/or skeletal wind
+// should consume this input.
+BMODEL_Wind_Input :: struct #packed {
+	direction: [3]f32,
+	strength:  f32,
+	speed:     f32,
+	rolling:   f32,
+	amplitude: f32,
+	phase:     f32,
+	flags:     u32,
+	reserved:  u32,
+}
+
 // BMODEL_Node is one named transform of a static model. `parent` indexes the
 // same array (BMODEL_NODE_ROOT for a root). `rotation` is xyzw.
 BMODEL_NODE_ROOT :: u32(0xFFFFFFFF)
@@ -141,6 +165,8 @@ Bmodel_View :: struct {
 	nodes:                []BMODEL_Node,
 	provenance:           BMODEL_Provenance,
 	has_provenance:       bool,
+	wind:                 BMODEL_Wind_Input,
+	has_wind:             bool,
 	// import_source_offset points into STRINGS when the file carries an
 	// IMPORT_SOURCE section; has_import_source guards the empty case because
 	// offset 0 is a valid string-table entry (the model name).
@@ -230,6 +256,13 @@ bmodel_view_parse :: proc(
 		}
 	}
 
+	if wind_bytes := container_section(&container, BMODEL_SECTION_WIND);
+	   len(wind_bytes) >= size_of(BMODEL_Wind_Input) {
+		if read_struct_at(wind_bytes, &view.wind) {
+			view.has_wind = true
+		}
+	}
+
 	// Validate every model's mesh range exactly once.
 	for model in view.models {
 		if int(model.mesh_offset) + int(model.mesh_count) > mesh_count {
@@ -310,4 +343,24 @@ bmodel_provenance_tool_version :: #force_inline proc(view: ^Bmodel_View) -> stri
 bmodel_provenance_part :: #force_inline proc(view: ^Bmodel_View) -> string {
 	if view == nil || !view.has_provenance do return ""
 	return string_at(view.strings, view.provenance.part_offset)
+}
+
+// bmodel_wind returns the model-level wind input when the WIND section is
+// present. The chunk wind system can feed this directly into the material or
+// scale/rotate the authored skeletal wind clip.
+bmodel_wind :: proc(view: ^Bmodel_View) -> (wind: BMODEL_Wind_Input, ok: bool) {
+	if view == nil || !view.has_wind do return {}, false
+	return view.wind, true
+}
+
+bmodel_wind_enabled :: #force_inline proc(wind: BMODEL_Wind_Input) -> bool {
+	return (wind.flags & BMODEL_WIND_FLAG_ENABLED) != 0
+}
+
+bmodel_wind_material_enabled :: #force_inline proc(wind: BMODEL_Wind_Input) -> bool {
+	return (wind.flags & BMODEL_WIND_FLAG_MATERIAL) != 0
+}
+
+bmodel_wind_skeletal_enabled :: #force_inline proc(wind: BMODEL_Wind_Input) -> bool {
+	return (wind.flags & BMODEL_WIND_FLAG_SKELETAL) != 0
 }

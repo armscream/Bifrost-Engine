@@ -7,7 +7,7 @@
 package Core
 
 HUD_SERVICE_NAME    :: "BF_HUD.Service"
-HUD_SERVICE_VERSION :: u32(2)
+HUD_SERVICE_VERSION :: u32(3)
 
 HUD_Anchor :: enum u32 {
 	Top_Left,
@@ -61,6 +61,9 @@ HUD_Service_ABI :: struct {
 	api_version:      u32,
 	// Logical client size in points; matches the coordinate space HUD draws in.
 	window_size:      proc(instance: rawptr, width, height: ^f32) -> bool,
+	// The HUD host's CalcUI context, for interactive overlays (toolkits such as
+	// the shared server browser) that must share the HUD's draw list and atlas.
+	ui_context:       proc(instance: rawptr) -> rawptr,
 }
 
 @(private)
@@ -119,4 +122,14 @@ engine_hud_window_size :: proc() -> (width, height: f32, ok: bool) {
 	w, h: f32
 	if !svc.window_size(svc.instance, &w, &h) || !(w > 0) || !(h > 0) do return 0, 0, false
 	return w, h, true
+}
+
+// engine_hud_ui_context borrows the HUD's CalcUI context. UI toolkits built on
+// the Core UI widget facade (for example BF_ENet's server browser) should attach
+// to it instead of creating a second same-window context: BF_GPU keeps one
+// retained UI draw list and one texture-id namespace per window.
+engine_hud_ui_context :: proc() -> rawptr {
+	svc := hud_service()
+	if svc == nil || svc.ui_context == nil do return nil
+	return svc.ui_context(svc.instance)
 }

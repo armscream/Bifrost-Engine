@@ -19,7 +19,14 @@ schema_registry_registers_builtins_and_archetype :: proc(t: ^testing.T) {
 	testing.expect(t, schema_registry_init(&registry, context.allocator))
 	defer schema_registry_destroy(&registry)
 
-	for key in ([]string{"transform", "replication", "render_model", "light", "camera", "spring_arm", "character_mover", "character_move_intent", "script"}) {
+	for key in ([]string{
+		"transform", "replication", "render_model", "light", "camera", "spring_arm",
+		"character_mover", "character_move_intent", "script", "gui_layer",
+		"audio_source", "particle_emitter", "player_start", "decal", "reflection_probe",
+		"trigger_volume", "kill_volume", "audio_volume", "post_process_volume",
+		"fog_volume", "nav_bounds", "light_probe_volume", "reflection_probe_volume",
+		"occlusion_volume", "streaming_volume", "spawn_volume", "culling_portal",
+	}) {
 		testing.expectf(t, component_schema_find(&registry.components, key) != nil, "missing component schema %s", key)
 	}
 	render_model := component_schema_find(&registry.components, "render_model")
@@ -43,6 +50,18 @@ schema_registry_registers_builtins_and_archetype :: proc(t: ^testing.T) {
 		testing.expect(t, component_schema_field_find(camera, "spring_arm") != nil)
 		attach := component_schema_field_find(camera, "attach_mode")
 		if attach != nil do testing.expect_value(t, len(attach.enum_labels), 3)
+	}
+	gui_layer := component_schema_find(&registry.components, "gui_layer")
+	if gui_layer != nil {
+		for field in ([]string{"scene", "visible", "interactive", "sort_order"}) {
+			testing.expectf(t, component_schema_field_find(gui_layer, field) != nil, "missing gui_layer field %s", field)
+		}
+	}
+	culling_portal := component_schema_find(&registry.components, "culling_portal")
+	if culling_portal != nil {
+		for field in ([]string{"portal_tag", "cull_group", "two_sided", "enabled"}) {
+			testing.expectf(t, component_schema_field_find(culling_portal, field) != nil, "missing culling_portal field %s", field)
+		}
 	}
 
 	for key in ([]string{"character_movement", "camera_rig", "ai_wander", "entity_spawner"}) {

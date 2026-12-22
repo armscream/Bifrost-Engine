@@ -24,6 +24,8 @@ Asset_Record :: struct {
 	// the source text plus declared subgraphs/dependencies in refs.
 	source_hash: u64,
 	version:     u32,
+	// Index into Asset_DB.queued plus one; 0 when the record is not queued.
+	queued_index: u32,
 }
 
 @(private)
@@ -35,6 +37,7 @@ Asset_Key :: struct {
 Asset_DB :: struct {
 	allocator:   runtime.Allocator,
 	records:     [dynamic]Asset_Record, // index + 1 == Asset_ID
+	queued:      [dynamic]Asset_ID,     // records currently in .Queued state
 	free_list:   [dynamic]u32,          // record indices available for reuse
 	by_key:      map[Asset_Key]Asset_ID,
 	generation:  u64,
@@ -48,6 +51,7 @@ asset_db_init :: proc(db: ^Asset_DB, allocator := context.allocator) -> bool {
 	if db.initialized do return true
 	db.allocator = allocator
 	db.records = make([dynamic]Asset_Record, 0, 64, allocator)
+	db.queued = make([dynamic]Asset_ID, 0, 16, allocator)
 	db.free_list = make([dynamic]u32, 0, 16, allocator)
 	db.by_key = make(map[Asset_Key]Asset_ID, allocator)
 	db.generation = 1
@@ -63,6 +67,7 @@ asset_db_destroy :: proc(db: ^Asset_DB) {
 		delete(record.refs, db.allocator)
 	}
 	delete(db.records)
+	delete(db.queued)
 	delete(db.free_list)
 	delete(db.by_key)
 	db^ = {}
@@ -200,12 +205,34 @@ asset_bump :: proc(db: ^Asset_DB, record: ^Asset_Record) {
 	record.generation = u32(db.generation)
 }
 
+@(private)
+asset_queue_add :: proc(db: ^Asset_DB, record: ^Asset_Record) {
+	if record.queued_index != 0 do return
+	append(&db.queued, record.id)
+	record.queued_index = u32(len(db.queued))
+}
+
+@(private)
+asset_queue_remove :: proc(db: ^Asset_DB, record: ^Asset_Record) {
+	if record.queued_index == 0 do return
+	index := int(record.queued_index - 1)
+	record.queued_index = 0
+	last := pop(&db.queued)
+	if index < len(db.queued) {
+		db.queued[index] = last
+		if moved := asset_get(db, last); moved != nil {
+			moved.queued_index = u32(index + 1)
+		}
+	}
+}
+
 asset_request :: proc(db: ^Asset_DB, id: Asset_ID) -> bool {
 	record := asset_get(db, id)
 	if record == nil do return false
 	if record.state == .Ready do return true
 	if record.state == .Queued || record.state == .Loading do return true
 	record.state = .Queued
+	asset_queue_add(db, record)
 	asset_bump(db, record)
 	return true
 }
@@ -213,6 +240,7 @@ asset_request :: proc(db: ^Asset_DB, id: Asset_ID) -> bool {
 asset_mark_loading :: proc(db: ^Asset_DB, id: Asset_ID) -> bool {
 	record := asset_get(db, id)
 	if record == nil do return false
+	asset_queue_remove(db, record)
 	record.state = .Loading
 	asset_bump(db, record)
 	return true
@@ -221,6 +249,7 @@ asset_mark_loading :: proc(db: ^Asset_DB, id: Asset_ID) -> bool {
 asset_mark_ready :: proc(db: ^Asset_DB, id: Asset_ID) -> bool {
 	record := asset_get(db, id)
 	if record == nil do return false
+	asset_queue_remove(db, record)
 	record.state = .Ready
 	if len(record.error) > 0 {
 		delete(record.error, db.allocator)
@@ -233,6 +262,7 @@ asset_mark_ready :: proc(db: ^Asset_DB, id: Asset_ID) -> bool {
 asset_mark_unloaded :: proc(db: ^Asset_DB, id: Asset_ID) -> bool {
 	record := asset_get(db, id)
 	if record == nil do return false
+	asset_queue_remove(db, record)
 	record.state = .Unloaded
 	if len(record.error) > 0 {
 		delete(record.error, db.allocator)
@@ -245,6 +275,7 @@ asset_mark_unloaded :: proc(db: ^Asset_DB, id: Asset_ID) -> bool {
 asset_mark_failed :: proc(db: ^Asset_DB, id: Asset_ID, message: string) -> bool {
 	record := asset_get(db, id)
 	if record == nil do return false
+	asset_queue_remove(db, record)
 	record.state = .Failed
 	if len(record.error) > 0 do delete(record.error, db.allocator)
 	record.error = len(message) > 0 ? strings.clone(message, db.allocator) : ""
@@ -294,6 +325,7 @@ asset_release :: proc(db: ^Asset_DB, id: Asset_ID) -> bool {
 	if len(record.error) > 0 do delete(record.error, db.allocator)
 	delete(record.refs, db.allocator)
 
+	asset_queue_remove(db, record)
 	index := u32(id) - 1
 	record^ = {}
 	append(&db.free_list, index)

@@ -534,6 +534,48 @@ test_import_fragment_reports_shader_location :: proc(t: ^testing.T) {
 // Only bucket and features select a variant. Surface values and sampler slots are
 // uniforms, so they must not multiply pipelines.
 @(test)
+test_emit_extended_math_and_utility_ops :: proc(t: ^testing.T) {
+	b: Builder
+	builder_init(&b)
+	defer builder_destroy(&b)
+
+	appended := append_expr(&b, vec3_expr(&b, 1, 2, 3), f32_expr(&b, 4))
+	appended_glsl := emit_expr(appended, nil)
+	defer delete(appended_glsl)
+	testing.expect_value(t, appended.type, Value_Type.Vec4)
+	testing.expectf(t, strings.contains(appended_glsl, "vec4("), "append should construct a vec4: %s", appended_glsl)
+
+	conditional := if_expr(&b, f32_expr(&b, 1), vec3_expr(&b, 1, 0, 0), vec3_expr(&b, 0, 1, 0))
+	conditional_glsl := emit_expr(conditional, nil)
+	defer delete(conditional_glsl)
+	testing.expect_value(t, conditional.type, Value_Type.Vec3)
+	testing.expectf(t, strings.contains(conditional_glsl, "?"), "if should emit a ternary: %s", conditional_glsl)
+
+	ceiled := emit_expr(unary(&b, .Ceil, f32_expr(&b, 1.2)), nil)
+	defer delete(ceiled)
+	testing.expect(t, strings.contains(ceiled, "ceil("))
+	modded := emit_expr(binary(&b, .Mod, f32_expr(&b, 3), f32_expr(&b, 2)), nil)
+	defer delete(modded)
+	testing.expect(t, strings.contains(modded, "mod("))
+
+	m := Material {
+		bucket = {domain = .Terrain, material_class = .Opaque, cull = .None},
+		surface = {
+			base_colour = vec3_expr(&b, 0.5, 0.5, 0.5),
+			roughness   = fresnel(&b, f32_expr(&b, 5), f32_expr(&b, 1.5)),
+			emissive    = unary(&b, .Black_Body, f32_expr(&b, 6500)),
+			specular    = vector_noise_2d(&b, input(&b, .UV), 0.05, 0, 2),
+		},
+	}
+	glsl := emit_terrain_fragment(&m)
+	defer delete(glsl)
+	testing.expectf(t, strings.contains(glsl, "bf_fresnel(v_normal,"), "glsl:\n%s", glsl)
+	testing.expect(t, strings.contains(glsl, "bf_blackbody("))
+	testing.expect(t, strings.contains(glsl, "vec3 bf_camera_pos()"))
+	testing.expect(t, strings.contains(glsl, "bf_noise_vec3("))
+}
+
+@(test)
 test_variant_key_ignores_material_values :: proc(t: ^testing.T) {
 	base := Bucket{domain = .Terrain, material_class = .Opaque, cull = .None}
 	m1 := Material{bucket = base, features = {}}

@@ -12,7 +12,10 @@ import "./UI"
 // ============================================================================
 
 //* ENGINE
-engine_is_editor  :: proc() -> bool { return RUN_EDITOR }
+engine_is_editor :: proc() -> bool {
+	if RUN_EDITOR do return true
+	return SDK_ENGINE_STATE != nil && SDK_ENGINE_STATE.run_editor
+}
 engine_is_running :: proc() -> bool { return ENGINE_RUNNING }
 
 // Request a graceful shutdown from game code; the engine loop exits on the
@@ -37,6 +40,13 @@ SDK_BOUND_REGISTRY: ^Service_Registry
 sdk_service_registry :: proc() -> ^Service_Registry {
 	if SDK_BOUND_REGISTRY != nil do return SDK_BOUND_REGISTRY
 	return &GLOBAL_SERVICE_REGISTRY
+}
+
+// engine_service_registry exposes the registry this module's SDK helpers use,
+// so game code and editor extensions can resolve optional extension services
+// without importing their implementation packages.
+engine_service_registry :: proc() -> ^Service_Registry {
+	return sdk_service_registry()
 }
 
 service_abi :: proc(name: string, $T: typeid) -> ^T {

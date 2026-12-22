@@ -158,7 +158,7 @@ SERVICE_REGISTRY_API_VERSION       :: u32(1)
 RESOURCE_REGISTRY_API_VERSION      :: u32(1)
 EVENT_REGISTRY_API_VERSION         :: u32(1)
 PROJECT_SETTINGS_API_VERSION       :: u32(9)
-ENGINE_STATE_API_VERSION           :: u32(4)
+ENGINE_STATE_API_VERSION           :: u32(5)
 ASSET_DB_API_VERSION               :: u32(1)
 SCHEMA_REGISTRY_API_VERSION        :: u32(1)
 
@@ -183,4 +183,8 @@ Engine_State :: struct {
 	// Shared across module DLLs (each has its own Core globals) so game HUD
 	// menus can suppress camera look and mouse capture everywhere.
 	game_ui_active: bool,
+
+	// Host build domain. Module DLLs compile their own Core with RUN_EDITOR
+	// false, so they read this instead (see Core.engine_is_editor).
+	run_editor: bool,
 }

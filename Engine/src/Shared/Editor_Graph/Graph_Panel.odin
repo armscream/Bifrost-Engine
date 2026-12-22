@@ -39,7 +39,7 @@ make_shell :: proc(
 			size_flags_h  = {.Fill},
 			size_flags_v  = {.Fill, .Expand},
 			shrink_weight = 1,
-			separation    = 6,
+			separation    = 4,
 			clip_contents = .On,
 		},
 	})
@@ -48,9 +48,9 @@ make_shell :: proc(
 			name          = toolbar_name,
 			size_flags_h  = {.Fill},
 			size_flags_v  = {.Fill},
-			min_size      = {0, 26},
+			min_size      = {0, 22},
 			shrink_weight = 1,
-			separation    = 6,
+			separation    = 4,
 			clip_contents = .On,
 		},
 	})
@@ -75,7 +75,7 @@ make_canvas :: proc(
 			size_flags_h  = {.Fill},
 			size_flags_v  = {.Fill, .Expand},
 			shrink_weight = 1,
-			separation    = 6,
+			separation    = 4,
 			clip_contents = .On,
 		},
 	})
@@ -147,7 +147,7 @@ toolbar_button :: proc(
 	return CGUI.Make_Button(gui, parent, CGUI.Button_Opts {
 		Base_Opts = CGUI.Base_Opts {
 			name          = text,
-			min_size      = {min_width, 22},
+			min_size      = {min_width, 18},
 			size_flags_h  = {.Fill},
 			shrink_weight = 1,
 			use_theme     = true,

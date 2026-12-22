@@ -43,6 +43,19 @@ Cook_Model_Mesh :: struct {
 	material_index:  u32,
 }
 
+// Cook_Model_Wind is optional model-level wind metadata written into the
+// additive WIND section so a runtime chunk wind system can drive materials or
+// skeletal wind clips.
+Cook_Model_Wind :: struct {
+	direction: [3]f32,
+	strength:  f32,
+	speed:     f32,
+	rolling:   f32,
+	amplitude: f32,
+	phase:     f32,
+	flags:     u32,
+}
+
 // Cook_Model_Provenance is optional generator metadata written into a
 // `.bmodel` PROVENANCE section. All strings are borrowed for the write call.
 Cook_Model_Provenance :: struct {

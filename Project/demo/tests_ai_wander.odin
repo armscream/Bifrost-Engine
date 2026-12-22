@@ -116,6 +116,16 @@ project_test_nav_line_walkable :: proc(
 	return true
 }
 
+@(private = "file")
+ai_wander_test_step :: proc(
+	world: ^ECS.World,
+	schemas: ^CoreSchema.Schema_Registry,
+	dt: f32,
+) {
+	ECS.ecs_run_entity_systems(world, schemas, .PreUpdate, dt)
+	ECS.ecs_run_entity_systems(world, schemas, .Update, dt)
+}
+
 @(private)
 project_test_register_ecs :: proc(
 	registry: ^Core.Service_Registry,
@@ -292,19 +302,27 @@ ai_wander_project_system_drives_character_and_respects_possession :: proc(t: ^te
 
 	dt := f32(1.0 / 60.0)
 	max_range := f32(0)
+	max_step_speed := f32(0)
+	prev_pos := [3]f32{0, 0, 0}
 	min_y := f32(1.0e9)
 	max_y := f32(-1.0e9)
 	for _ in 0 ..< 180 {
-		ECS.ecs_run_entity_systems(world, &schemas, .Update, dt)
+		ai_wander_test_step(world, &schemas, dt)
 		tr: Core.Map_DB_Transform
 		if Core.engine_ecs_get_transform(entity, &tr) {
 			range_x := f32(math.sqrt(f64(tr.position[0] * tr.position[0] + tr.position[2] * tr.position[2])))
 			if range_x > max_range do max_range = range_x
+			step_x := tr.position[0] - prev_pos[0]
+			step_z := tr.position[2] - prev_pos[2]
+			step_speed := f32(math.sqrt(f64(step_x * step_x + step_z * step_z))) / dt
+			if step_speed > max_step_speed do max_step_speed = step_speed
+			prev_pos = tr.position
 			if tr.position[1] < min_y do min_y = tr.position[1]
 			if tr.position[1] > max_y do max_y = tr.position[1]
 		}
 	}
 	testing.expectf(t, max_range > 1.0, "character wandered xz range=%f", max_range)
+	testing.expectf(t, max_step_speed > 4.0 && max_step_speed <= 5.0 * 1.25, "AI runs at character move speed=%f", max_step_speed)
 	testing.expectf(t, min_y > -0.5 && max_y < 0.8, "character stayed on terrain y=[%f,%f]", min_y, max_y)
 
 	controller := Core.engine_controller_local()
@@ -312,10 +330,10 @@ ai_wander_project_system_drives_character_and_respects_possession :: proc(t: ^te
 		testing.fail(t)
 		return
 	}
-	for _ in 0 ..< 20 do ECS.ecs_run_entity_systems(world, &schemas, .Update, dt)
+	for _ in 0 ..< 20 do ai_wander_test_step(world, &schemas, dt)
 	before: Core.Map_DB_Transform
 	testing.expect(t, Core.engine_ecs_get_transform(entity, &before))
-	for _ in 0 ..< 60 do ECS.ecs_run_entity_systems(world, &schemas, .Update, dt)
+	for _ in 0 ..< 60 do ai_wander_test_step(world, &schemas, dt)
 	after: Core.Map_DB_Transform
 	testing.expect(t, Core.engine_ecs_get_transform(entity, &after))
 	moved_while_possessed := f32(math.sqrt(
@@ -327,7 +345,7 @@ ai_wander_project_system_drives_character_and_respects_possession :: proc(t: ^te
 	Core.engine_controller_release(controller)
 	resume_start: Core.Map_DB_Transform
 	testing.expect(t, Core.engine_ecs_get_transform(entity, &resume_start))
-	for _ in 0 ..< 120 do ECS.ecs_run_entity_systems(world, &schemas, .Update, dt)
+	for _ in 0 ..< 120 do ai_wander_test_step(world, &schemas, dt)
 	resume_end: Core.Map_DB_Transform
 	testing.expect(t, Core.engine_ecs_get_transform(entity, &resume_end))
 	moved_after_release := f32(math.sqrt(
@@ -338,10 +356,10 @@ ai_wander_project_system_drives_character_and_respects_possession :: proc(t: ^te
 
 	// Disabling the authored system attachment stops movement; enabling resumes.
 	testing.expect(t, Core.engine_ecs_system_set_enabled(entity, "ai_wander", false))
-	for _ in 0 ..< 30 do ECS.ecs_run_entity_systems(world, &schemas, .Update, dt)
+	for _ in 0 ..< 30 do ai_wander_test_step(world, &schemas, dt)
 	disabled_start: Core.Map_DB_Transform
 	testing.expect(t, Core.engine_ecs_get_transform(entity, &disabled_start))
-	for _ in 0 ..< 60 do ECS.ecs_run_entity_systems(world, &schemas, .Update, dt)
+	for _ in 0 ..< 60 do ai_wander_test_step(world, &schemas, dt)
 	disabled_end: Core.Map_DB_Transform
 	testing.expect(t, Core.engine_ecs_get_transform(entity, &disabled_end))
 	moved_disabled := f32(math.sqrt(
@@ -353,7 +371,7 @@ ai_wander_project_system_drives_character_and_respects_possession :: proc(t: ^te
 	testing.expect(t, Core.engine_ecs_system_set_enabled(entity, "ai_wander", true))
 	enabled_start: Core.Map_DB_Transform
 	testing.expect(t, Core.engine_ecs_get_transform(entity, &enabled_start))
-	for _ in 0 ..< 120 do ECS.ecs_run_entity_systems(world, &schemas, .Update, dt)
+	for _ in 0 ..< 120 do ai_wander_test_step(world, &schemas, dt)
 	enabled_end: Core.Map_DB_Transform
 	testing.expect(t, Core.engine_ecs_get_transform(entity, &enabled_end))
 	moved_enabled := f32(math.sqrt(

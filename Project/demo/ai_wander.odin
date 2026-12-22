@@ -131,14 +131,14 @@ ai_field_i32 :: proc(fields: []Core.Component_Field_Value, name: string, default
 ai_config :: proc(fields: []Core.Component_Field_Value) -> AI_Wander_Config {
 	cfg := AI_Wander_Config{
 		radius         = ai_field_f32(fields, "radius", 10.0),
-		speed          = ai_field_f32(fields, "speed", 2.0),
+		speed          = ai_field_f32(fields, "speed", 1.0),
 		idle_min       = ai_field_f32(fields, "idle_min", 1.0),
 		idle_max       = ai_field_f32(fields, "idle_max", 3.0),
 		arrival_radius = ai_field_f32(fields, "arrival_radius", 0.5),
 		seed           = ai_field_i32(fields, "seed", 0),
 	}
 	cfg.radius = max(cfg.radius, f32(0.1))
-	cfg.speed = max(cfg.speed, f32(0))
+	cfg.speed = clamp(cfg.speed, f32(0), f32(1))
 	cfg.idle_min = max(cfg.idle_min, f32(0))
 	if cfg.idle_max < cfg.idle_min do cfg.idle_max = cfg.idle_min
 	cfg.arrival_radius = max(cfg.arrival_radius, f32(0.05))
@@ -241,11 +241,16 @@ ai_wander_execute :: proc(ctx: ^Core.Entity_System_Context) {
 	cfg := ai_config(ctx.config)
 	ai_entity_seed_state(state, ctx.entity, cfg.seed)
 	filter := ai_character_filter(ctx.entity)
+	move_time_fraction := f32(1)
 
 	if !state.has_target {
 		if state.idle_timer > 0 {
 			state.idle_timer -= ctx.dt
 			if state.idle_timer > 0 do return
+			// Preserve the remainder of this frame after the idle timer expired
+			// so the next path start does not lose a frame at low frame rates.
+			move_time_fraction = clamp(-state.idle_timer / ctx.dt, f32(0), f32(1))
+			state.idle_timer = 0
 		}
 		goal: mth.Vec3
 		has_goal := false
@@ -312,10 +317,11 @@ ai_wander_execute :: proc(ctx: ^Core.Entity_System_Context) {
 	if dist <= 1e-5 do return
 	dir_x := dx / dist
 	dir_z := dz / dist
+	scale := cfg.speed * move_time_fraction
 	move_fields := [1]Core.Component_Field_Value {
 		{
 			name = "move_dir",
-			value = Core.component_value_vec3({dir_x * cfg.speed, 0, dir_z * cfg.speed}),
+			value = Core.component_value_vec3({dir_x * scale, 0, dir_z * scale}),
 		},
 	}
 	_ = Core.engine_ecs_component_set(

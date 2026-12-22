@@ -9,7 +9,8 @@ import "core:strconv"
 import "core:strings"
 
 FOLIAGE_VARIANTS_FORMAT :: "bvar"
-FOLIAGE_VARIANTS_VERSION :: u32(1)
+FOLIAGE_VARIANTS_VERSION :: u32(2)
+FOLIAGE_VARIANTS_MIN_VERSION :: u32(1)
 FOLIAGE_VARIANTS_EXTENSION :: ".bvar"
 
 Foliage_Variant_Part :: enum u8 {
@@ -41,6 +42,7 @@ Foliage_Variant :: struct {
 	seed:            u64,
 	weight:          f32,
 	tags:            string, // owned
+	sockets:         string, // owned; present socket kind/count summary
 	combined_source: string, // owned; empty when only split parts are available
 	trunk_source:    string, // owned
 	branch_source:   string, // owned
@@ -52,6 +54,8 @@ Foliage_Variant_Set :: struct {
 	parameters_hash:   u64,
 	source_species_lo: u64,
 	source_species_hi: u64,
+	has_wind:          bool,
+	wind:              BMODEL_Wind_Input,
 	variants:          [dynamic]Foliage_Variant, // owned
 }
 
@@ -60,6 +64,7 @@ foliage_variants_destroy :: proc(set: ^Foliage_Variant_Set, allocator := context
 	if len(set.name) > 0 do delete(set.name, allocator)
 	for &variant in set.variants {
 		if len(variant.tags) > 0 do delete(variant.tags, allocator)
+		if len(variant.sockets) > 0 do delete(variant.sockets, allocator)
 		if len(variant.combined_source) > 0 do delete(variant.combined_source, allocator)
 		if len(variant.trunk_source) > 0 do delete(variant.trunk_source, allocator)
 		if len(variant.branch_source) > 0 do delete(variant.branch_source, allocator)
@@ -158,6 +163,26 @@ foliage_variants_serialize :: proc(
 	strings.write_u64(&builder, set.source_species_lo)
 	strings.write_string(&builder, " source_hi=")
 	strings.write_u64(&builder, set.source_species_hi)
+	if set.has_wind {
+		strings.write_string(&builder, " wind_flags=")
+		strings.write_u64(&builder, u64(set.wind.flags))
+		strings.write_string(&builder, " wind_x=")
+		strings.write_float(&builder, f64(set.wind.direction[0]), 'g', 6, 32)
+		strings.write_string(&builder, " wind_y=")
+		strings.write_float(&builder, f64(set.wind.direction[1]), 'g', 6, 32)
+		strings.write_string(&builder, " wind_z=")
+		strings.write_float(&builder, f64(set.wind.direction[2]), 'g', 6, 32)
+		strings.write_string(&builder, " wind_strength=")
+		strings.write_float(&builder, f64(set.wind.strength), 'g', 6, 32)
+		strings.write_string(&builder, " wind_speed=")
+		strings.write_float(&builder, f64(set.wind.speed), 'g', 6, 32)
+		strings.write_string(&builder, " wind_rolling=")
+		strings.write_float(&builder, f64(set.wind.rolling), 'g', 6, 32)
+		strings.write_string(&builder, " wind_amplitude=")
+		strings.write_float(&builder, f64(set.wind.amplitude), 'g', 6, 32)
+		strings.write_string(&builder, " wind_phase=")
+		strings.write_float(&builder, f64(set.wind.phase), 'g', 6, 32)
+	}
 	strings.write_byte(&builder, '\n')
 	for &variant in set.variants {
 		strings.write_string(&builder, "variant id=")
@@ -169,6 +194,10 @@ foliage_variants_serialize :: proc(
 		if len(variant.tags) > 0 {
 			strings.write_string(&builder, " tags=")
 			foliage_variants_write_escaped(&builder, variant.tags)
+		}
+		if len(variant.sockets) > 0 {
+			strings.write_string(&builder, " sockets=")
+			foliage_variants_write_escaped(&builder, variant.sockets)
 		}
 		if len(variant.combined_source) > 0 {
 			strings.write_string(&builder, " combined=")
@@ -211,12 +240,13 @@ foliage_variants_parse :: proc(
 		if !seen_header {
 			if tokens[0] != FOLIAGE_VARIANTS_FORMAT do return set, false
 			seen_header = true
+			saw_wind := false
 			for i in 1 ..< len(tokens) {
 				key, value := foliage_variants_key_value(tokens[i])
 				switch key {
 				case "version":
 					parsed, parsed_ok := strconv.parse_u64(value)
-					if !parsed_ok || parsed != u64(FOLIAGE_VARIANTS_VERSION) do return set, false
+					if !parsed_ok || parsed < u64(FOLIAGE_VARIANTS_MIN_VERSION) || parsed > u64(FOLIAGE_VARIANTS_VERSION) do return set, false
 					set.version = u32(parsed)
 				case "name":
 					if len(set.name) > 0 do delete(set.name, allocator)
@@ -233,8 +263,54 @@ foliage_variants_parse :: proc(
 					parsed, parsed_ok := strconv.parse_u64(value)
 					if !parsed_ok do return set, false
 					set.source_species_hi = parsed
+				case "wind_flags":
+					parsed, parsed_ok := strconv.parse_u64(value)
+					if !parsed_ok do return set, false
+					set.wind.flags = u32(parsed)
+					saw_wind = true
+				case "wind_x":
+					parsed, parsed_ok := strconv.parse_f32(value)
+					if !parsed_ok do return set, false
+					set.wind.direction[0] = parsed
+					saw_wind = true
+				case "wind_y":
+					parsed, parsed_ok := strconv.parse_f32(value)
+					if !parsed_ok do return set, false
+					set.wind.direction[1] = parsed
+					saw_wind = true
+				case "wind_z":
+					parsed, parsed_ok := strconv.parse_f32(value)
+					if !parsed_ok do return set, false
+					set.wind.direction[2] = parsed
+					saw_wind = true
+				case "wind_strength":
+					parsed, parsed_ok := strconv.parse_f32(value)
+					if !parsed_ok do return set, false
+					set.wind.strength = parsed
+					saw_wind = true
+				case "wind_speed":
+					parsed, parsed_ok := strconv.parse_f32(value)
+					if !parsed_ok do return set, false
+					set.wind.speed = parsed
+					saw_wind = true
+				case "wind_rolling":
+					parsed, parsed_ok := strconv.parse_f32(value)
+					if !parsed_ok do return set, false
+					set.wind.rolling = parsed
+					saw_wind = true
+				case "wind_amplitude":
+					parsed, parsed_ok := strconv.parse_f32(value)
+					if !parsed_ok do return set, false
+					set.wind.amplitude = parsed
+					saw_wind = true
+				case "wind_phase":
+					parsed, parsed_ok := strconv.parse_f32(value)
+					if !parsed_ok do return set, false
+					set.wind.phase = parsed
+					saw_wind = true
 				}
 			}
+			if saw_wind do set.has_wind = true
 			continue
 		}
 		if tokens[0] != "variant" do continue
@@ -257,6 +333,8 @@ foliage_variants_parse :: proc(
 				variant.weight = parsed
 			case "tags":
 				if len(value) > 0 do variant.tags = strings.clone(value, allocator)
+			case "sockets":
+				if len(value) > 0 do variant.sockets = strings.clone(value, allocator)
 			case "combined":
 				if len(value) > 0 do variant.combined_source = strings.clone(value, allocator)
 			case "trunk":
@@ -269,6 +347,7 @@ foliage_variants_parse :: proc(
 			(len(variant.trunk_source) > 0 && len(variant.branch_source) > 0)
 		if !variant_ok {
 			if len(variant.tags) > 0 do delete(variant.tags, allocator)
+			if len(variant.sockets) > 0 do delete(variant.sockets, allocator)
 			if len(variant.combined_source) > 0 do delete(variant.combined_source, allocator)
 			if len(variant.trunk_source) > 0 do delete(variant.trunk_source, allocator)
 			if len(variant.branch_source) > 0 do delete(variant.branch_source, allocator)

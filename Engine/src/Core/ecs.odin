@@ -132,6 +132,13 @@ ECS_Service_ABI :: struct {
 	// Runtime-spawned entities need a visible chunk membership before render
 	// extraction can see them.
 	assign_spawn_chunk: proc(entity: Entity_Handle, position: [3]f32) -> bool,
+
+	// World-space wind sampled from the chunk cell containing the entity or
+	// position. Zero when calm; returns false if no cell is resident. Appended
+	// so older offsets stay valid.
+	sample_wind:             proc(entity: Entity_Handle, out: ^[3]f32) -> bool,
+	sample_wind_at_position: proc(position: [3]f32, out: ^[3]f32) -> bool,
+	set_wind_at_position:    proc(position: [3]f32, wind: [3]f32) -> bool,
 }
 
 @(private)
@@ -205,6 +212,24 @@ engine_ecs_assign_spawn_chunk :: proc(entity: Entity_Handle, position: [3]f32) -
 	svc := ecs_service()
 	if svc == nil || svc.assign_spawn_chunk == nil do return false
 	return svc.assign_spawn_chunk(entity, position)
+}
+
+engine_ecs_sample_wind :: proc(entity: Entity_Handle, out: ^[3]f32) -> bool {
+	svc := ecs_service()
+	if svc == nil || svc.sample_wind == nil || out == nil do return false
+	return svc.sample_wind(entity, out)
+}
+
+engine_ecs_sample_wind_at_position :: proc(position: [3]f32, out: ^[3]f32) -> bool {
+	svc := ecs_service()
+	if svc == nil || svc.sample_wind_at_position == nil || out == nil do return false
+	return svc.sample_wind_at_position(position, out)
+}
+
+engine_ecs_set_wind_at_position :: proc(position: [3]f32, wind: [3]f32) -> bool {
+	svc := ecs_service()
+	if svc == nil || svc.set_wind_at_position == nil do return false
+	return svc.set_wind_at_position(position, wind)
 }
 
 engine_ecs_component_add :: proc(

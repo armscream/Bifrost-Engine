@@ -22,7 +22,7 @@ type_name :: proc(t: Value_Type) -> string {
 
 @(private = "file")
 coerce :: proc(s: string, from, to: Value_Type) -> string {
-	if from == to || to == .F32 do return s
+	if from == to do return s
 	if from == .F32 {
 		switch to {
 		case .Vec2: return fmt.tprintf("vec2(%s)", s)
@@ -31,7 +31,58 @@ coerce :: proc(s: string, from, to: Value_Type) -> string {
 		case .F32:
 		}
 	}
+	#partial switch from {
+	case .Vec4:
+		switch to {
+		case .Vec3: return fmt.tprintf("(%s).xyz", s)
+		case .Vec2: return fmt.tprintf("(%s).xy", s)
+		case .F32: return fmt.tprintf("(%s).x", s)
+		case .Vec4:
+		}
+	case .Vec3:
+		switch to {
+		case .Vec2: return fmt.tprintf("(%s).xy", s)
+		case .F32: return fmt.tprintf("(%s).x", s)
+		case .Vec4: return fmt.tprintf("vec4(%s, 1.0)", s)
+		case .Vec3:
+		}
+	case .Vec2:
+		switch to {
+		case .F32: return fmt.tprintf("(%s).x", s)
+		case .Vec3: return fmt.tprintf("vec3(%s, 0.0)", s)
+		case .Vec4: return fmt.tprintf("vec4(%s, 0.0, 1.0)", s)
+		case .Vec2:
+		}
+	case .F32:
+	}
 	return s
+}
+
+@(private = "file")
+append_glsl :: proc(a: string, at: Value_Type, b: string, bt: Value_Type, result: Value_Type) -> string {
+	na := value_components(at)
+	nb := value_components(bt)
+	total := min(na + nb, 4)
+	parts: [4]string
+	idx := 0
+	for i in 0 ..< na {
+		if idx >= total do break
+		parts[idx] = at == .F32 ? a : fmt.tprintf("(%s).%c", a, component_char(i))
+		idx += 1
+	}
+	for i in 0 ..< nb {
+		if idx >= total do break
+		parts[idx] = bt == .F32 ? b : fmt.tprintf("(%s).%c", b, component_char(i))
+		idx += 1
+	}
+	out := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&out, "%s(", type_name(result))
+	for i in 0 ..< idx {
+		if i > 0 do strings.write_string(&out, ", ")
+		strings.write_string(&out, parts[i])
+	}
+	strings.write_byte(&out, ')')
+	return strings.to_string(out)
 }
 
 @(private = "file")
@@ -48,7 +99,7 @@ Emit_Ctx :: struct {
 materializable :: proc(op: Op) -> bool {
 	#partial switch op {
 	case .Texture_Sample, .Splat_Map, .Splat_Layer, .Variation_Sample, .Variation_Normal,
-	     .Noise_2D, .Triplanar_Sample, .Triplanar_Normal:
+	     .Noise_2D, .Vector_Noise, .Triplanar_Sample, .Triplanar_Normal:
 		return true
 	}
 	return false
@@ -184,6 +235,72 @@ gen_impl :: proc(
 		return gen(b, e.a, samplers, bindless_arrays, ec)
 	case .Custom:
 		return fmt.sbprintf(b, "(%s)", e.text)
+	case .Ceil:
+		return fmt.sbprintf(b, "ceil(%s)", gen(b, e.a, samplers, bindless_arrays, ec))
+	case .Mod:
+		t := e.type
+		left := coerce(gen(b, e.a, samplers, bindless_arrays, ec), e.a != nil ? e.a.type : .F32, t)
+		right := coerce(gen(b, e.b, samplers, bindless_arrays, ec), e.b != nil ? e.b.type : .F32, t)
+		return fmt.sbprintf(b, "mod(%s, %s)", left, right)
+	case .If:
+		t := e.type
+		cond := gen(b, e.a, samplers, bindless_arrays, ec)
+		if e.a != nil && e.a.type != .F32 do cond = fmt.tprintf("(%s).x", cond)
+		tv := coerce(gen(b, e.b, samplers, bindless_arrays, ec), e.b != nil ? e.b.type : .F32, t)
+		fv := coerce(gen(b, e.c, samplers, bindless_arrays, ec), e.c != nil ? e.c.type : .F32, t)
+		return fmt.sbprintf(b, "(((%s) >= 0.5) ? (%s) : (%s))", cond, tv, fv)
+	case .Splat:
+		return fmt.sbprintf(b, "%s(%s)", type_name(e.type), gen(b, e.a, samplers, bindless_arrays, ec))
+	case .Append:
+		left := gen(b, e.a, samplers, bindless_arrays, ec)
+		right := gen(b, e.b, samplers, bindless_arrays, ec)
+		return append_glsl(
+			left, e.a != nil ? e.a.type : .F32,
+			right, e.b != nil ? e.b.type : .F32,
+			e.type,
+		)
+	case .Distance:
+		return fmt.sbprintf(b, "distance(%s, %s)",
+			gen(b, e.a, samplers, bindless_arrays, ec),
+			gen(b, e.b, samplers, bindless_arrays, ec))
+	case .Vector_Noise:
+		pos := e.a != nil ? gen(b, e.a, samplers, bindless_arrays, ec) : "v_uv"
+		if e.a != nil {
+			#partial switch e.a.type {
+			case .Vec3: pos = fmt.tprintf("(%s).xz", pos)
+			case .Vec4: pos = fmt.tprintf("(%s).xy", pos)
+			case .F32:  pos = fmt.tprintf("vec2(%s)", pos)
+			case .Vec2:
+			}
+		}
+		return fmt.sbprintf(
+			b, "bf_noise_vec3((%s) * %.6g, %d, %.6g)",
+			pos, f64(e.f[0]), int(e.component), f64(e.f[1]),
+		)
+	case .Fresnel:
+		exp := coerce(gen(b, e.a, samplers, bindless_arrays, ec), e.a != nil ? e.a.type : .F32, .F32)
+		ior := coerce(gen(b, e.b, samplers, bindless_arrays, ec), e.b != nil ? e.b.type : .F32, .F32)
+		return fmt.sbprintf(b, "bf_fresnel(v_normal, %s, %s)", exp, ior)
+	case .Black_Body:
+		temp := coerce(gen(b, e.a, samplers, bindless_arrays, ec), e.a != nil ? e.a.type : .F32, .F32)
+		return fmt.sbprintf(b, "bf_blackbody(%s)", temp)
+	case .Rotate_Axis:
+		return fmt.sbprintf(b, "bf_rotate_axis(%s, %s, %s)",
+			gen(b, e.a, samplers, bindless_arrays, ec),
+			gen(b, e.b, samplers, bindless_arrays, ec),
+			gen(b, e.c, samplers, bindless_arrays, ec))
+	case .Bump_Offset:
+		uv := gen(b, e.a, samplers, bindless_arrays, ec)
+		h := coerce(gen(b, e.b, samplers, bindless_arrays, ec), e.b != nil ? e.b.type : .F32, .F32)
+		return fmt.sbprintf(b, "bf_bump_offset(%s, %s, %.6g, %.6g)", uv, h, f64(e.f[0]), f64(e.f[1]))
+	case .Camera_Pos:
+		return "bf_camera_pos()"
+	case .DDX:
+		return fmt.sbprintf(b, "dFdx(%s)", gen(b, e.a, samplers, bindless_arrays, ec))
+	case .DDY:
+		return fmt.sbprintf(b, "dFdy(%s)", gen(b, e.a, samplers, bindless_arrays, ec))
+	case .Two_Sided_Sign:
+		return "(gl_FrontFacing ? 1.0 : -1.0)"
 	case .Add, .Sub, .Mul, .Div, .Min, .Max:
 		t := e.type
 		op := "+"
@@ -521,6 +638,11 @@ emit_noise_helpers :: proc(out: ^strings.Builder) {
 	fmt.sbprintln(out, "    }")
 	fmt.sbprintln(out, "    return sum;")
 	fmt.sbprintln(out, "}")
+	fmt.sbprintln(out, "vec3 bf_noise_vec3(vec2 p, int octaves, float seed) {")
+	fmt.sbprintln(out, "    return vec3(bf_noise_fbm(p, octaves, seed),")
+	fmt.sbprintln(out, "                bf_noise_fbm(p, octaves, seed + 17.0),")
+	fmt.sbprintln(out, "                bf_noise_fbm(p, octaves, seed + 43.0));")
+	fmt.sbprintln(out, "}")
 }
 
 // emit_triplanar_helpers declares world-aligned projection for cliffs. The
@@ -623,6 +745,47 @@ emit_surface_helpers :: proc(out: ^strings.Builder, has_eye: bool) {
 		fmt.sbprintln(out, "    return 0.0;")
 	}
 	fmt.sbprintln(out, "}")
+	if has_eye {
+		fmt.sbprintln(out, "vec3 bf_camera_pos() { return vec3(pc.eye_xy, pc.eye_z); }")
+	} else {
+		fmt.sbprintln(out, "vec3 bf_camera_pos() { return vec3(0.0); }")
+	}
+	fmt.sbprintln(out, "float bf_fresnel(vec3 n, float exponent, float ior) {")
+	fmt.sbprintln(out, "    vec3 v = bf_camera_pos() - v_world;")
+	fmt.sbprintln(out, "    float vl = length(v);")
+	fmt.sbprintln(out, "    v = vl > 1e-5 ? v / vl : vec3(0.0, 0.0, 1.0);")
+	fmt.sbprintln(out, "    float ndv = clamp(dot(normalize(n), v), 0.0, 1.0);")
+	fmt.sbprintln(out, "    float ri = max(ior, 1.0);")
+	fmt.sbprintln(out, "    float f0 = pow((ri - 1.0) / (ri + 1.0), 2.0);")
+	fmt.sbprintln(out, "    return f0 + (1.0 - f0) * pow(1.0 - ndv, max(exponent, 1.0));")
+	fmt.sbprintln(out, "}")
+	fmt.sbprintln(out, "vec3 bf_blackbody(float kelvin) {")
+	fmt.sbprintln(out, "    float t = clamp(kelvin, 1000.0, 40000.0) / 100.0;")
+	fmt.sbprintln(out, "    float r = t <= 66.0 ? 255.0 : 329.698727446 * pow(t - 60.0, -0.1332047592);")
+	fmt.sbprintln(out, "    float g = t <= 66.0 ? 99.4708025861 * log(t) - 161.1195681661")
+	fmt.sbprintln(out, "                        : 288.1221695283 * pow(t - 60.0, -0.0755148492);")
+	fmt.sbprintln(out, "    float b = t >= 66.0 ? 255.0 : (t <= 19.0 ? 0.0 : 138.5177312231 * log(t - 10.0) - 305.0447927307);")
+	fmt.sbprintln(out, "    return clamp(vec3(r, g, b) / 255.0, 0.0, 1.0);")
+	fmt.sbprintln(out, "}")
+	fmt.sbprintln(out, "vec3 bf_rotate_axis(vec3 p, vec3 axis, float angle) {")
+	fmt.sbprintln(out, "    float al = length(axis);")
+	fmt.sbprintln(out, "    vec3 k = al > 1e-5 ? axis / al : vec3(0.0, 1.0, 0.0);")
+	fmt.sbprintln(out, "    float c = cos(angle), s = sin(angle);")
+	fmt.sbprintln(out, "    return p * c + cross(k, p) * s + k * dot(k, p) * (1.0 - c);")
+	fmt.sbprintln(out, "}")
+	fmt.sbprintln(out, "vec2 bf_bump_offset(vec2 uv, float height, float ratio, float ref_plane) {")
+	fmt.sbprintln(out, "    vec3 v = bf_camera_pos() - v_world;")
+	fmt.sbprintln(out, "    float vz = abs(v.y) > 0.05 ? v.y : (v.y >= 0.0 ? 0.05 : -0.05);")
+	fmt.sbprintln(out, "    return uv + (v.xz / vz) * (height - ref_plane) * ratio * 0.1;")
+	fmt.sbprintln(out, "}")
+}
+
+@(private = "file")
+uses_surface_helpers :: proc(s: Surface) -> bool {
+	return uses_op(s, .Curvature) || uses_op(s, .View_Distance) ||
+		uses_op(s, .Fresnel) || uses_op(s, .Black_Body) ||
+		uses_op(s, .Rotate_Axis) || uses_op(s, .Bump_Offset) ||
+		uses_op(s, .Camera_Pos)
 }
 
 @(private = "file")
@@ -660,13 +823,13 @@ emit_fragment :: proc(m: ^Material, allocator := context.allocator) -> string {
 		if uses_op(m.surface, .Variation_Sample) || uses_op(m.surface, .Variation_Normal) {
 			emit_variation_helpers(&out, false)
 		}
-		if uses_op(m.surface, .Noise_2D) {
+		if uses_op(m.surface, .Noise_2D) || uses_op(m.surface, .Vector_Noise) {
 			emit_noise_helpers(&out)
 		}
 		if uses_op(m.surface, .Triplanar_Sample) || uses_op(m.surface, .Triplanar_Normal) {
 			emit_triplanar_helpers(&out, false)
 		}
-		if uses_op(m.surface, .Curvature) || uses_op(m.surface, .View_Distance) {
+		if uses_surface_helpers(m.surface) {
 			emit_surface_helpers(&out, false)
 		}
 	}
@@ -678,6 +841,9 @@ emit_fragment :: proc(m: ^Material, allocator := context.allocator) -> string {
 	if m != nil {
 		if m.surface.base_colour != nil {
 			base = vec3_of(m.surface.base_colour, &expr, samplers, false, &ec)
+		}
+		if .Unlit in m.features && m.surface.emissive != nil {
+			base = vec3_of(m.surface.emissive, &expr, samplers, false, &ec)
 		}
 		if m.surface.opacity != nil {
 			alpha = gen(&expr, m.surface.opacity, samplers, false, &ec)
@@ -862,13 +1028,13 @@ emit_terrain_prologue :: proc(
 	if m != nil && (uses_op(m.surface, .Variation_Sample) || uses_op(m.surface, .Variation_Normal)) {
 		emit_variation_helpers(out, true)
 	}
-	if m != nil && uses_op(m.surface, .Noise_2D) {
+	if m != nil && (uses_op(m.surface, .Noise_2D) || uses_op(m.surface, .Vector_Noise)) {
 		emit_noise_helpers(out)
 	}
 	if m != nil && (uses_op(m.surface, .Triplanar_Sample) || uses_op(m.surface, .Triplanar_Normal)) {
 		emit_triplanar_helpers(out, true)
 	}
-	if m != nil && (uses_op(m.surface, .Curvature) || uses_op(m.surface, .View_Distance)) {
+	if m != nil && uses_surface_helpers(m.surface) {
 		emit_surface_helpers(out, true)
 	}
 
@@ -1044,6 +1210,10 @@ emit_terrain_fragment :: proc(m: ^Material, allocator := context.allocator) -> s
 	// the static Terrain.frag draws is intentionally not emitted here: overlaying
 	// it put an obvious lattice across the authored texture.
 
+	unlit := m != nil && .Unlit in m.features
+	if unlit {
+		fmt.sbprintln(&out, "    vec3 bf_colour = bf_emissive;")
+	} else {
 	// Tangent frame from screen derivatives: it supplies both the tangent-space
 	// normal basis and the direction anisotropic highlights stretch along. The
 	// macro normal is applied automatically as part of the terrain base normal.
@@ -1166,6 +1336,7 @@ emit_terrain_fragment :: proc(m: ^Material, allocator := context.allocator) -> s
 	fmt.sbprintln(&out, "            bf_colour += bf_ov * 0.35;")
 	fmt.sbprintln(&out, "        }")
 	fmt.sbprintln(&out, "    }")
+	}
 	fmt.sbprintln(&out, "    out_colour = vec4(bf_colour, bf_alpha);")
 	fmt.sbprintln(&out, "}")
 	return strings.to_string(out)

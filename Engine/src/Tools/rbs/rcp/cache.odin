@@ -270,6 +270,7 @@ shader_include_roots :: proc() -> []string {
 	rels := []string {
 		"../../Engine/src/Modules/BF_GPU/Shaders",
 		"../../Engine/src/Extensions/BF_GPU_Mesh/Shaders",
+		"../../Engine/src/Extensions/BF_GPU_Optics/Shaders",
 	}
 	for rel in rels {
 		abs, err := filepath.abs(rel, context.allocator)

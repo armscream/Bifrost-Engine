@@ -58,7 +58,35 @@
 	path = Engine/src/Extensions/BF_GPU_Mesh
 	url = https://github.com/armscream/BF_GPU_Mesh.git
 	branch = main
+[submodule "Engine/src/Extensions/BF_GPU_Optics"]
+	path = Engine/src/Extensions/BF_GPU_Optics
+	url = https://github.com/armscream/BF_GPU_Optics.git
+	branch = main
 [submodule "Engine/src/Extensions/BF_Editor_Level"]
 	path = Engine/src/Extensions/BF_Editor_Level
 	url = https://github.com/armscream/BF_Editor_Level.git
+	branch = main
+[submodule "Engine/src/Extensions/BF_Editor_Anim"]
+	path = Engine/src/Extensions/BF_Editor_Anim
+	url = https://github.com/armscream/BF_Editor_Anim.git
+	branch = main
+[submodule "Engine/src/Extensions/BF_Editor_Ballistics"]
+	path = Engine/src/Extensions/BF_Editor_Ballistics
+	url = https://github.com/armscream/BF_Editor_Ballistics.git
+	branch = main
+[submodule "Engine/src/Extensions/BF_Editor_Physics"]
+	path = Engine/src/Extensions/BF_Editor_Physics
+	url = https://github.com/armscream/BF_Editor_Physics.git
+	branch = main
+[submodule "Engine/src/Extensions/BF_Foliage"]
+	path = Engine/src/Extensions/BF_Foliage
+	url = https://github.com/armscream/BF_Foliage.git
+	branch = main
+[submodule "Engine/src/Modules/BF_Agent"]
+	path = Engine/src/Modules/BF_Agent
+	url = https://github.com/armscream/BF_Agent.git
+	branch = main
+[submodule "Engine/src/Modules/BF_Graph"]
+	path = Engine/src/Modules/BF_Graph
+	url = https://github.com/armscream/BF_Graph.git
 	branch = main

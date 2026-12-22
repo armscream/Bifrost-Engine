@@ -46,6 +46,9 @@ init :: proc(app: ^Core.Engine_App_Interface, run_editor: bool) -> bool {
 	}
 
 	Core.RUN_EDITOR = run_editor
+	if GLOBAL_ENGINE_STATE != nil {
+		GLOBAL_ENGINE_STATE.run_editor = run_editor
+	}
 	GLOBAL_APP_INTERFACE = app
 
 	when ODIN_OS == .Windows {
@@ -129,17 +132,25 @@ init :: proc(app: ^Core.Engine_App_Interface, run_editor: bool) -> bool {
 		return false
 	}
 
+	// Load and register every component before activating anything. Extensions
+	// register through module services (for example BF_GPU's renderer extension
+	// point) during module_register, so they must be registered before the
+	// renderer module activates and initializes its backend.
 	if !component_manager_load_project(&GLOBAL_MODULE_MANAGER, Core.GLOBAL_PROJECT_SETTINGS.modules) do return false
-	if !component_manager_resolve(&GLOBAL_MODULE_MANAGER) do return false
-	if !component_manager_activate_all(&GLOBAL_MODULE_MANAGER) do return false
+
+	// Plugins are runtime components and may provide services consumed by editor
+	// extensions, so load them before extensions.
+	if !component_manager_load_project(&GLOBAL_PLUGIN_MANAGER, Core.GLOBAL_PROJECT_SETTINGS.plugins) do return false
 
 	if !component_manager_load_project(&GLOBAL_EXTENSION_MANAGER, Core.GLOBAL_PROJECT_SETTINGS.extensions) do return false
-	if !component_manager_resolve(&GLOBAL_EXTENSION_MANAGER) do return false
-	if !component_manager_activate_all(&GLOBAL_EXTENSION_MANAGER) do return false
 
-	if !component_manager_load_project(&GLOBAL_PLUGIN_MANAGER, Core.GLOBAL_PROJECT_SETTINGS.plugins) do return false
+	if !component_manager_resolve(&GLOBAL_MODULE_MANAGER) do return false
 	if !component_manager_resolve(&GLOBAL_PLUGIN_MANAGER) do return false
+	if !component_manager_resolve(&GLOBAL_EXTENSION_MANAGER) do return false
+
+	if !component_manager_activate_all(&GLOBAL_MODULE_MANAGER) do return false
 	if !component_manager_activate_all(&GLOBAL_PLUGIN_MANAGER) do return false
+	if !component_manager_activate_all(&GLOBAL_EXTENSION_MANAGER) do return false
 
 	if !Core.RUN_EDITOR {
 		engine_boot_load_map()
@@ -443,22 +454,22 @@ destroy :: proc() -> bool {
 
 	Core.engine_runtime_terrain_release()
 
-	log.info("[Engine] deactivate plugins")
-	component_manager_deactivate_all(&GLOBAL_PLUGIN_MANAGER)
 	log.info("[Engine] deactivate extensions")
 	component_manager_deactivate_all(&GLOBAL_EXTENSION_MANAGER)
+	log.info("[Engine] deactivate plugins")
+	component_manager_deactivate_all(&GLOBAL_PLUGIN_MANAGER)
 	log.info("[Engine] deactivate modules")
 	component_manager_deactivate_all(&GLOBAL_MODULE_MANAGER)
 
 	log.info("[Engine] scheduler shutdown")
 	scheduler_shutdown()
 
-	log.info("[Engine] unload modules")
-	component_manager_unload_all(&GLOBAL_MODULE_MANAGER)
-	log.info("[Engine] unload plugins")
-	component_manager_unload_all(&GLOBAL_PLUGIN_MANAGER)
 	log.info("[Engine] unload extensions")
 	component_manager_unload_all(&GLOBAL_EXTENSION_MANAGER)
+	log.info("[Engine] unload plugins")
+	component_manager_unload_all(&GLOBAL_PLUGIN_MANAGER)
+	log.info("[Engine] unload modules")
+	component_manager_unload_all(&GLOBAL_MODULE_MANAGER)
 
 	log.info("[Engine] destroy registries")
 	Core.event_registry_destroy(&Core.GLOBAL_EVENT_REGISTRY)
@@ -655,6 +666,7 @@ scheduler_build :: proc() -> bool {
 	}
 
 	module_total := scheduler_tally_manager(&GLOBAL_MODULE_MANAGER, build, &compiled, &skipped)
+	plugin_total := scheduler_tally_manager(&GLOBAL_PLUGIN_MANAGER, build, &compiled, &skipped)
 	extension_total := scheduler_tally_manager(&GLOBAL_EXTENSION_MANAGER, build, &compiled, &skipped)
 
 	dynamic_snapshot := engine_runtime_dynamic_systems(context.allocator)
@@ -669,7 +681,7 @@ scheduler_build :: proc() -> bool {
 		compiled[int(sys.info.domain)] += 1
 	}
 
-	total := game_total + module_total + extension_total + dynamic_total
+	total := game_total + module_total + plugin_total + extension_total + dynamic_total
 	if total == 0 {
 		log.infof("[Scheduler] %s build: no systems registered.", build)
 		return true
@@ -693,6 +705,7 @@ scheduler_build :: proc() -> bool {
 	}
 
 	scheduler_collect_manager(&GLOBAL_MODULE_MANAGER, combined, &name_index, &next_id)
+	scheduler_collect_manager(&GLOBAL_PLUGIN_MANAGER, combined, &name_index, &next_id)
 	scheduler_collect_manager(&GLOBAL_EXTENSION_MANAGER, combined, &name_index, &next_id)
 
 	for sys in dynamic_snapshot {

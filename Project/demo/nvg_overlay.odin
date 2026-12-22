@@ -13,6 +13,7 @@ import "core:math"
 import "core:os"
 import "core:strconv"
 import Core "../../Engine/src/Core"
+import Optics "../../Engine/src/Shared/Optics_ABI"
 import mth "../../Engine/src/Core/BF_Math"
 
 // PVS-14 camera-aligned test model. Tune these constants against the cooked
@@ -86,9 +87,9 @@ DEMO_THERMAL_MISALIGNMENT :: f32(0.25)
 
 Demo_Nvg_Preset :: struct {
 	name:             string,
-	tube:             Core.NVG_Tube_Preset,
-	thermal_mode:     Core.Thermal_Overlay_Mode,
-	thermal_polarity: Core.Thermal_Polarity,
+	tube:             Optics.NVG_Tube_Preset,
+	thermal_mode:     Optics.Thermal_Overlay_Mode,
+	thermal_polarity: Optics.Thermal_Polarity,
 }
 
 Demo_Nvg_Overlay_State :: struct {
@@ -98,9 +99,9 @@ Demo_Nvg_Overlay_State :: struct {
 	gamma_guard_enabled: bool,
 	pvs_model_enabled:   bool,
 	preset_index:        int,
-	tube_preset:         Core.NVG_Tube_Preset,
-	thermal_mode:        Core.Thermal_Overlay_Mode,
-	thermal_polarity:    Core.Thermal_Polarity,
+	tube_preset:         Optics.NVG_Tube_Preset,
+	thermal_mode:        Optics.Thermal_Overlay_Mode,
+	thermal_polarity:    Optics.Thermal_Polarity,
 	model_entity:        Core.Entity_Handle,
 	lens_center:         [2]f32,
 	lens_radius:         f32,
@@ -166,7 +167,7 @@ NVG_GAIN_REPEAT_TIMER: f32
 NVG_FOCUS_REPEAT_TIMER: f32
 
 @(private = "file")
-NVG_TUBE_CYCLE := [7]Core.NVG_Tube_Preset {
+NVG_TUBE_CYCLE := [7]Optics.NVG_Tube_Preset {
 	.Gen2_Plus,
 	.Gen3_Filmed,
 	.Gen3_Filmless,
@@ -192,8 +193,10 @@ NVG_PRESET_CYCLE := [?]Demo_Nvg_Preset {
 
 @(private = "file")
 project_nvg_overlay_apply :: proc(force_off := false) {
-	settings: Core.Renderer_Post_Settings
-	if !Core.engine_renderer_post_settings(&settings) do return
+	optics := Optics.optics_service_from_registry(Core.engine_service_registry())
+	if optics == nil || optics.post_settings == nil || optics.set_post_settings == nil do return
+	settings: Optics.Optics_Post_Settings
+	optics.post_settings(&settings)
 
 	st := &PROJECT_NVG_OVERLAY
 	nvg_active := st.nvg_enabled && !force_off
@@ -203,11 +206,11 @@ project_nvg_overlay_apply :: proc(force_off := false) {
 		black_floor = 0.002
 		noise_strength = 0.015
 	}
-	spec := Core.nvg_tube_spec(st.tube_preset)
+	spec := Optics.nvg_tube_spec(st.tube_preset)
 	demo_rect := [4]f32{0.125, 0.2333333, 0.75, 0.5333333}
 	// The fused thermal modes belong to the NVG presets; without the tube the
 	// normal view must not carry any NVG/thermal post overlay.
-	effective_thermal := nvg_active ? st.thermal_mode : Core.Thermal_Overlay_Mode.Off
+	effective_thermal := nvg_active ? st.thermal_mode : Optics.Thermal_Overlay_Mode.Off
 	desired_thermal_rect_enabled := effective_thermal != .Off
 	desired_gain_nominal := st.tube_preset != .Custom ? spec.gain : settings.nvg_gain_nominal
 	if (!settings.nvg_overlay &&
@@ -247,7 +250,7 @@ project_nvg_overlay_apply :: proc(force_off := false) {
 	// glass circle, so the full-screen NVG overlay stays disabled.
 	settings.nvg_overlay = false
 	if st.tube_preset != .Custom {
-		Core.nvg_apply_tube_preset(&settings, st.tube_preset)
+		Optics.nvg_apply_tube_preset(&settings, st.tube_preset)
 	} else {
 		settings.nvg_preset = .Custom
 	}
@@ -280,12 +283,12 @@ project_nvg_overlay_apply :: proc(force_off := false) {
 	settings.thermal_dead_pixels = DEMO_THERMAL_DEAD_PIXELS
 	settings.thermal_nuc_interval = 8.0
 	settings.thermal_nuc_flash = 0.35
-	_ = Core.engine_renderer_set_post_settings(&settings)
+	optics.set_post_settings(&settings)
 }
 
 @(private = "file")
 project_nvg_scope_calibration :: proc(st: ^Demo_Nvg_Overlay_State) -> (distortion, vignette: f32) {
-	spec := Core.nvg_tube_spec(st.tube_preset)
+	spec := Optics.nvg_tube_spec(st.tube_preset)
 	quality := clamp((spec.snr - 17.5) / (30.5 - 17.5), 0.0, 1.0)
 	distortion = 0.2 + (0.1 - 0.2) * quality
 	if st.tube_preset == .PVS_504_Gen2_P20 {
@@ -300,8 +303,10 @@ project_nvg_scope_calibration :: proc(st: ^Demo_Nvg_Overlay_State) -> (distortio
 
 @(private = "file")
 project_scope_apply :: proc(force_off := false) {
+	optics := Optics.optics_service_from_registry(Core.engine_service_registry())
+	if optics == nil || optics.set_scope_settings == nil do return
 	st := &PROJECT_NVG_OVERLAY
-	scope := Core.renderer_scope_settings_default()
+	scope := Optics.renderer_scope_settings_default()
 	scope_on := st.scope_enabled && !force_off
 	nvg_on := st.nvg_enabled && !force_off
 	thermal_active := nvg_on && st.thermal_mode != .Off
@@ -360,7 +365,7 @@ project_scope_apply :: proc(force_off := false) {
 	scope.parallax = clamp(0.65 * effect_scale, 0.0, 1.0)
 	scope.reticle_brightness = scope_on ? 0.85 : 0.0
 	scope.motion = SCOPE_MOTION.sway
-	_ = Core.engine_renderer_set_scope_settings(&scope)
+	optics.set_scope_settings(&scope)
 }
 
 @(private = "file")
@@ -393,7 +398,7 @@ project_nvg_overlay_init :: proc() {
 	if project_nvg_env_enabled("BF_NVG_GAMMA_GUARD") do st.gamma_guard_enabled = true
 	if v, ok := os.lookup_env_alloc("BF_NVG_THERMAL", context.temp_allocator); ok {
 		if n, parsed := strconv.parse_int(v); parsed {
-			st.thermal_mode = Core.Thermal_Overlay_Mode(clamp(n, 0, 3))
+			st.thermal_mode = Optics.Thermal_Overlay_Mode(clamp(n, 0, 3))
 		}
 	}
 	// The PVS-14 test mesh is disabled for now; BF_NVG_MODEL opts back in for captures.
@@ -668,7 +673,7 @@ project_nvg_overlay_cycle_tube :: proc() {
 		}
 	}
 	st.tube_preset = next
-	st.nvg_gain = Core.nvg_tube_spec(st.tube_preset).gain
+	st.nvg_gain = Optics.nvg_tube_spec(st.tube_preset).gain
 }
 
 @(private = "file")
@@ -679,7 +684,7 @@ project_nvg_overlay_apply_preset :: proc(index: int) {
 	preset := NVG_PRESET_CYCLE[i]
 	st.preset_index = i
 	st.tube_preset = preset.tube
-	st.nvg_gain = Core.nvg_tube_spec(st.tube_preset).gain
+	st.nvg_gain = Optics.nvg_tube_spec(st.tube_preset).gain
 	st.thermal_mode = preset.thermal_mode
 	st.thermal_polarity = preset.thermal_polarity
 }

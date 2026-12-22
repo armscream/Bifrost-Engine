@@ -213,9 +213,9 @@ process_spirv :: proc(
         }
     }
 
-    // Resolve include roots. Both Engine/src/Modules/BF_GPU/Shaders
-    // and Engine/src/Extensions/BF_GPU_Mesh/Shaders are exposed so
-    // module and extension shaders share the same include layout.
+    // Resolve include roots. Engine/src/Modules/BF_GPU/Shaders and
+    // Engine/src/Extensions/BF_GPU_Mesh/Shaders and BF_GPU_Optics/Shaders are
+    // exposed so module and extension shaders share the same include layout.
     //
     // IMPORTANT: must use the persistent allocator (aprintf) here.
     // tprintf uses the temp allocator, and the matching `delete` below
@@ -230,8 +230,10 @@ process_spirv :: proc(
     // target), matching how the module shaders are laid out.
     include_arg_module := fmt.aprintf("-I%s", absolute_include_root("../../Engine/src/Modules/BF_GPU/Shaders"))
     include_arg_ext    := fmt.aprintf("-I%s", absolute_include_root("../../Engine/src/Extensions/BF_GPU_Mesh/Shaders"))
+    include_arg_optics := fmt.aprintf("-I%s", absolute_include_root("../../Engine/src/Extensions/BF_GPU_Optics/Shaders"))
     defer delete(include_arg_module)
     defer delete(include_arg_ext)
+    defer delete(include_arg_optics)
 
     stage_flag := stage_to_glslang_flag(shader.stage)
     if stage_flag == "" {
@@ -252,6 +254,7 @@ process_spirv :: proc(
     append(&argv_buf, "-S", stage_flag)
     append(&argv_buf, include_arg_module)
     append(&argv_buf, include_arg_ext)
+    append(&argv_buf, include_arg_optics)
     append(&argv_buf, "-o", output_abs)
     append(&argv_buf, shader.path)
     argv := argv_buf[:]

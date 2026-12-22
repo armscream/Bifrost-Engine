@@ -64,6 +64,7 @@ Feature :: enum u8 {
 	Virtual_Texture,
 	Triplanar,
 	Normal_World,
+	Unlit,
 }
 
 Features :: bit_set[Feature]
@@ -139,6 +140,23 @@ Op :: enum u8 {
 	Split,   // `component` selects one channel of `a`
 	Swizzle, // `text` is the swizzle suffix (.xyz etc.)
 	Compose, // vecN from scalars a,b,c
+
+	// Additional UE-style math and utility ops.
+	Ceil,
+	Mod,
+	If,          // a = condition, b = true branch, c = false branch
+	Append,      // concatenates the channels of a and b (up to vec4)
+	Splat,       // scalar a replicated to `type`
+	Distance,    // distance(a, b)
+	Vector_Noise,
+	Fresnel,     // a = exponent, b = ior
+	Black_Body,
+	Rotate_Axis, // a = position, b = axis, c = angle
+	Bump_Offset, // a = uv, b = height; f = {height_ratio, reference_plane}
+	Camera_Pos,
+	DDX,
+	DDY,
+	Two_Sided_Sign,
 
 	// Fallback for source the importer could not decompose.
 	Custom, // `text` is a GLSL expression
@@ -377,6 +395,64 @@ custom :: proc(b: ^Builder, text: string, type: Value_Type = .F32) -> ^Expr {
 	return bnode(b, Expr{op = .Custom, type = type, text = builder_own(b, text)})
 }
 
+value_components :: proc(t: Value_Type) -> int {
+	switch t {
+	case .F32:  return 1
+	case .Vec2: return 2
+	case .Vec3: return 3
+	case .Vec4: return 4
+	}
+	return 1
+}
+
+value_type_from_components :: proc(n: int) -> Value_Type {
+	switch clamp(n, 1, 4) {
+	case 2: return .Vec2
+	case 3: return .Vec3
+	case 4: return .Vec4
+	}
+	return .F32
+}
+
+splat :: proc(b: ^Builder, a: ^Expr, type: Value_Type) -> ^Expr {
+	return bnode(b, Expr{op = .Splat, type = type, a = a})
+}
+
+append_expr :: proc(b: ^Builder, a, rhs: ^Expr) -> ^Expr {
+	return bnode(b, Expr{op = .Append, type = op_result_type(.Append, a, rhs, nil), a = a, b = rhs})
+}
+
+if_expr :: proc(b: ^Builder, condition, a, rhs: ^Expr) -> ^Expr {
+	result := Value_Type.F32
+	if a != nil && value_components(a.type) > value_components(result) do result = a.type
+	if rhs != nil && value_components(rhs.type) > value_components(result) do result = rhs.type
+	return bnode(b, Expr{op = .If, type = result, a = condition, b = a, c = rhs})
+}
+
+fresnel :: proc(b: ^Builder, exponent, ior: ^Expr) -> ^Expr {
+	return bnode(b, Expr{op = .Fresnel, type = .F32, a = exponent, b = ior})
+}
+
+vector_noise_2d :: proc(b: ^Builder, position: ^Expr, frequency, seed: f32, octaves: u8 = 1) -> ^Expr {
+	o := octaves
+	if o == 0 do o = 1
+	return bnode(b, Expr{
+		op = .Vector_Noise, type = .Vec3, a = position, component = o,
+		f = {frequency, seed, 0, 0},
+	})
+}
+
+bump_offset :: proc(b: ^Builder, uv, height: ^Expr, height_ratio, reference_plane: f32) -> ^Expr {
+	return bnode(b, Expr{
+		op = .Bump_Offset, type = .Vec2, a = uv, b = height,
+		f = {height_ratio, reference_plane, 0, 0},
+	})
+}
+
+camera_pos :: proc(b: ^Builder) -> ^Expr {
+	return bnode(b, Expr{op = .Camera_Pos, type = .Vec3})
+}
+
 component_char :: proc(i: int) -> u8 {
 	switch i {
 	case 0: return 'x'
@@ -391,17 +467,21 @@ component_char :: proc(i: int) -> u8 {
 // types bottom-up.
 op_result_type :: proc(op: Op, a, b2, c: ^Expr) -> Value_Type {
 	switch op {
-	case .F32, .Terrain_Height, .Terrain_Slope, .Time, .Dot, .Split, .Noise_2D, .View_Distance, .Curvature, .Splat_Layer:
+	case .F32, .Terrain_Height, .Terrain_Slope, .Time, .Dot, .Split, .Noise_2D, .View_Distance, .Curvature, .Splat_Layer,
+	     .Distance, .Fresnel, .Two_Sided_Sign:
 		return .F32
-	case .Vec2:
+	case .Vec2, .Bump_Offset:
 		return .Vec2
-	case .Vec3:
+	case .Vec3, .Vector_Noise, .Black_Body, .Rotate_Axis, .Camera_Pos:
 		return .Vec3
 	case .Vec4:
 		return .Vec4
 	case .UV:
 		return .Vec2
-	case .World_Pos, .Normal, .Normalize, .Cross, .Variation_Normal, .Triplanar_Normal:
+	case .World_Pos, .Normal, .Cross, .Variation_Normal, .Triplanar_Normal:
+		return .Vec3
+	case .Normalize:
+		if a != nil do return a.type
 		return .Vec3
 	case .Texture_Sample, .Splat_Map, .Custom, .Variation_Sample, .Triplanar_Sample:
 		return .Vec4
@@ -418,8 +498,19 @@ op_result_type :: proc(op: Op, a, b2, c: ^Expr) -> Value_Type {
 		if c != nil do return .Vec3
 		if b2 != nil do return .Vec2
 		return .F32
-	case .Add, .Sub, .Mul, .Div, .Lerp, .Clamp, .Smoothstep, .One_Minus,
-	     .Pow, .Sqrt, .Abs, .Min, .Max, .Sin, .Cos, .Fract, .Floor:
+	case .Append:
+		n := 0
+		if a != nil do n += value_components(a.type)
+		if b2 != nil do n += value_components(b2.type)
+		return value_type_from_components(n)
+	case .If:
+		if c != nil && c.type != .F32 do return c.type
+		if b2 != nil && b2.type != .F32 do return b2.type
+		return .F32
+	case .Splat:
+		return .F32
+	case .Add, .Sub, .Mul, .Div, .Mod, .Lerp, .Clamp, .Smoothstep, .One_Minus,
+	     .Pow, .Sqrt, .Abs, .Min, .Max, .Sin, .Cos, .Fract, .Floor, .Ceil, .DDX, .DDY:
 		if a != nil && a.type != .F32 do return a.type
 		if b2 != nil && b2.type != .F32 do return b2.type
 		return .F32

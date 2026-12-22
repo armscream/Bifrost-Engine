@@ -1,0 +1,203 @@
+graph version=1 kind="Animation" zoom=1 pan=-0,-0 grid=1 grid_size=20 grid_major=4 snap=0
+meta key="skeleton" value="skeletons/ch36.bSK"
+kind name="Animation" description="Animation graph" execution=0 allowed="Anim Output,State Machine,State,Transition,Pose Graph,Clip Player,Pose Evaluator,Reference Pose,Save Cached Pose,Use Cached Pose,Blend 1D,Blend 2D,Blend Sample,Blend Bool,Layered Blend,Additive Blend,Mirror Pose,Pose Blend,Anim Event,Sync Group,Sync Phase,Extract Root Motion,Scale Root Motion,Apply Root Motion,Get Curve,Set Curve,Get Attribute,Set Attribute,Get Morph Weight,Set Morph Weight,Morph Pose,Get Param,Character Speed,Make Transform,Break Transform,Float Input,Boolean Input,Integer Input,Vector2 Input,Vector3 Input,String Input,Add,Subtract,Multiply,Divide,Negate,Abs,Clamp,Lerp,Select,And,Or,Not,Equal,Less,Greater,Make Vector2,Break Vector2,Make Vector3,Break Vector3,Vector Add,Vector Subtract,Vector Scale,Dot,Cross,Length,Distance,Normalize,Quat Multiply,Quat Slerp,Euler Angles,Clamp Angle"
+type name="Anim Output" category="Output" description="The final pose, root motion and graph events" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="State Machine" category="State" description="Selects and crossfades between pose states" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="State" category="State" description="Defines one state of a state machine" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Transition" category="State" description="Defines a state-machine transition condition" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Pose Graph" category="Pose" description="Invokes a Rig graph inline at this point in the pose flow" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Clip Player" category="Source" description="Plays one animation clip" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Pose Evaluator" category="Source" description="Evaluates a stored pose asset" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Reference Pose" category="Source" description="The skeleton rest pose" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Save Cached Pose" category="Source" description="Saves a pose for reuse by Use Cached Pose nodes" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Use Cached Pose" category="Source" description="Reads a pose saved by Save Cached Pose" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Blend 1D" category="Blend" description="Blends pose samples along a one-dimensional value" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Blend 2D" category="Blend" description="Blends pose samples in a two-dimensional blend space" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Blend Sample" category="Blend" description="Adds a pose sample at a blend-space position" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Blend Bool" category="Blend" description="Selects between true and false poses" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Layered Blend" category="Blend" description="Applies an override pose through a bone mask" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Additive Blend" category="Blend" description="Adds a delta pose on top of a base pose" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Mirror Pose" category="Blend" description="Mirrors a pose across an axis" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Pose Blend" category="Blend" description="Blends two poses by an explicit weight" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Anim Event" category="Event" description="Emits an animation event from the graph" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Sync Group" category="Sync" description="Assigns a pose to a phase-sync group" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Sync Phase" category="Sync" description="Reads the normalized phase of a sync group" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Extract Root Motion" category="Root Motion" description="Extracts the root delta from a pose or clip" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Scale Root Motion" category="Root Motion" description="Scales a root-motion delta" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Apply Root Motion" category="Root Motion" description="Applies a root delta to a pose for extraction/visualization" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Get Curve" category="Curves" description="Reads a named animation curve" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Set Curve" category="Curves" description="Writes a named curve on the pose channel" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Get Attribute" category="Curves" description="Reads a named animation attribute" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Set Attribute" category="Curves" description="Writes a named attribute on the pose channel" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Get Morph Weight" category="Morph" description="Reads a named morph target weight" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Set Morph Weight" category="Morph" description="Writes a named morph target weight" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Morph Pose" category="Morph" description="Blends morph weights from another pose" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Get Param" category="Parameters" description="Reads a typed animation graph parameter" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Character Speed" category="Parameters" description="Horizontal speed from the character's world transform delta since the previous frame: sqrt(dx^2 + dz^2) / dt" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Make Transform" category="Pose" description="Builds a transform from position, rotation and scale" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Break Transform" category="Pose" description="Splits a transform into position, rotation and scale" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Float Input" category="Input" description="A constant float value" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Boolean Input" category="Input" description="A constant boolean value" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Integer Input" category="Input" description="A constant integer value" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Vector2 Input" category="Input" description="A constant two-dimensional vector" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Vector3 Input" category="Input" description="A constant three-dimensional vector" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="String Input" category="Input" description="A constant text value" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Add" category="Math" description="Adds two floats" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Subtract" category="Math" description="Subtracts B from A" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Multiply" category="Math" description="Multiplies two floats" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Divide" category="Math" description="Divides A by B" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Negate" category="Math" description="Negates a float" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Abs" category="Math" description="The absolute value of a float" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Clamp" category="Math" description="Clamps a value to a range" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Lerp" category="Math" description="Interpolates A and B by T" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Select" category="Logic" description="Chooses one of two floats" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="And" category="Logic" description="True when both inputs are true" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Or" category="Logic" description="True when either input is true" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Not" category="Logic" description="Inverts a boolean" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Equal" category="Logic" description="True when both floats are equal" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Less" category="Logic" description="True when A is less than B" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Greater" category="Logic" description="True when A is greater than B" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Make Vector2" category="Vector" description="Builds a two-dimensional vector" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Break Vector2" category="Vector" description="Splits a two-dimensional vector" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Make Vector3" category="Vector" description="Builds a three-dimensional vector" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Break Vector3" category="Vector" description="Splits a three-dimensional vector" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Vector Add" category="Vector" description="Adds two vectors" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Vector Subtract" category="Vector" description="Subtracts two vectors" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Vector Scale" category="Vector" description="Scales a vector" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Dot" category="Vector" description="The dot product of two vectors" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Cross" category="Vector" description="The cross product of two vectors" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Length" category="Vector" description="The length of a vector" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Distance" category="Vector" description="The distance between two vectors" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Normalize" category="Vector" description="The unit vector" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Quat Multiply" category="Quaternion" description="Multiplies two quaternions" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Quat Slerp" category="Quaternion" description="Interpolates two quaternions" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Euler Angles" category="Quaternion" description="Builds a quaternion from Euler angles" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Clamp Angle" category="Quaternion" description="Clamps an angle to a range" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+node id=1 type="Character Speed" kind=normal input_type="" output_type="" title="Character Speed" short="Character Speed" pos=0,120 size=0,0 collapsed=0
+port node=1 id=1 name="Speed" direction=Output port_kind=data type="float" capacity=-1 visible=1 tooltip=""
+node id=2 type="Float Input" kind=normal input_type="" output_type="" title="Move Speed 0.15" short="Move Speed 0.15" pos=0,-100 size=0,0 collapsed=0
+port node=2 id=1 name="Value" direction=Output port_kind=data type="float" capacity=-1 visible=1 tooltip=""
+config node=2 key="value" kind=Float value=0.15 read_only=0
+node id=3 type="Float Input" kind=normal input_type="" output_type="" title="Blend Speed 2.0" short="Blend Speed 2.0" pos=0,0 size=0,0 collapsed=0
+port node=3 id=1 name="Value" direction=Output port_kind=data type="float" capacity=-1 visible=1 tooltip=""
+config node=3 key="value" kind=Float value=2 read_only=0
+node id=4 type="Float Input" kind=normal input_type="" output_type="" title="0" short="0" pos=0,240 size=0,0 collapsed=0
+port node=4 id=1 name="Value" direction=Output port_kind=data type="float" capacity=-1 visible=1 tooltip=""
+config node=4 key="value" kind=Float value=0 read_only=0
+node id=5 type="Float Input" kind=normal input_type="" output_type="" title="1" short="1" pos=0,340 size=0,0 collapsed=0
+port node=5 id=1 name="Value" direction=Output port_kind=data type="float" capacity=-1 visible=1 tooltip=""
+config node=5 key="value" kind=Float value=1 read_only=0
+node id=6 type="Subtract" kind=normal input_type="" output_type="" title="Speed - Move Speed" short="Speed - Move Speed" pos=200,60 size=0,0 collapsed=0
+port node=6 id=1 name="A" direction=Input port_kind=data type="float" capacity=1 visible=1 tooltip=""
+port node=6 id=2 name="B" direction=Input port_kind=data type="float" capacity=1 visible=1 tooltip=""
+port node=6 id=3 name="Result" direction=Output port_kind=data type="float" capacity=-1 visible=1 tooltip=""
+node id=7 type="Subtract" kind=normal input_type="" output_type="" title="Blend - Move Speed" short="Blend - Move Speed" pos=200,-40 size=0,0 collapsed=0
+port node=7 id=1 name="A" direction=Input port_kind=data type="float" capacity=1 visible=1 tooltip=""
+port node=7 id=2 name="B" direction=Input port_kind=data type="float" capacity=1 visible=1 tooltip=""
+port node=7 id=3 name="Result" direction=Output port_kind=data type="float" capacity=-1 visible=1 tooltip=""
+node id=8 type="Divide" kind=normal input_type="" output_type="" title="Run Weight (raw)" short="Run Weight (raw)" pos=380,20 size=0,0 collapsed=0
+port node=8 id=1 name="A" direction=Input port_kind=data type="float" capacity=1 visible=1 tooltip=""
+port node=8 id=2 name="B" direction=Input port_kind=data type="float" capacity=1 visible=1 tooltip=""
+port node=8 id=3 name="Result" direction=Output port_kind=data type="float" capacity=-1 visible=1 tooltip=""
+node id=9 type="Clamp" kind=normal input_type="" output_type="" title="Run Weight" short="Run Weight" pos=560,20 size=0,0 collapsed=0
+port node=9 id=1 name="Value" direction=Input port_kind=data type="float" capacity=1 visible=1 tooltip=""
+port node=9 id=2 name="Min" direction=Input port_kind=data type="float" capacity=1 visible=1 tooltip=""
+port node=9 id=3 name="Max" direction=Input port_kind=data type="float" capacity=1 visible=1 tooltip=""
+port node=9 id=4 name="Result" direction=Output port_kind=data type="float" capacity=-1 visible=1 tooltip=""
+node id=10 type="Float Input" kind=normal input_type="" output_type="" title="Reference Speed 5.0" short="Reference Speed 5.0" pos=200,250 size=0,0 collapsed=0
+port node=10 id=1 name="Value" direction=Output port_kind=data type="float" capacity=-1 visible=1 tooltip=""
+config node=10 key="value" kind=Float value=5 read_only=0
+node id=11 type="Divide" kind=normal input_type="" output_type="" title="Run Rate (raw)" short="Run Rate (raw)" pos=380,250 size=0,0 collapsed=0
+port node=11 id=1 name="A" direction=Input port_kind=data type="float" capacity=1 visible=1 tooltip=""
+port node=11 id=2 name="B" direction=Input port_kind=data type="float" capacity=1 visible=1 tooltip=""
+port node=11 id=3 name="Result" direction=Output port_kind=data type="float" capacity=-1 visible=1 tooltip=""
+node id=12 type="Float Input" kind=normal input_type="" output_type="" title="Min Run Rate 0.5" short="Min Run Rate 0.5" pos=380,390 size=0,0 collapsed=0
+port node=12 id=1 name="Value" direction=Output port_kind=data type="float" capacity=-1 visible=1 tooltip=""
+config node=12 key="value" kind=Float value=0.5 read_only=0
+node id=13 type="Float Input" kind=normal input_type="" output_type="" title="Max Run Rate 2.0" short="Max Run Rate 2.0" pos=380,490 size=0,0 collapsed=0
+port node=13 id=1 name="Value" direction=Output port_kind=data type="float" capacity=-1 visible=1 tooltip=""
+config node=13 key="value" kind=Float value=2 read_only=0
+node id=14 type="Clamp" kind=normal input_type="" output_type="" title="Run Rate" short="Run Rate" pos=600,310 size=0,0 collapsed=0
+port node=14 id=1 name="Value" direction=Input port_kind=data type="float" capacity=1 visible=1 tooltip=""
+port node=14 id=2 name="Min" direction=Input port_kind=data type="float" capacity=1 visible=1 tooltip=""
+port node=14 id=3 name="Max" direction=Input port_kind=data type="float" capacity=1 visible=1 tooltip=""
+port node=14 id=4 name="Result" direction=Output port_kind=data type="float" capacity=-1 visible=1 tooltip=""
+node id=15 type="Greater" kind=normal input_type="" output_type="" title="Blending?" short="Blending?" pos=780,100 size=0,0 collapsed=0
+port node=15 id=1 name="A" direction=Input port_kind=data type="float" capacity=1 visible=1 tooltip=""
+port node=15 id=2 name="B" direction=Input port_kind=data type="float" capacity=1 visible=1 tooltip=""
+port node=15 id=3 name="Result" direction=Output port_kind=data type="bool" capacity=-1 visible=1 tooltip=""
+node id=16 type="Float Input" kind=normal input_type="" output_type="" title="Idle Base Rate 1" short="Idle Base Rate 1" pos=780,240 size=0,0 collapsed=0
+port node=16 id=1 name="Value" direction=Output port_kind=data type="float" capacity=-1 visible=1 tooltip=""
+config node=16 key="value" kind=Float value=1 read_only=0
+node id=17 type="Select" kind=normal input_type="" output_type="" title="Idle Clip Rate" short="Idle Clip Rate" pos=960,150 size=0,0 collapsed=0
+port node=17 id=1 name="Condition" direction=Input port_kind=data type="bool" capacity=1 visible=1 tooltip=""
+port node=17 id=2 name="True" direction=Input port_kind=data type="float" capacity=1 visible=1 tooltip=""
+port node=17 id=3 name="False" direction=Input port_kind=data type="float" capacity=1 visible=1 tooltip=""
+port node=17 id=4 name="Result" direction=Output port_kind=data type="float" capacity=-1 visible=1 tooltip=""
+node id=18 type="Clip Player" kind=normal input_type="" output_type="" title="Idle Clip" short="Idle Clip" pos=1200,0 size=0,0 collapsed=0
+port node=18 id=1 name="Speed" direction=Input port_kind=data type="float" capacity=1 visible=1 tooltip=""
+port node=18 id=2 name="Phase" direction=Input port_kind=data type="float" capacity=1 visible=1 tooltip=""
+port node=18 id=3 name="Pose" direction=Output port_kind=data type="pose" capacity=-1 visible=1 tooltip=""
+port node=18 id=4 name="Time" direction=Output port_kind=data type="float" capacity=-1 visible=1 tooltip=""
+port node=18 id=5 name="Normalized Time" direction=Output port_kind=data type="float" capacity=-1 visible=1 tooltip=""
+port node=18 id=6 name="Root Motion" direction=Output port_kind=data type="root_motion" capacity=-1 visible=1 tooltip=""
+port node=18 id=7 name="Events" direction=Output port_kind=data type="event" capacity=-1 visible=1 tooltip=""
+config node=18 key="clip" kind=String value="Idle" read_only=0
+config node=18 key="loop" kind=Bool value=1 read_only=0
+config node=18 key="speed" kind=Float value=1 read_only=0
+config node=18 key="start_phase" kind=Float value=0 read_only=0
+config node=18 key="mirror" kind=Bool value=0 read_only=0
+config node=18 key="root_lock" kind=Bool value=0 read_only=0
+node id=19 type="Clip Player" kind=normal input_type="" output_type="" title="Run Clip" short="Run Clip" pos=1200,260 size=0,0 collapsed=0
+port node=19 id=1 name="Speed" direction=Input port_kind=data type="float" capacity=1 visible=1 tooltip=""
+port node=19 id=2 name="Phase" direction=Input port_kind=data type="float" capacity=1 visible=1 tooltip=""
+port node=19 id=3 name="Pose" direction=Output port_kind=data type="pose" capacity=-1 visible=1 tooltip=""
+port node=19 id=4 name="Time" direction=Output port_kind=data type="float" capacity=-1 visible=1 tooltip=""
+port node=19 id=5 name="Normalized Time" direction=Output port_kind=data type="float" capacity=-1 visible=1 tooltip=""
+port node=19 id=6 name="Root Motion" direction=Output port_kind=data type="root_motion" capacity=-1 visible=1 tooltip=""
+port node=19 id=7 name="Events" direction=Output port_kind=data type="event" capacity=-1 visible=1 tooltip=""
+config node=19 key="clip" kind=String value="Run" read_only=0
+config node=19 key="loop" kind=Bool value=1 read_only=0
+config node=19 key="speed" kind=Float value=1 read_only=0
+config node=19 key="start_phase" kind=Float value=0 read_only=0
+config node=19 key="mirror" kind=Bool value=0 read_only=0
+config node=19 key="root_lock" kind=Bool value=0 read_only=0
+node id=20 type="Pose Blend" kind=normal input_type="" output_type="" title="Blend Idle / Run" short="Blend Idle / Run" pos=1460,140 size=0,0 collapsed=0
+port node=20 id=1 name="A" direction=Input port_kind=data type="pose" capacity=1 visible=1 tooltip=""
+port node=20 id=2 name="B" direction=Input port_kind=data type="pose" capacity=1 visible=1 tooltip=""
+port node=20 id=3 name="Weight" direction=Input port_kind=data type="float" capacity=1 visible=1 tooltip=""
+port node=20 id=4 name="Pose" direction=Output port_kind=data type="pose" capacity=-1 visible=1 tooltip=""
+node id=21 type="Pose Graph" kind=normal input_type="" output_type="" title="Look At Rig" short="Look At Rig" pos=1720,140 size=0,0 collapsed=0
+port node=21 id=1 name="Pose" direction=Input port_kind=data type="pose" capacity=1 visible=1 tooltip=""
+port node=21 id=2 name="Pose" direction=Output port_kind=data type="pose" capacity=-1 visible=1 tooltip=""
+config node=21 key="rig" kind=String value="rig" read_only=0
+node id=22 type="Anim Output" kind=normal input_type="" output_type="" title="Anim Output" short="Anim Output" pos=1980,140 size=0,0 collapsed=0
+port node=22 id=1 name="Pose" direction=Input port_kind=data type="pose" capacity=1 visible=1 tooltip=""
+port node=22 id=2 name="Root Motion" direction=Input port_kind=data type="root_motion" capacity=1 visible=1 tooltip=""
+port node=22 id=3 name="Events" direction=Input port_kind=data type="event" capacity=-1 visible=1 tooltip=""
+wire id=1 from_node=1 from_port=1 to_node=6 to_port=1
+wire id=2 from_node=2 from_port=1 to_node=6 to_port=2
+wire id=3 from_node=3 from_port=1 to_node=7 to_port=1
+wire id=4 from_node=2 from_port=1 to_node=7 to_port=2
+wire id=5 from_node=6 from_port=3 to_node=8 to_port=1
+wire id=6 from_node=7 from_port=3 to_node=8 to_port=2
+wire id=7 from_node=8 from_port=3 to_node=9 to_port=1
+wire id=8 from_node=4 from_port=1 to_node=9 to_port=2
+wire id=9 from_node=5 from_port=1 to_node=9 to_port=3
+wire id=10 from_node=1 from_port=1 to_node=11 to_port=1
+wire id=11 from_node=10 from_port=1 to_node=11 to_port=2
+wire id=12 from_node=11 from_port=3 to_node=14 to_port=1
+wire id=13 from_node=12 from_port=1 to_node=14 to_port=2
+wire id=14 from_node=13 from_port=1 to_node=14 to_port=3
+wire id=15 from_node=9 from_port=4 to_node=15 to_port=1
+wire id=16 from_node=4 from_port=1 to_node=15 to_port=2
+wire id=17 from_node=15 from_port=3 to_node=17 to_port=1
+wire id=18 from_node=14 from_port=4 to_node=17 to_port=2
+wire id=19 from_node=16 from_port=1 to_node=17 to_port=3
+wire id=20 from_node=17 from_port=4 to_node=18 to_port=1
+wire id=21 from_node=14 from_port=4 to_node=19 to_port=1
+wire id=22 from_node=18 from_port=3 to_node=20 to_port=1
+wire id=23 from_node=19 from_port=3 to_node=20 to_port=2
+wire id=24 from_node=9 from_port=4 to_node=20 to_port=3
+wire id=25 from_node=20 from_port=4 to_node=21 to_port=1
+wire id=26 from_node=21 from_port=2 to_node=22 to_port=1
