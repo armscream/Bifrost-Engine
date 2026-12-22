@@ -59,7 +59,7 @@ schema_registry_registers_builtins_and_archetype :: proc(t: ^testing.T) {
 	}
 	culling_portal := component_schema_find(&registry.components, "culling_portal")
 	if culling_portal != nil {
-		for field in ([]string{"portal_tag", "cull_group", "two_sided", "enabled"}) {
+		for field in ([]string{"portal_tag", "cull_group", "cull_list", "two_sided", "enabled"}) {
 			testing.expectf(t, component_schema_field_find(culling_portal, field) != nil, "missing culling_portal field %s", field)
 		}
 	}

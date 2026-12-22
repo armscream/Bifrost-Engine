@@ -6,7 +6,13 @@ import UI "../UI"
 import Core ".."
 
 EDITOR_EXTENSION_POINT_SERVICE_NAME :: "BF_Editor.ExtensionPoint"
-EDITOR_EXTENSION_POINT_VERSION      :: u32(33)
+EDITOR_EXTENSION_POINT_VERSION      :: u32(36)
+
+// Tab host keys with special meaning in Editor_Tab_Ref. Any other host key
+// names a tool tab host published through register_tool_tab_host.
+EDITOR_TAB_HOST_VIEWPORT  :: ""
+EDITOR_TAB_HOST_INSPECTOR :: "inspector"
+EDITOR_TAB_HOST_BAND      :: "@band"
 
 @(private)
 editor_extension_point :: proc() -> ^Editor_Extension_Point {
@@ -81,6 +87,29 @@ Editor_Tool_Tab_Desc :: struct {
 	user:      rawptr,
 }
 
+// Editor_Tab_Ref identifies one tab or tool target for workspace switching.
+// host_key selects the tab host (EDITOR_TAB_HOST_VIEWPORT, the Inspector, the
+// bottom band, or a registered tool host key). A non-empty tab_key matches a
+// tool/page key; otherwise tab_index selects the page or tool by index.
+Editor_Tab_Ref :: struct {
+	host_key:  Editor_String,
+	tab_key:   Editor_String,
+	tab_index: i32,
+}
+
+// Editor_Workspace_Desc links a set of trigger tabs to the viewport and side
+// panels they belong to. When a trigger becomes current, the editor selects
+// the first enabled viewport and activates the side tabs whose host tools are
+// enabled in the Tools menu.
+Editor_Workspace_Desc :: struct {
+	triggers:       [^]Editor_Tab_Ref,
+	trigger_count:  u32,
+	viewports:      [^]Editor_String,
+	viewport_count: u32,
+	side_tabs:      [^]Editor_Tab_Ref,
+	side_tab_count: u32,
+}
+
 Editor_Dialog_Callback :: proc "c" (
 	user: rawptr,
 	path: [^]u8,
@@ -124,6 +153,11 @@ Editor_Gizmo_Object_End_Pane :: proc "c" (user: rawptr, pane: u32)
 
 Editor_Cancel_Action :: proc "c" (user: rawptr)
 
+// Editor_Delete_Handler runs before the host deletes its selected entity when
+// the Delete hotkey fires. Returning true consumes the deletion because the
+// extension removed its own selected authoring object.
+Editor_Delete_Handler :: proc "c" (user: rawptr) -> bool
+
 // Editor_Editor_Step is an editor-driven per-frame callback. BF_Editor calls
 // every registered step at the start of its UiStep in registration order, before
 // its own panels and viewport update, then passes the frame delta time.
@@ -162,6 +196,24 @@ Editor_Viewport_Press_Handler_Pane :: proc "c" (
 	pane: u32,
 	x, y: f32,
 	mods: u32,
+) -> bool
+
+// Editor_Viewport_Context_Handler runs on a right-click release inside the 3D
+// viewport before the host's default context menu. Returning true claims the
+// click so the extension owns the menu and host selection stays untouched.
+Editor_Viewport_Context_Handler :: proc "c" (
+	user: rawptr,
+	pane: u32,
+	x, y: f32,
+	mods: u32,
+) -> bool
+
+// Editor_Viewport_Pointer_Blocked reports whether an extension owns the pointer
+// at a screen point (for example while its own popup menu is open). While any
+// handler returns true the host suppresses viewport picking and camera look.
+Editor_Viewport_Pointer_Blocked :: proc "c" (
+	user: rawptr,
+	x, y: f32,
 ) -> bool
 
 // Editor_Asset_Drop_Handler handles an Asset Browser entry the host cannot
@@ -543,4 +595,37 @@ Editor_Extension_Point :: struct {
 	edit_redo: proc "c" (instance: rawptr) -> bool,
 	can_undo: proc "c" (instance: rawptr) -> bool,
 	can_redo: proc "c" (instance: rawptr) -> bool,
+
+	// add_workspace registers a tab-activation workspace (v34). The editor
+	// copies the descriptor and its strings. Returns a nonzero handle.
+	add_workspace: proc "c" (
+		instance: rawptr,
+		desc: ^Editor_Workspace_Desc,
+	) -> u64,
+
+	// set_viewport_context_handler_pane registers a right-click handler for the
+	// 3D viewport (v35). Passing a nil handler removes the user's entry.
+	set_viewport_context_handler_pane: proc "c" (
+		instance: rawptr,
+		user: rawptr,
+		handler: Editor_Viewport_Context_Handler,
+	) -> bool,
+
+	// set_viewport_pointer_blocked_handler registers a pointer-block query
+	// consulted by the host before viewport picking, camera look and right-click
+	// menus (v35). Passing a nil handler removes the user's entry.
+	set_viewport_pointer_blocked_handler: proc "c" (
+		instance: rawptr,
+		user: rawptr,
+		handler: Editor_Viewport_Pointer_Blocked,
+	) -> bool,
+
+	// set_delete_handler registers a Delete-key handler run before the host
+	// removes its selected entity (v36). Handlers run in registration order
+	// until one returns true. Passing a nil handler removes the user's entry.
+	set_delete_handler: proc "c" (
+		instance: rawptr,
+		user: rawptr,
+		handler: Editor_Delete_Handler,
+	) -> bool,
 }

@@ -1,7 +1,7 @@
 package UI
 
 UI_WIDGET_SERVICE_NAME    :: "BF_UI.Widgets"
-UI_WIDGET_SERVICE_VERSION :: u32(47)
+UI_WIDGET_SERVICE_VERSION :: u32(48)
 
 UI_ICON_NONE :: u32(0)
 
@@ -5297,4 +5297,11 @@ UI_Widget_Service :: struct {
 		x, y: f32,
 	) -> i32,
 	scene_doc_validate: proc(instance: rawptr, ctx_raw: rawptr, doc: u64) -> bool,
+	// asset_grid_set_scale changes the asset grid tile size (1.0 is default).
+	asset_grid_set_scale: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		scale: f32,
+	),
 }

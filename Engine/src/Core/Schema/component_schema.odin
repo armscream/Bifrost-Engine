@@ -521,6 +521,7 @@ component_schema_register_builtins :: proc(registry: ^Component_Schema_Registry)
 		fields = []Core.Component_Field_Desc {
 			Core.component_field_string("portal_tag", "Portal Tag", .String, ""),
 			Core.component_field_string("cull_group", "Cull Group", .String, ""),
+			Core.component_field_string_list("cull_list", "Cull List", nil),
 			Core.component_field_bool("two_sided", "Two Sided", true),
 			Core.component_field_bool("enabled", "Enabled", true),
 		},

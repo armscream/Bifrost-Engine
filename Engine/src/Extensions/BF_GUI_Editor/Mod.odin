@@ -217,6 +217,7 @@ module_activate :: proc(ctx: ^Core.Lib_Context) -> bool {
 		log.warn("[BF_GUI_Editor] failed to register the UI Editor panel")
 	}
 	gui_editor_register_dock_pages()
+	gui_editor_register_workspace()
 	EXT.dialog_open_registered = gui_editor_add_dialog(
 		GUI_EDITOR_DIALOG_OPEN, gui_editor_open_dialog_result,
 	)
@@ -291,6 +292,22 @@ gui_editor_register_dock_pages :: proc() {
 	if ep.add_tool_tab(ep, &inspector) == 0 {
 		log.warn("[BF_GUI_Editor] failed to register the UI Inspector page")
 	}
+}
+
+@(private)
+gui_editor_register_workspace :: proc() {
+	if EXT.ep == nil do return
+	triggers := [?]CoreEditor.Editor_Tab_Ref {
+		CoreEditor.editor_tab_ref(CoreEditor.EDITOR_TAB_HOST_VIEWPORT, GUI_EDITOR_TOOL_KEY),
+		CoreEditor.editor_tab_ref(GUI_EDITOR_HOST_KEY, GUI_EDITOR_HIERARCHY_KEY),
+		CoreEditor.editor_tab_ref(CoreEditor.EDITOR_TAB_HOST_INSPECTOR, GUI_EDITOR_INSPECTOR_KEY),
+	}
+	side_tabs := [?]CoreEditor.Editor_Tab_Ref {
+		CoreEditor.editor_tab_ref(GUI_EDITOR_HOST_KEY, GUI_EDITOR_HIERARCHY_KEY),
+		CoreEditor.editor_tab_ref(CoreEditor.EDITOR_TAB_HOST_INSPECTOR, GUI_EDITOR_INSPECTOR_KEY),
+	}
+	viewports := [?]string{GUI_EDITOR_TOOL_KEY}
+	_ = CoreEditor.editor_add_workspace(EXT.ep, triggers[:], viewports[:], side_tabs[:])
 }
 
 @(private)

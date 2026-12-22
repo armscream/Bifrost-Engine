@@ -237,6 +237,39 @@ editor_add_tool :: proc(
 	return ep.add_tool(ep, &desc)
 }
 
+// editor_tab_ref builds a workspace tab reference for the current call. The
+// strings are borrowed until the add_workspace call returns.
+editor_tab_ref :: proc(host_key: string, tab_key := "", tab_index := i32(-1)) -> Editor_Tab_Ref {
+	ref := Editor_Tab_Ref{tab_index = tab_index}
+	if len(host_key) > 0 do ref.host_key = editor_string(host_key)
+	if len(tab_key) > 0 do ref.tab_key = editor_string(tab_key)
+	return ref
+}
+
+// editor_add_workspace publishes a tab workspace through the extension point.
+// `viewports` are center tool keys; an empty string is the Viewport tab.
+editor_add_workspace :: proc(
+	ep: ^Editor_Extension_Point,
+	triggers: []Editor_Tab_Ref,
+	viewports: []string,
+	side_tabs: []Editor_Tab_Ref,
+) -> u64 {
+	if ep == nil || ep.add_workspace == nil || ep.api_version < 34 do return 0
+	if len(triggers) == 0 do return 0
+	viewport_refs: [4]Editor_String
+	count := min(len(viewports), len(viewport_refs))
+	for i in 0 ..< count do viewport_refs[i] = editor_string(viewports[i])
+	desc := Editor_Workspace_Desc {
+		triggers       = raw_data(triggers),
+		trigger_count  = u32(len(triggers)),
+		viewports      = count > 0 ? raw_data(viewport_refs[:count]) : nil,
+		viewport_count = u32(count),
+		side_tabs      = len(side_tabs) > 0 ? raw_data(side_tabs) : nil,
+		side_tab_count = u32(len(side_tabs)),
+	}
+	return ep.add_workspace(ep, &desc)
+}
+
 // editor_push_external_command wraps the extension-point bridge so callers
 // only provide the command semantics. `owner` is the extension identity passed
 // to drop_external_commands; `user` is the command payload handed to callbacks.

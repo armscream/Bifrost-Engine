@@ -135,7 +135,7 @@ GUI_Editor_Panel :: struct {
 	widget_tree_scroll: u64,
 	widget_tree_types: [dynamic]string,
 	add_button:  u64,
-	was_shown:   bool,
+
 
 	// Tree
 	tree:        u64,
@@ -1169,11 +1169,6 @@ gui_editor_select_dock_tab :: proc(host_key, tab_key: string) -> bool {
 	)
 }
 
-@(private)
-gui_editor_focus_workspace :: proc() {
-	_ = gui_editor_select_dock_tab(GUI_EDITOR_HOST_KEY, GUI_EDITOR_HIERARCHY_KEY)
-	_ = gui_editor_select_dock_tab(GUI_EDITOR_INSPECTOR_HOST, GUI_EDITOR_INSPECTOR_KEY)
-}
 
 @(private)
 gui_editor_reset_interaction :: proc() {
@@ -2392,10 +2387,6 @@ gui_editor_step :: proc "c" (user: rawptr, dt: f32) {
 	gui_editor_widget_tree_sync()
 	shown := gui_widget_shown(PANEL.root_widget)
 	if shown {
-		if !PANEL.was_shown {
-			PANEL.was_shown = true
-			gui_editor_focus_workspace()
-		}
 		gui_editor_device_step()
 		gui_editor_stage_place()
 		if PANEL.mode == .Design {
@@ -2405,7 +2396,6 @@ gui_editor_step :: proc "c" (user: rawptr, dt: f32) {
 		gui_editor_inspector_step()
 		return
 	}
-	PANEL.was_shown = false
 	PANEL.hover_uid = 0
 
 	// The hierarchy and inspector live in host panels that can stay visible
