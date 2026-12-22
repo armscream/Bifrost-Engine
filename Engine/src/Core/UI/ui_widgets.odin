@@ -1,7 +1,7 @@
 package UI
 
 UI_WIDGET_SERVICE_NAME    :: "BF_UI.Widgets"
-UI_WIDGET_SERVICE_VERSION :: u32(45)
+UI_WIDGET_SERVICE_VERSION :: u32(47)
 
 UI_ICON_NONE :: u32(0)
 
@@ -39,7 +39,7 @@ UI_Asset_Kind :: enum u32 {
 	PCG_Graph,
 }
 
-UI_WIDGET_HEADER_HEIGHT :: f32(24)
+UI_WIDGET_HEADER_HEIGHT :: f32(20)
 
 UI_SIZE_FILL          :: u32(1)
 UI_SIZE_EXPAND        :: u32(2)
@@ -1198,7 +1198,54 @@ UI_Scene_Node_Info :: struct {
 	skipped:        bool,
 	owns_name:      bool,
 	property_count: u32,
+	uid:            u64,
+	variation:      UI_Widget_String,
 }
+
+UI_Scene_Connection :: struct {
+	signal: UI_Widget_String,
+	from:   UI_Widget_String,
+	to:     UI_Widget_String,
+	method: UI_Widget_String,
+	line:   i32,
+}
+
+UI_Scene_Property_Kind :: enum u32 {
+	Bool,
+	Int,
+	Float,
+	Vec2,
+	Vec3,
+	Vec4,
+	Colour,
+	String,
+	Multiline,
+	Enum,
+}
+
+UI_Scene_Property_Desc :: struct {
+	key:           UI_Widget_String,
+	label:         UI_Widget_String,
+	group:         UI_Widget_String,
+	kind:          UI_Scene_Property_Kind,
+	default_value: UI_Widget_String,
+	options:       UI_Widget_String,
+	has_range:     bool,
+	min_value:     f32,
+	max_value:     f32,
+	step:          f32,
+}
+
+UI_Scene_Signal_Handler :: proc "c" (
+	user: rawptr,
+	source: u64,
+	target: u64,
+	signal: [^]u8,
+	signal_len: u32,
+	method: [^]u8,
+	method_len: u32,
+	value: ^UI_Custom_Signal_Value,
+)
 
 UI_Scene_Dock :: struct {
 	version:         i32,
@@ -5047,4 +5094,207 @@ UI_Widget_Service :: struct {
 		index: i32,
 		disabled: bool,
 	),
+
+	// Scene editor support: document creation, editing and serialization,
+	// property metadata, scene signal dispatch, input isolation and widget
+	// coordinates.
+	scene_doc_create: proc(instance: rawptr, ctx_raw: rawptr, out_doc: ^u64) -> bool,
+	scene_doc_save: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		doc: u64,
+		out: [^]u8,
+		capacity: u32,
+	) -> u32,
+	scene_doc_find_node: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		doc: u64,
+		uid: u64,
+	) -> i32,
+	scene_doc_add_node: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		doc: u64,
+		parent_uid: u64,
+		name: [^]u8,
+		name_len: u32,
+		type: [^]u8,
+		type_len: u32,
+	) -> u64,
+	scene_doc_remove_node: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		doc: u64,
+		uid: u64,
+	) -> bool,
+	scene_doc_rename_node: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		doc: u64,
+		uid: u64,
+		name: [^]u8,
+		name_len: u32,
+	) -> bool,
+	scene_doc_reparent_node: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		doc: u64,
+		uid: u64,
+		parent_uid: u64,
+	) -> bool,
+	scene_doc_move_node: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		doc: u64,
+		uid: u64,
+		delta: i32,
+	) -> bool,
+	scene_doc_duplicate_node: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		doc: u64,
+		uid: u64,
+	) -> u64,
+	scene_doc_set_property: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		doc: u64,
+		uid: u64,
+		key: [^]u8,
+		key_len: u32,
+		value: [^]u8,
+		value_len: u32,
+	) -> bool,
+	scene_doc_remove_property: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		doc: u64,
+		uid: u64,
+		key: [^]u8,
+		key_len: u32,
+	) -> bool,
+	scene_doc_set_viewport: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		doc: u64,
+		w, h: f32,
+	) -> bool,
+	scene_doc_connection_count: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		doc: u64,
+	) -> u32,
+	scene_doc_connection: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		doc: u64,
+		index: u32,
+		out: ^UI_Scene_Connection,
+	) -> bool,
+	scene_doc_add_connection: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		doc: u64,
+		signal: [^]u8,
+		signal_len: u32,
+		from: [^]u8,
+		from_len: u32,
+		to: [^]u8,
+		to_len: u32,
+		method: [^]u8,
+		method_len: u32,
+	) -> bool,
+	scene_doc_remove_connection: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		doc: u64,
+		index: u32,
+	) -> bool,
+	scene_instantiate_into: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		doc: u64,
+		parent: u64,
+	) -> u64,
+	scene_set_signal_handler: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		handler: UI_Scene_Signal_Handler,
+		user: rawptr,
+	),
+	scene_property_descriptor_count: proc(instance: rawptr, ctx_raw: rawptr) -> u32,
+	scene_property_descriptor: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		index: u32,
+		out: ^UI_Scene_Property_Desc,
+	) -> bool,
+	scene_property_descriptor_by_key: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		key: [^]u8,
+		key_len: u32,
+		out: ^UI_Scene_Property_Desc,
+	) -> bool,
+	scene_property_applies: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		type_name: [^]u8,
+		type_len: u32,
+		key: [^]u8,
+		key_len: u32,
+	) -> bool,
+	scene_string_decode: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		value: [^]u8,
+		value_len: u32,
+		out: [^]u8,
+		capacity: u32,
+	) -> u32,
+	scene_string_encode: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		value: [^]u8,
+		value_len: u32,
+		out: [^]u8,
+		capacity: u32,
+	) -> u32,
+	widget_global_rect: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		out: [^]f32,
+	) -> bool,
+	get_anchors: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		out: [^]f32,
+	) -> bool,
+	get_offsets: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		out: [^]f32,
+	) -> bool,
+	set_input_enabled: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		enabled: bool,
+	),
+	input_enabled: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+	) -> bool,
+	tree_item_at_point: proc(
+		instance: rawptr,
+		ctx_raw: rawptr,
+		widget: u64,
+		x, y: f32,
+	) -> i32,
+	scene_doc_validate: proc(instance: rawptr, ctx_raw: rawptr, doc: u64) -> bool,
 }

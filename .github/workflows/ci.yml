@@ -79,7 +79,8 @@ jobs:
             Engine/src/Modules/BF_UI \
             Engine/src/Plugins/BF_Ballistics \
             Engine/src/Extensions/BF_Editor_Physics \
-            Engine/src/Extensions/BF_Editor_Ballistics; do
+            Engine/src/Extensions/BF_Editor_Ballistics \
+            Engine/src/Extensions/BF_GUI_Editor; do
             echo "::group::$pkg"
             odin test "$pkg" -define:ODIN_TEST_THREADS=1
             echo "::endgroup::"

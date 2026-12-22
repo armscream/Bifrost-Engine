@@ -156,6 +156,10 @@ version = { major = 0, minor = 1, patch = 0 }
 name = "BF_Editor_Ballistics"
 enabled = true
 version = { major = 0, minor = 1, patch = 0 }
+[[extensions]]
+name = "BF_GUI_Editor"
+enabled = true
+version = { major = 0, minor = 1, patch = 0 }
 
 [[plugins]]
 name = "Example Plugin"

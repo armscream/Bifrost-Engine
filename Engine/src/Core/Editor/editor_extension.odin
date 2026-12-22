@@ -6,7 +6,7 @@ import UI "../UI"
 import Core ".."
 
 EDITOR_EXTENSION_POINT_SERVICE_NAME :: "BF_Editor.ExtensionPoint"
-EDITOR_EXTENSION_POINT_VERSION      :: u32(32)
+EDITOR_EXTENSION_POINT_VERSION      :: u32(33)
 
 @(private)
 editor_extension_point :: proc() -> ^Editor_Extension_Point {
@@ -533,4 +533,12 @@ Editor_Extension_Point :: struct {
 		step: Editor_Editor_Step,
 	) -> bool,
 	remove_step: proc "c" (instance: rawptr, user: rawptr) -> bool,
+
+	// edit_undo/edit_redo request one host undo or redo step (v33), so an
+	// extension toolbar shares the editor history. can_undo/can_redo report
+	// whether a step is available.
+	edit_undo: proc "c" (instance: rawptr) -> bool,
+	edit_redo: proc "c" (instance: rawptr) -> bool,
+	can_undo: proc "c" (instance: rawptr) -> bool,
+	can_redo: proc "c" (instance: rawptr) -> bool,
 }
