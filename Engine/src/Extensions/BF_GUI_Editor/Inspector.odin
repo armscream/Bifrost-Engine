@@ -307,7 +307,7 @@ gui_editor_inspector_build_align :: proc(column: u64) {
 	for label, i in h_labels {
 		button := gui_editor_make_fixed_button(
 			h_row, fmt.tprintf("ui_editor.inspector.align_h.%d", i), label,
-			gui_align_pressed, 54, 18, rawptr(uintptr(int(h_actions[i]))),
+			gui_align_pressed, 44, 18, rawptr(uintptr(int(h_actions[i]))),
 		)
 		gui_set_tooltip(button, h_tips[i])
 	}
@@ -326,7 +326,7 @@ gui_editor_inspector_build_align :: proc(column: u64) {
 	for label, i in v_labels {
 		button := gui_editor_make_fixed_button(
 			v_row, fmt.tprintf("ui_editor.inspector.align_v.%d", i), label,
-			gui_align_pressed, 54, 18, rawptr(uintptr(int(v_actions[i]))),
+			gui_align_pressed, 44, 18, rawptr(uintptr(int(v_actions[i]))),
 		)
 		gui_set_tooltip(button, v_tips[i])
 	}

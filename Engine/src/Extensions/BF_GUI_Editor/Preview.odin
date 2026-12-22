@@ -26,15 +26,6 @@ gui_editor_zoom :: proc() -> f32 {
 }
 
 @(private)
-gui_editor_update_zoom_label :: proc() {
-	if PANEL.zoom_button == 0 do return
-	pct := i32(gui_editor_zoom() * 100 + 0.5)
-	if pct == PANEL.zoom_shown do return
-	PANEL.zoom_shown = pct
-	gui_set_text(PANEL.zoom_button, fmt.tprintf("%d%%", pct))
-}
-
-@(private)
 gui_editor_screen_offsets :: proc(offsets: [4]f32) -> [4]f32 {
 	z := gui_editor_zoom()
 	return [4]f32{offsets[0] * z, offsets[1] * z, offsets[2] * z, offsets[3] * z}
@@ -345,11 +336,14 @@ gui_editor_stage_place :: proc() {
 	PANEL.viewport_rect = vrect
 	PANEL.viewport_rect_valid = true
 
+	// Fit and centre inside the ruler-inset content area so the stage is never
+	// hidden behind the top/left rulers.
+	content := gui_viewport_content_rect(vrect)
 	sw := max(PANEL.stage_w, 1)
 	sh := max(PANEL.stage_h, 1)
 	zoom := PANEL.zoom
 	if PANEL.zoom_auto {
-		zoom = gui_editor_fit_zoom(vrect[2], vrect[3], sw, sh)
+		zoom = gui_editor_fit_zoom(content[2], content[3], sw, sh)
 	} else {
 		if zoom <= 0 do zoom = 1
 		zoom = clamp(zoom, GUI_EDITOR_MIN_ZOOM, GUI_EDITOR_MAX_ZOOM)
@@ -358,8 +352,8 @@ gui_editor_stage_place :: proc() {
 
 	zw := sw * zoom
 	zh := sh * zoom
-	sx := vrect[0] + (vrect[2] - zw) * 0.5 + PANEL.pan[0]
-	sy := vrect[1] + (vrect[3] - zh) * 0.5 + PANEL.pan[1]
+	sx := content[0] + (content[2] - zw) * 0.5 + PANEL.pan[0]
+	sy := content[1] + (content[3] - zh) * 0.5 + PANEL.pan[1]
 	PANEL.stage_origin = {sx, sy}
 	PANEL.stage_origin_valid = true
 
@@ -371,7 +365,6 @@ gui_editor_stage_place :: proc() {
 		PANEL.stage_offsets_last = offsets
 		PANEL.stage_offsets_valid = true
 	}
-	gui_editor_update_zoom_label()
 	if PANEL.ready && PANEL.doc_handle != 0 &&
 	   abs(PANEL.preview_zoom - zoom) > 0.0005 {
 		if PANEL.drag.armed || PANEL.drag.active {
@@ -509,7 +502,14 @@ gui_editor_pick_node :: proc(x, y: f32) -> u64 {
 @(private)
 gui_editor_selection_changed :: proc(sync_inspector := true) {
 	gui_editor_tree_sync_selection()
-	if sync_inspector do gui_editor_inspector_rebuild()
+	if sync_inspector {
+		gui_editor_inspector_rebuild()
+		if PANEL.mode == .Design && len(PANEL.selection) > 0 {
+			_ = gui_editor_select_dock_tab(
+				GUI_EDITOR_INSPECTOR_HOST, GUI_EDITOR_INSPECTOR_KEY,
+			)
+		}
+	}
 }
 
 // --- canvas handles and drag ------------------------------------------------
@@ -927,10 +927,9 @@ gui_editor_overlay_paint :: proc "c" (user: rawptr, widget: u64) {
 	w := gw()
 	if w == nil || EXT.ui_ctx == nil || widget == 0 do return
 
+	// Canvas items are drawn in window coordinates, so no widget-origin
+	// subtraction: the chrome helpers add directly to the passed rects.
 	origin := [2]f32{}
-	if rect, ok := gui_widget_global_rect(widget); ok {
-		origin = {rect[0], rect[1]}
-	}
 	vrect := PANEL.viewport_rect
 	has_vrect := PANEL.viewport_rect_valid
 	if !has_vrect || vrect[2] <= 0 || vrect[3] <= 0 {
@@ -941,65 +940,8 @@ gui_editor_overlay_paint :: proc "c" (user: rawptr, widget: u64) {
 	}
 	if !has_vrect do return
 
-	stage_valid := gui_editor_stage_rect_valid()
-	stage := gui_editor_stage_rect()
-	if stage_valid {
-		// Subtle grid outside the stage and a frame around it.
-		grid_colour := [4]f32{0.15, 0.18, 0.23, 0.75}
-		step := f32(24)
-		x := vrect[0] + step
-		for x < vrect[0] + vrect[2] {
-			if x < stage[0] - 1 || x > stage[0] + stage[2] + 1 {
-				gui_editor_canvas_line(
-					w, widget, origin, {x, vrect[1]}, {x, vrect[1] + vrect[3]}, grid_colour,
-				)
-			} else {
-				if stage[1] > vrect[1] + 1 {
-					gui_editor_canvas_line(
-						w, widget, origin, {x, vrect[1]}, {x, stage[1]}, grid_colour,
-					)
-				}
-				bottom := stage[1] + stage[3]
-				if bottom < vrect[1] + vrect[3] - 1 {
-					gui_editor_canvas_line(
-						w, widget, origin, {x, bottom},
-						{x, vrect[1] + vrect[3]}, grid_colour,
-					)
-				}
-			}
-			x += step
-		}
-		y := vrect[1] + step
-		for y < vrect[1] + vrect[3] {
-			if y < stage[1] - 1 || y > stage[1] + stage[3] + 1 {
-				gui_editor_canvas_line(
-					w, widget, origin, {vrect[0], y}, {vrect[0] + vrect[2], y}, grid_colour,
-				)
-			} else {
-				if stage[0] > vrect[0] + 1 {
-					gui_editor_canvas_line(
-						w, widget, origin, {vrect[0], y}, {stage[0], y}, grid_colour,
-					)
-				}
-				right := stage[0] + stage[2]
-				if right < vrect[0] + vrect[2] - 1 {
-					gui_editor_canvas_line(
-						w, widget, origin, {right, y},
-						{vrect[0] + vrect[2], y}, grid_colour,
-					)
-				}
-			}
-			y += step
-		}
-		gui_editor_canvas_outline(
-			w, widget, origin,
-			{stage[0] - 1, stage[1] - 1, stage[2] + 2, stage[3] + 2},
-			{0.02, 0.03, 0.04, 0.95}, 1,
-		)
-		gui_editor_canvas_outline(
-			w, widget, origin, stage, {0.38, 0.44, 0.55, 0.95}, 1,
-		)
-	}
+	// Godot-style rulers, origin axes, zoom widget and scrollbars.
+	gui_viewport_chrome_paint(w, widget, origin, vrect)
 
 	// Tree drag target highlight.
 	if PANEL.tree_dragging && PANEL.tree_drag_hover_uid != 0 {
@@ -1083,9 +1025,24 @@ gui_editor_canvas_step :: proc() {
 
 	vrect := PANEL.viewport_rect
 	has_vrect := PANEL.viewport_rect_valid
-	in_viewport := has_vrect && gui_editor_pointer_in_rect(vrect, ptr.x, ptr.y)
+	in_viewport := has_vrect && gui_viewport_pointer_in_content(vrect, ptr.x, ptr.y)
 	pan_changed := false
 	zoom_changed := false
+	chrome_click := false
+	if has_vrect && ptr.pressed && !ptr.right_pressed && !PANEL.panning && !PANEL.drag.active &&
+	   !PANEL.scroll_drag_active {
+		chrome_click = gui_viewport_chrome_click(vrect, ptr.x, ptr.y)
+		if !chrome_click && gui_viewport_scroll_drag_begin(vrect, ptr.x, ptr.y) {
+			chrome_click = true
+		}
+	}
+	if PANEL.scroll_drag_active {
+		if ptr.down {
+			if gui_viewport_scroll_drag_apply(ptr.x, ptr.y) do pan_changed = true
+		} else {
+			PANEL.scroll_drag_active = false
+		}
+	}
 
 	// Right button: drag pans; a click without movement opens the context menu.
 	if ptr.right_pressed && in_viewport && !PANEL.panning {
@@ -1137,7 +1094,7 @@ gui_editor_canvas_step :: proc() {
 	}
 
 	// Alt+left drag pans.
-	if ptr.pressed && in_viewport && (ptr.mods & CoreUI.UI_MOD_ALT) != 0 && !PANEL.panning {
+	if ptr.pressed && !chrome_click && in_viewport && (ptr.mods & CoreUI.UI_MOD_ALT) != 0 && !PANEL.panning {
 		PANEL.panning = true
 		PANEL.pan_last = {ptr.x, ptr.y}
 	}
@@ -1175,7 +1132,7 @@ gui_editor_canvas_step :: proc() {
 	}
 
 	// Left press: handles, selection and drag arming.
-	if ptr.pressed && !PANEL.panning && (ptr.mods & CoreUI.UI_MOD_ALT) == 0 && !PANEL.drag.active {
+	if ptr.pressed && !chrome_click && !PANEL.panning && (ptr.mods & CoreUI.UI_MOD_ALT) == 0 && !PANEL.drag.active {
 		if in_viewport {
 			if !PANEL.drag.armed {
 				inside_stage := gui_editor_stage_rect_valid() &&

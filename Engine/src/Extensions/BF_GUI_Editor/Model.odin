@@ -136,6 +136,44 @@ GUI_EDITOR_WIDGET_TYPES := [?]string {
 	"Gizmo",
 }
 
+GUI_Editor_Widget_Category :: struct {
+	name:  string,
+	types: []string,
+}
+
+// Widget-type tree shown under the hierarchy's add controls. Every type in
+// GUI_EDITOR_WIDGET_TYPES is listed once in a collapsible category.
+GUI_EDITOR_WIDGET_CATEGORIES := [?]GUI_Editor_Widget_Category {
+	{"Containers", []string{
+		"Panel", "PanelContainer", "VBox", "HBox", "GridContainer",
+		"MarginContainer", "CenterContainer", "ScrollContainer", "FlowContainer",
+		"AspectRatioContainer", "Split", "Tabs", "TabContainer", "Accordion",
+		"HSeparator", "VSeparator",
+	}},
+	{"Basic Controls", []string{
+		"Button", "CheckBox", "OptionButton", "ComboBox", "MenuButton",
+		"LinkButton", "ToggleSwitch", "Segmented", "Rating",
+	}},
+	{"Input", []string{
+		"TextBox", "SearchField", "NumberInput", "HSlider", "VSlider",
+		"SpinBox", "DatePicker", "TimePicker", "ColorPicker", "EmojiPicker",
+		"ChatInput",
+	}},
+	{"Display", []string{
+		"Label", "RichTextLabel", "ProgressBar", "ColorRect", "TextureRect",
+		"NinePatchRect", "ReferenceRect", "Chart", "Canvas", "VectorDrawing",
+		"Tooltip",
+	}},
+	{"Lists & Data", []string{
+		"ItemList", "Tree", "TabBar", "VirtualList", "DataTable",
+		"FileViewer", "RichTextEditor", "AudioPlayer", "Gizmo",
+	}},
+	{"Menus & Popups", []string{
+		"MenuBar", "PopupMenu", "PopupPanel", "ContextMenu", "AcceptDialog",
+		"ConfirmationDialog", "FileDialog", "CommandPalette", "Toast",
+	}},
+}
+
 GUI_Editor_Device_Preset :: struct {
 	label: string,
 	w, h:  f32,

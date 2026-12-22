@@ -80,7 +80,7 @@ when #config(BUILDING_BF_GUI_EDITOR_DLL, false) {
 	}
 }
 
-GUI_EDITOR_MIN_WIDTH :: f32(560)
+GUI_EDITOR_MIN_WIDTH :: f32(480)
 
 GUI_Editor_Hotkey_Action :: enum u8 {
 	Toggle_Play,
@@ -216,6 +216,7 @@ module_activate :: proc(ctx: ^Core.Lib_Context) -> bool {
 	) == 0 {
 		log.warn("[BF_GUI_Editor] failed to register the UI Editor panel")
 	}
+	gui_editor_register_dock_pages()
 	EXT.dialog_open_registered = gui_editor_add_dialog(
 		GUI_EDITOR_DIALOG_OPEN, gui_editor_open_dialog_result,
 	)
@@ -265,6 +266,32 @@ module_unload :: proc(ctx: ^Core.Lib_Context) {
 }
 
 // --- editor-extension point registration ------------------------------------
+
+@(private)
+gui_editor_register_dock_pages :: proc() {
+	ep := EXT.ep
+	if ep == nil || ep.api_version < 25 || ep.add_tool_tab == nil do return
+	hierarchy := CoreEditor.Editor_Tool_Tab_Desc {
+		host_key = CoreEditor.editor_string(GUI_EDITOR_HOST_KEY),
+		key      = CoreEditor.editor_string(GUI_EDITOR_HIERARCHY_KEY),
+		title    = CoreEditor.editor_string("UI Hierarchy"),
+		build    = gui_editor_build_hierarchy,
+		user     = rawptr(&EXT),
+	}
+	if ep.add_tool_tab(ep, &hierarchy) == 0 {
+		log.warn("[BF_GUI_Editor] failed to register the UI Hierarchy page")
+	}
+	inspector := CoreEditor.Editor_Tool_Tab_Desc {
+		host_key = CoreEditor.editor_string(GUI_EDITOR_INSPECTOR_HOST),
+		key      = CoreEditor.editor_string(GUI_EDITOR_INSPECTOR_KEY),
+		title    = CoreEditor.editor_string("UI"),
+		build    = gui_editor_build_inspector,
+		user     = rawptr(&EXT),
+	}
+	if ep.add_tool_tab(ep, &inspector) == 0 {
+		log.warn("[BF_GUI_Editor] failed to register the UI Inspector page")
+	}
+}
 
 @(private)
 gui_editor_add_dialog :: proc(
@@ -355,7 +382,9 @@ gui_editor_hotkey_action :: proc "c" (user: rawptr, widget: u64) {
 		gui_editor_delete_selection()
 	case .Fit:
 		PANEL.pan = {0, 0}
+		PANEL.zoom_auto = true
 		gui_editor_stage_placement_invalidate()
+		gui_editor_stage_place()
 		gui_editor_set_status("Fitted the stage to the viewport.")
 	}
 }

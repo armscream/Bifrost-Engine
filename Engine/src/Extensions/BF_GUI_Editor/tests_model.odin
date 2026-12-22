@@ -138,3 +138,54 @@ test_rect_union_and_types :: proc(t: ^testing.T) {
 	testing.expect(t, !gui_editor_type_is_layout_container("Panel"))
 	testing.expect_value(t, len(GUI_EDITOR_DEVICE_NAMES), len(GUI_EDITOR_DEVICE_PRESETS))
 }
+
+@(test)
+test_viewport_scrollbar_thumb_tracks_pan :: proc(t: ^testing.T) {
+	// Fit view of a 960-wide stage inside a 574-wide content area.
+	ts, tl, bmin, blen, v0, ok := gui_viewport_scrollbar_metrics(
+		26, 574, 73, 960, 0.5, 31, 558,
+	)
+	testing.expect(t, ok)
+	testing.expect_value(t, bmin, f32(-668))
+	testing.expect_value(t, blen, f32(2296))
+	testing.expect_value(t, v0, f32(-94))
+	testing.expectf(t, abs(ts - 170.5) < 0.01, "thumb start %.3f want 170.5", ts)
+	testing.expectf(t, abs(tl - 279) < 0.01, "thumb len %.3f want 279", tl)
+
+	// Panning the stage left moves the view right, so the thumb moves right.
+	ts2, tl2, _, _, _, ok2 := gui_viewport_scrollbar_metrics(
+		26, 574, 23, 960, 0.5, 31, 558,
+	)
+	testing.expect(t, ok2)
+	testing.expectf(t, ts2 > ts, "thumb start %.3f did not move right from %.3f", ts2, ts)
+	testing.expectf(t, abs(tl2 - tl) < 0.01, "thumb len changed from %.3f to %.3f", tl, tl2)
+
+	// Zoomed in past the view: bounds stay anchored while pan shifts the thumb.
+	ts3, _, _, _, _, ok3 := gui_viewport_scrollbar_metrics(
+		26, 574, 73, 4000, 2, 31, 558,
+	)
+	testing.expect(t, ok3)
+	testing.expectf(t, ts3 > 31 && ts3 < 589, "zoomed thumb start %.3f outside track", ts3)
+}
+
+@(test)
+test_widget_categories_cover_catalogue :: proc(t: ^testing.T) {
+	seen := make(map[string]int)
+	defer delete(seen)
+	for category in GUI_EDITOR_WIDGET_CATEGORIES {
+		for type_name in category.types {
+			seen[type_name] += 1
+		}
+	}
+	for type_name in GUI_EDITOR_WIDGET_TYPES {
+		testing.expectf(t, seen[type_name] == 1, "%s listed %d times", type_name, seen[type_name])
+	}
+	for type_name, count in seen {
+		found := false
+		for known in GUI_EDITOR_WIDGET_TYPES {
+			if known == type_name do found = true
+		}
+		testing.expectf(t, found, "unknown category widget type %s", type_name)
+		testing.expect_value(t, count, 1)
+	}
+}

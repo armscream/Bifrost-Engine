@@ -18,10 +18,15 @@ import Core "../../Core"
 import CoreEditor "../../Core/Editor"
 import CoreUI "../../Core/UI"
 
-GUI_EDITOR_TOOL_KEY    :: "gui_editor"
-GUI_EDITOR_TITLE       :: "UI Editor"
-GUI_EDITOR_DIALOG_OPEN :: "gui_editor/open"
-GUI_EDITOR_DIALOG_SAVE :: "gui_editor/save"
+GUI_EDITOR_TOOL_KEY       :: "gui_editor"
+GUI_EDITOR_TITLE          :: "UI Editor"
+GUI_EDITOR_HIERARCHY_KEY  :: "gui_editor_hierarchy"
+GUI_EDITOR_INSPECTOR_KEY  :: "gui_editor"
+GUI_EDITOR_HOST_KEY       :: "level_editor"
+GUI_EDITOR_INSPECTOR_HOST :: "inspector"
+GUI_EDITOR_DIALOG_OPEN    :: "gui_editor/open"
+GUI_EDITOR_DIALOG_SAVE    :: "gui_editor/save"
+GUI_EDITOR_ADD_TREE_ROW   :: f32(18)
 
 @(private)
 GUI_EDITOR_FILE_FILTERS := [?]CoreEditor.File_Dialog_Filter {
@@ -126,12 +131,11 @@ GUI_Editor_Panel :: struct {
 	play_button: u64,
 	device_combo:u64,
 	device_last: i32,
-	toolbar_file:u64,
-	toolbar_edit:u64,
-	widget_combo:u64,
+	widget_tree: u64,
+	widget_tree_scroll: u64,
+	widget_tree_types: [dynamic]string,
 	add_button:  u64,
-	zoom_button: u64,
-	zoom_shown:  i32,
+	was_shown:   bool,
 
 	// Tree
 	tree:        u64,
@@ -160,6 +164,9 @@ GUI_Editor_Panel :: struct {
 	zoom_auto:   bool,
 	hover_uid:   u64,
 	pan:         [2]f32,
+	scroll_drag_active: bool,
+	scroll_drag_axis:   int,
+	scroll_drag_grab:   f32,
 	stage_offsets_last: [4]f32,
 	stage_offsets_valid: bool,
 	viewport_rect: [4]f32,
@@ -498,6 +505,27 @@ gui_tree_set_selected :: proc(tree: u64, index: i32) {
 	w := gw()
 	if w == nil || w.tree_set_selected == nil || EXT.ui_ctx == nil || tree == 0 do return
 	w.tree_set_selected(w.instance, EXT.ui_ctx, tree, index)
+}
+
+@(private)
+gui_tree_set_expanded :: proc(tree: u64, index: i32, expanded: bool) {
+	w := gw()
+	if w == nil || w.tree_set_expanded == nil || EXT.ui_ctx == nil || tree == 0 do return
+	w.tree_set_expanded(w.instance, EXT.ui_ctx, tree, index, expanded)
+}
+
+@(private)
+gui_tree_expanded :: proc(tree: u64, index: i32) -> bool {
+	w := gw()
+	if w == nil || w.tree_expanded == nil || EXT.ui_ctx == nil || tree == 0 do return false
+	return w.tree_expanded(w.instance, EXT.ui_ctx, tree, index)
+}
+
+@(private)
+gui_set_min_size :: proc(widget: u64, width, height: f32) {
+	w := gw()
+	if w == nil || w.set_min_size == nil || EXT.ui_ctx == nil || widget == 0 do return
+	w.set_min_size(w.instance, EXT.ui_ctx, widget, width, height)
 }
 
 @(private)
@@ -1118,11 +1146,44 @@ gui_editor_rebuild_ui :: proc() {
 }
 
 @(private)
+gui_editor_context_menu_release :: proc() {
+	if PANEL.context_menu == 0 do return
+	w := gw()
+	if w != nil && EXT.ui_ctx != nil {
+		if w.context_menu_close != nil {
+			w.context_menu_close(w.instance, EXT.ui_ctx, PANEL.context_menu)
+		}
+		if w.widget_free != nil && gui_widget_alive(PANEL.context_menu) {
+			_ = w.widget_free(w.instance, EXT.ui_ctx, PANEL.context_menu)
+		}
+	}
+	PANEL.context_menu = 0
+}
+
+@(private)
+gui_editor_select_dock_tab :: proc(host_key, tab_key: string) -> bool {
+	ep := EXT.ep
+	if ep == nil || ep.select_tool_tab == nil || ep.api_version < 25 do return false
+	return ep.select_tool_tab(
+		ep, CoreEditor.editor_string(host_key), CoreEditor.editor_string(tab_key),
+	)
+}
+
+@(private)
+gui_editor_focus_workspace :: proc() {
+	_ = gui_editor_select_dock_tab(GUI_EDITOR_HOST_KEY, GUI_EDITOR_HIERARCHY_KEY)
+	_ = gui_editor_select_dock_tab(GUI_EDITOR_INSPECTOR_HOST, GUI_EDITOR_INSPECTOR_KEY)
+}
+
+@(private)
 gui_editor_reset_interaction :: proc() {
 	gui_editor_drag_cancel_without_restore()
 	PANEL.panning = false
 	PANEL.right_pan_armed = false
 	PANEL.right_pan_active = false
+	PANEL.scroll_drag_active = false
+	PANEL.scroll_drag_axis = 0
+	PANEL.scroll_drag_grab = 0
 	gui_editor_tree_drag_cancel()
 	if PANEL.context_menu != 0 && EXT.widgets != nil && EXT.widgets.context_menu_close != nil {
 		EXT.widgets.context_menu_close(EXT.widgets.instance, EXT.ui_ctx, PANEL.context_menu)
@@ -1408,18 +1469,6 @@ gui_editor_toggle_play_mode :: proc() {
 }
 
 @(private)
-gui_fit_pressed :: proc "c" (user: rawptr, widget: u64) {
-	context = runtime.default_context()
-	_ = user
-	_ = widget
-	PANEL.pan = {0, 0}
-	PANEL.zoom_auto = true
-	gui_editor_stage_placement_invalidate()
-	gui_editor_stage_place()
-	gui_editor_set_status("Fitted the stage to the viewport.")
-}
-
-@(private)
 gui_editor_zoom_apply :: proc(zoom: f32, auto: bool) {
 	z := zoom
 	if z <= 0 do z = 1
@@ -1432,29 +1481,6 @@ gui_editor_zoom_apply :: proc(zoom: f32, auto: bool) {
 	}
 }
 
-@(private)
-gui_zoom_out_pressed :: proc "c" (user: rawptr, widget: u64) {
-	context = runtime.default_context()
-	_ = user
-	_ = widget
-	gui_editor_zoom_apply(gui_editor_zoom() / 1.25, false)
-}
-
-@(private)
-gui_zoom_in_pressed :: proc "c" (user: rawptr, widget: u64) {
-	context = runtime.default_context()
-	_ = user
-	_ = widget
-	gui_editor_zoom_apply(gui_editor_zoom() * 1.25, false)
-}
-
-@(private)
-gui_zoom_reset_pressed :: proc "c" (user: rawptr, widget: u64) {
-	context = runtime.default_context()
-	_ = user
-	_ = widget
-	gui_editor_zoom_apply(1, false)
-}
 
 @(private)
 gui_delete_pressed :: proc "c" (user: rawptr, widget: u64) {
@@ -1666,7 +1692,6 @@ GUI_EDITOR_TOOLBAR_BUTTON_STYLE := CoreUI.UI_Widget_Style {
 	min_size      = {0, 20},
 	size_flags_h  = CoreUI.UI_SIZE_FILL,
 	size_flags_v  = CoreUI.UI_SIZE_FILL,
-	shrink_weight = 1,
 	has_margin    = true,
 	margin        = {3, 0, 3, 0},
 	text          = {size = 11, align = 1, clip = true, overrun = 1},
@@ -1687,7 +1712,6 @@ GUI_EDITOR_FULL_BUTTON_STYLE := CoreUI.UI_Widget_Style {
 	min_size      = {0, 18},
 	size_flags_h  = CoreUI.UI_SIZE_FILL | CoreUI.UI_SIZE_EXPAND,
 	size_flags_v  = CoreUI.UI_SIZE_FILL,
-	shrink_weight = 1,
 	has_margin    = true,
 	margin        = {3, 0, 3, 0},
 	text          = {size = 11, align = 1, clip = true, overrun = 1},
@@ -1696,45 +1720,36 @@ GUI_EDITOR_FULL_BUTTON_STYLE := CoreUI.UI_Widget_Style {
 @(private)
 GUI_EDITOR_TITLE_STYLE := CoreUI.UI_Widget_Style {
 	no_margin     = true,
-	min_size      = {100, 20},
-	size_flags_h  = CoreUI.UI_SIZE_FILL | CoreUI.UI_SIZE_EXPAND,
+	min_size      = {0, 16},
+	size_flags_h  = CoreUI.UI_SIZE_FILL,
 	size_flags_v  = CoreUI.UI_SIZE_FILL,
 	shrink_weight = 1,
-	text          = {size = 11, valign = 1, clip = true, overrun = 1},
+	text = {
+		size = 11,
+		valign = 1,
+		clip = true,
+		overrun = 1,
+		colour = {0.68, 0.74, 0.86, 1},
+	},
 }
 
 @(private)
-GUI_EDITOR_BODY_STYLE := CoreUI.UI_Widget_Style {
-	blank          = true,
-	no_margin      = true,
-	has_separation = true,
-	separation     = 4,
-	size_flags_h   = CoreUI.UI_SIZE_FILL,
-	size_flags_v   = CoreUI.UI_SIZE_FILL | CoreUI.UI_SIZE_EXPAND,
-	shrink_weight  = 1,
-	clip           = true,
+GUI_EDITOR_TAB_ROOT_STYLE := CoreUI.UI_Widget_Style {
+	has_anchors = true,
+	anchors     = {0, 0, 1, 1},
+	blank       = true,
+	no_margin   = true,
+	clip        = true,
 }
 
 @(private)
-GUI_EDITOR_LEFT_STYLE := CoreUI.UI_Widget_Style {
-	blank          = true,
-	no_margin      = true,
-	has_separation = true,
-	separation     = 3,
-	min_size       = {190, 0},
-	size_flags_h   = CoreUI.UI_SIZE_FILL,
-	size_flags_v   = CoreUI.UI_SIZE_FILL | CoreUI.UI_SIZE_EXPAND,
-	shrink_weight  = 1,
-	clip           = true,
-}
-
-@(private)
-GUI_EDITOR_RIGHT_STYLE := CoreUI.UI_Widget_Style {
+GUI_EDITOR_HIERARCHY_COLUMN_STYLE := CoreUI.UI_Widget_Style {
+	has_anchors    = true,
+	anchors        = {0, 0, 1, 1},
 	blank          = true,
 	no_margin      = true,
 	has_separation = true,
 	separation     = 3,
-	min_size       = {290, 0},
 	size_flags_h   = CoreUI.UI_SIZE_FILL,
 	size_flags_v   = CoreUI.UI_SIZE_FILL | CoreUI.UI_SIZE_EXPAND,
 	shrink_weight  = 1,
@@ -1748,8 +1763,8 @@ GUI_EDITOR_VIEWPORT_STYLE := CoreUI.UI_Widget_Style {
 	size_flags_v  = CoreUI.UI_SIZE_FILL | CoreUI.UI_SIZE_EXPAND,
 	shrink_weight = 1,
 	has_box       = true,
-	bg            = {0.060, 0.070, 0.090, 1},
-	border        = {0.17, 0.20, 0.25, 1},
+	bg            = {0.298, 0.298, 0.298, 1},
+	border        = {0.175, 0.175, 0.175, 1},
 	border_width  = 1,
 	no_margin     = true,
 	clip          = true,
@@ -1763,8 +1778,8 @@ GUI_EDITOR_STAGE_STYLE := CoreUI.UI_Widget_Style {
 	no_margin    = true,
 	clip         = true,
 	has_box      = true,
-	bg           = {0.045, 0.052, 0.070, 1},
-	border       = {0.24, 0.28, 0.35, 1},
+	bg           = {0.262, 0.262, 0.262, 1},
+	border       = {0.20, 0.20, 0.20, 1},
 	border_width = 1,
 }
 
@@ -1775,6 +1790,53 @@ GUI_EDITOR_OVERLAY_STYLE := CoreUI.UI_Widget_Style {
 	blank       = true,
 	no_margin   = true,
 	clip        = true,
+	text        = {size = 10, align = 0, valign = 0},
+}
+
+@(private)
+GUI_EDITOR_ADD_HEADING_STYLE := CoreUI.UI_Widget_Style {
+	no_margin     = true,
+	min_size      = {0, 16},
+	size_flags_h  = CoreUI.UI_SIZE_FILL,
+	size_flags_v  = CoreUI.UI_SIZE_FILL,
+	text = {
+		size = 10,
+		valign = 1,
+		clip = true,
+		overrun = 1,
+		colour = {0.58, 0.66, 0.80, 1},
+	},
+}
+
+@(private)
+GUI_EDITOR_ADD_TREE_PANEL_STYLE := CoreUI.UI_Widget_Style {
+	has_box       = true,
+	bg            = {0.11, 0.12, 0.15, 1},
+	border        = {0.24, 0.26, 0.31, 1},
+	border_width  = 1,
+	corner_radius = 2,
+	min_size      = {0, 80},
+	max_size      = {0, 132},
+	size_flags_h  = CoreUI.UI_SIZE_FILL,
+	size_flags_v  = CoreUI.UI_SIZE_FILL,
+	shrink_weight = 1,
+	clip          = true,
+}
+
+@(private)
+GUI_EDITOR_ADD_TREE_STYLE := CoreUI.UI_Widget_Style {
+	blank         = true,
+	no_margin     = true,
+	size_flags_h  = CoreUI.UI_SIZE_FILL,
+	size_flags_v  = CoreUI.UI_SIZE_FILL,
+	shrink_weight = 1,
+	clip          = true,
+	text = {
+		size = 11,
+		clip = true,
+		overrun = 1,
+		colour = {0.86, 0.89, 0.94, 1},
+	},
 }
 
 @(private)
@@ -1788,41 +1850,9 @@ GUI_EDITOR_TREE_STYLE := CoreUI.UI_Widget_Style {
 }
 
 @(private)
-GUI_EDITOR_ADD_ROW_STYLE := CoreUI.UI_Widget_Style {
-	blank          = true,
-	no_margin      = true,
-	has_separation = true,
-	separation     = 3,
-	min_size       = {0, 20},
-	size_flags_h   = CoreUI.UI_SIZE_FILL,
-	size_flags_v   = CoreUI.UI_SIZE_FILL,
-	shrink_weight  = 1,
-	clip           = true,
-}
-
-@(private)
-GUI_EDITOR_WIDGET_COMBO_STYLE := CoreUI.UI_Widget_Style {
-	min_size      = {80, 20},
-	size_flags_h  = CoreUI.UI_SIZE_FILL | CoreUI.UI_SIZE_EXPAND,
-	size_flags_v  = CoreUI.UI_SIZE_FILL,
-	shrink_weight = 1,
-	clip          = true,
-	text          = {size = 11, clip = true, overrun = 1},
-}
-
-@(private)
-GUI_EDITOR_ADD_BUTTON_STYLE := CoreUI.UI_Widget_Style {
-	min_size      = {44, 18},
-	size_flags_h  = CoreUI.UI_SIZE_FILL,
-	size_flags_v  = CoreUI.UI_SIZE_FILL,
-	shrink_weight = 1,
-	has_margin    = true,
-	margin        = {3, 0, 3, 0},
-	text          = {size = 11, align = 1, clip = true, overrun = 1},
-}
-
-@(private)
 GUI_EDITOR_SCROLL_STYLE := CoreUI.UI_Widget_Style {
+	has_anchors   = true,
+	anchors       = {0, 0, 1, 1},
 	blank         = true,
 	no_margin     = true,
 	min_size      = {0, 80},
@@ -1875,38 +1905,17 @@ GUI_EDITOR_EVENT_STYLE := CoreUI.UI_Widget_Style {
 }
 
 @(private)
-GUI_EDITOR_HEADER_STYLE := CoreUI.UI_Widget_Style {
-	no_margin     = true,
-	min_size      = {0, 16},
-	size_flags_h  = CoreUI.UI_SIZE_FILL,
-	shrink_weight = 1,
-	text          = {size = 12, valign = 1, clip = true, overrun = 1},
-}
-
-@(private)
 GUI_EDITOR_MENU_STYLE := CoreUI.UI_Widget_Style {
 	no_margin = true,
 }
 
 @(private)
 GUI_EDITOR_DEVICE_COMBO_STYLE := CoreUI.UI_Widget_Style {
-	min_size      = {156, 20},
+	min_size      = {112, 20},
 	size_flags_h  = CoreUI.UI_SIZE_FILL,
 	size_flags_v  = CoreUI.UI_SIZE_FILL,
-	shrink_weight = 1,
 	clip          = true,
 	text          = {size = 11, clip = true, overrun = 1},
-}
-
-@(private)
-GUI_EDITOR_SMALL_BUTTON_STYLE := CoreUI.UI_Widget_Style {
-	min_size      = {52, 20},
-	size_flags_h  = CoreUI.UI_SIZE_FILL,
-	size_flags_v  = CoreUI.UI_SIZE_FILL,
-	shrink_weight = 1,
-	has_margin    = true,
-	margin        = {3, 0, 3, 0},
-	text          = {size = 11, align = 1, clip = true, overrun = 1},
 }
 
 @(private)
@@ -1939,8 +1948,7 @@ GUI_EDITOR_FIELD_ROW_STYLE := CoreUI.UI_Widget_Style {
 @(private)
 GUI_EDITOR_FIELD_LABEL_STYLE := CoreUI.UI_Widget_Style {
 	no_margin     = true,
-	min_size      = {96, 16},
-	shrink_weight = 1,
+	min_size      = {0, 16},
 	text          = {size = 11, valign = 1, clip = true, overrun = 1},
 }
 
@@ -1958,7 +1966,6 @@ GUI_EDITOR_INPUT_STYLE := CoreUI.UI_Widget_Style {
 GUI_EDITOR_INLINE_BUTTON_STYLE := CoreUI.UI_Widget_Style {
 	min_size      = {50, 16},
 	size_flags_h  = CoreUI.UI_SIZE_FILL,
-	shrink_weight = 1,
 	has_margin    = true,
 	margin        = {3, 0, 3, 0},
 	text          = {size = 11, align = 1, clip = true, overrun = 1},
@@ -1968,7 +1975,6 @@ GUI_EDITOR_INLINE_BUTTON_STYLE := CoreUI.UI_Widget_Style {
 GUI_EDITOR_ICON_BUTTON_STYLE := CoreUI.UI_Widget_Style {
 	min_size      = {24, 16},
 	size_flags_h  = CoreUI.UI_SIZE_FILL,
-	shrink_weight = 1,
 	has_margin    = true,
 	margin        = {3, 0, 3, 0},
 	text          = {size = 11, align = 1, clip = true, overrun = 1},
@@ -1985,6 +1991,9 @@ gui_editor_panel_init :: proc() {
 	}
 	if PANEL.tree_uids == nil {
 		PANEL.tree_uids = make([dynamic]u64, 0, 32, EXT.allocator)
+	}
+	if PANEL.widget_tree_types == nil {
+		PANEL.widget_tree_types = make([dynamic]string, 0, 80, EXT.allocator)
 	}
 	if PANEL.inspector_fields == nil {
 		PANEL.inspector_fields = make([dynamic]GUI_Editor_Inspector_Field, 0, 24, EXT.allocator)
@@ -2061,11 +2070,166 @@ gui_add_pressed :: proc "c" (user: rawptr, widget: u64) {
 	_ = widget
 	w := gw()
 	if w == nil || w.scene_doc_add_node == nil || PANEL.doc_handle == 0 do return
-	index := CoreUI.ui_editor_get_combo(w, EXT.ui_ctx, PANEL.widget_combo, 0)
-	if index < 0 || int(index) >= len(GUI_EDITOR_WIDGET_TYPES) do index = 0
+	row := gui_tree_selected(PANEL.widget_tree)
+	if row < 0 || int(row) >= len(PANEL.widget_tree_types) {
+		gui_editor_set_status("Select a widget type to add.")
+		return
+	}
+	type_name := PANEL.widget_tree_types[row]
+	if len(type_name) == 0 {
+		gui_editor_set_status("Expand a category and select a widget type to add.")
+		return
+	}
 	parent := PANEL.selected_uid
 	if parent == 0 do parent = gui_editor_root_uid()
-	_ = gui_editor_add_widget(GUI_EDITOR_WIDGET_TYPES[index], parent)
+	_ = gui_editor_add_widget(type_name, parent)
+}
+
+@(private)
+gui_editor_widget_tree_sync :: proc() {
+	if PANEL.widget_tree == 0 || !gui_widget_alive(PANEL.widget_tree) do return
+	visible := 0
+	count := len(PANEL.widget_tree_types)
+	i := 0
+	for i < count {
+		visible += 1
+		expanded := gui_tree_expanded(PANEL.widget_tree, i32(i))
+		i += 1
+		for i < count && len(PANEL.widget_tree_types[i]) > 0 {
+			if expanded do visible += 1
+			i += 1
+		}
+	}
+	width := f32(180)
+	if rect, ok := gui_get_rect(PANEL.widget_tree_scroll); ok && rect[2] > 8 {
+		width = rect[2] - 8
+	}
+	gui_set_min_size(PANEL.widget_tree, width, f32(visible) * GUI_EDITOR_ADD_TREE_ROW)
+}
+
+@(private)
+gui_editor_build_hierarchy :: proc "c" (
+	user: rawptr,
+	panel: u64,
+	ui_ctx: rawptr,
+	widgets: ^CoreUI.UI_Widget_Service,
+) {
+	context = runtime.default_context()
+	_ = user
+	EXT.ui_ctx = ui_ctx
+	if widgets != nil do EXT.widgets = widgets
+	if EXT.allocator.procedure == nil do EXT.allocator = context.allocator
+	if panel == 0 || EXT.widgets == nil do return
+	gui_editor_panel_init()
+
+	// The page is a tab of the left tool host, so the dock owns the frame and
+	// the editor keeps its own copy of the widget tree and add controls here.
+	root := gui_make_panel(
+		panel, "ui_editor.hierarchy_root", {5, 5, -5, -5}, &GUI_EDITOR_TAB_ROOT_STYLE,
+	)
+	if root == 0 do return
+	column := gui_make_vbox(
+		root, "ui_editor.hierarchy_column", &GUI_EDITOR_HIERARCHY_COLUMN_STYLE,
+	)
+	if column == 0 do return
+
+	PANEL.title_label = gui_make_label(
+		column, "ui_editor.title", GUI_EDITOR_TITLE, &GUI_EDITOR_TITLE_STYLE,
+	)
+	gui_editor_refresh_title()
+
+	add_row := gui_make_hbox(column, "ui_editor.add_row", &GUI_EDITOR_TOOLBAR_STYLE)
+	_ = gui_make_label(
+		add_row, "ui_editor.add_heading", "Add Widget", &GUI_EDITOR_ADD_HEADING_STYLE,
+	)
+	_ = gui_make_label(add_row, "ui_editor.add_spacer", "", &GUI_EDITOR_SPACER_STYLE)
+	PANEL.add_button = gui_editor_make_toolbar_button(
+		add_row, "ui_editor.add", "Add", gui_add_pressed, 0,
+	)
+	gui_set_tooltip(
+		PANEL.add_button,
+		"Add the selected widget type under the current selection.",
+	)
+
+	PANEL.widget_tree_scroll = gui_make_scroll(
+		column, "ui_editor.widget_tree_scroll", {0, 0, 0, 0},
+		&GUI_EDITOR_ADD_TREE_PANEL_STYLE,
+	)
+	if PANEL.widget_tree_scroll != 0 {
+		PANEL.widget_tree = gui_make_tree(
+			PANEL.widget_tree_scroll, "ui_editor.widget_tree", &GUI_EDITOR_ADD_TREE_STYLE,
+		)
+		if PANEL.widget_tree != 0 {
+			gui_set_tooltip(
+				PANEL.widget_tree,
+				"Widget types to add. Expand a category, select a type, then press Add.",
+			)
+			clear(&PANEL.widget_tree_types)
+			for category, ci in GUI_EDITOR_WIDGET_CATEGORIES {
+				category_row := gui_tree_add(PANEL.widget_tree, category.name, -1)
+				if category_row < 0 do continue
+				append(&PANEL.widget_tree_types, "")
+				for type_name in category.types {
+					row := gui_tree_add(PANEL.widget_tree, type_name, category_row)
+					if row < 0 do continue
+					append(&PANEL.widget_tree_types, type_name)
+				}
+				gui_tree_set_expanded(PANEL.widget_tree, category_row, ci == 0)
+			}
+			gui_editor_widget_tree_sync()
+		}
+	}
+
+	PANEL.tree = gui_make_tree(column, "ui_editor.tree", &GUI_EDITOR_TREE_STYLE)
+	gui_set_tooltip(
+		PANEL.tree,
+		"Widget hierarchy. Click to select, drag to reparent, right-click for actions.",
+	)
+	actions_row := gui_make_hbox(column, "ui_editor.actions", &GUI_EDITOR_TOOLBAR_STYLE)
+	duplicate := gui_editor_make_toolbar_button(
+		actions_row, "ui_editor.duplicate", "Duplicate", gui_duplicate_pressed, 0,
+	)
+	gui_set_tooltip(duplicate, "Duplicate the selected widget.")
+	delete_button := gui_editor_make_toolbar_button(
+		actions_row, "ui_editor.delete", "Delete", gui_delete_pressed, 0,
+	)
+	gui_set_tooltip(delete_button, "Delete the selected widget (not the root).")
+	up_button := gui_editor_make_toolbar_button(
+		actions_row, "ui_editor.up", "Up", gui_move_up_pressed, 0,
+	)
+	gui_set_tooltip(up_button, "Move the selected widget up among its siblings.")
+	down_button := gui_editor_make_toolbar_button(
+		actions_row, "ui_editor.down", "Down", gui_move_down_pressed, 0,
+	)
+	gui_set_tooltip(down_button, "Move the selected widget down among its siblings.")
+
+	if PANEL.doc_handle != 0 do gui_editor_tree_rebuild()
+}
+
+@(private)
+gui_editor_build_inspector :: proc "c" (
+	user: rawptr,
+	panel: u64,
+	ui_ctx: rawptr,
+	widgets: ^CoreUI.UI_Widget_Service,
+) {
+	context = runtime.default_context()
+	_ = user
+	EXT.ui_ctx = ui_ctx
+	if widgets != nil do EXT.widgets = widgets
+	if EXT.allocator.procedure == nil do EXT.allocator = context.allocator
+	if panel == 0 || EXT.widgets == nil do return
+	gui_editor_panel_init()
+
+	PANEL.inspector_scroll = gui_make_scroll(
+		panel, "ui_editor.inspector_scroll", {5, 5, -5, -5}, &GUI_EDITOR_SCROLL_STYLE,
+	)
+	if PANEL.inspector_scroll == 0 do return
+	PANEL.inspector_column = gui_make_vbox(
+		PANEL.inspector_scroll, "ui_editor.inspector_column", &GUI_EDITOR_COLUMN_STYLE,
+	)
+	if PANEL.inspector_column == 0 do return
+	if PANEL.doc_handle != 0 do gui_editor_inspector_rebuild()
 }
 
 @(private)
@@ -2084,9 +2248,10 @@ gui_editor_build :: proc "c" (
 	if w == nil || ui_ctx == nil do return
 	gui_editor_panel_init()
 
-	// Tear down a previous panel tree, preserving the document and file state.
+	// Tear down a previous canvas tree, preserving the document and file state.
 	gui_editor_reset_interaction()
 	gui_editor_preview_release()
+	gui_editor_context_menu_release()
 	gui_editor_inspector_clear()
 	gui_editor_tree_clear_labels()
 	if PANEL.root_widget != 0 && gui_widget_alive(PANEL.root_widget) &&
@@ -2096,18 +2261,9 @@ gui_editor_build :: proc "c" (
 	PANEL.root_widget = 0
 	PANEL.ready = false
 	PANEL.panel_handle = panel
-	PANEL.title_label = 0
 	PANEL.play_button = 0
 	PANEL.device_combo = 0
 	PANEL.device_last = -1
-	PANEL.toolbar_file = 0
-	PANEL.toolbar_edit = 0
-	PANEL.widget_combo = 0
-	PANEL.add_button = 0
-	PANEL.zoom_button = 0
-	PANEL.zoom_shown = -1
-	PANEL.tree = 0
-	PANEL.context_menu = 0
 	PANEL.viewport = 0
 	PANEL.stage = 0
 	PANEL.overlay = 0
@@ -2115,8 +2271,6 @@ gui_editor_build :: proc "c" (
 	PANEL.preview_doc = 0
 	PANEL.preview_zoom = 0
 	PANEL.hover_uid = 0
-	PANEL.inspector_scroll = 0
-	PANEL.inspector_column = 0
 	PANEL.status_label = 0
 	PANEL.issue_label = 0
 	PANEL.event_label = 0
@@ -2133,20 +2287,24 @@ gui_editor_build :: proc "c" (
 	column := gui_make_vbox(root, "ui_editor.column", &GUI_EDITOR_ROOT_STYLE)
 	if column == 0 do return
 
-	// Title and device row.
-	title_row := gui_make_hbox(column, "ui_editor.title_row", &GUI_EDITOR_TOOLBAR_STYLE)
-	PANEL.title_label = gui_make_label(
-		title_row, "ui_editor.title", GUI_EDITOR_TITLE, &GUI_EDITOR_TITLE_STYLE,
-	)
-	PANEL.play_button = gui_make_button(
-		title_row, "ui_editor.play", "Play", gui_play_pressed, &GUI_EDITOR_SMALL_BUTTON_STYLE,
+	// Single compact toolbar: file, history, canvas zoom, play and device.
+	toolbar := gui_make_hbox(column, "ui_editor.toolbar", &GUI_EDITOR_TOOLBAR_STYLE)
+	_ = gui_editor_make_toolbar_button(toolbar, "ui_editor.new", "New", gui_new_pressed, 0)
+	_ = gui_editor_make_toolbar_button(toolbar, "ui_editor.open", "Open", gui_open_pressed, 0)
+	_ = gui_editor_make_toolbar_button(toolbar, "ui_editor.save", "Save", gui_save_pressed, 0)
+	_ = gui_editor_make_toolbar_button(toolbar, "ui_editor.save_as", "Save As", gui_save_as_pressed, 0)
+	_ = gui_editor_make_toolbar_button(toolbar, "ui_editor.undo", "Undo", gui_undo_pressed, 0)
+	_ = gui_editor_make_toolbar_button(toolbar, "ui_editor.redo", "Redo", gui_redo_pressed, 0)
+	_ = gui_make_label(toolbar, "ui_editor.toolbar.spacer", "", &GUI_EDITOR_SPACER_STYLE)
+	PANEL.play_button = gui_editor_make_toolbar_button(
+		toolbar, "ui_editor.play", "Play", gui_play_pressed, 0,
 	)
 	gui_set_tooltip(
 		PANEL.play_button,
 		"Toggle Play mode. Play lets the preview take input and logs scene signals.",
 	)
 	PANEL.device_combo = gui_make_combo(
-		title_row, "ui_editor.device", GUI_EDITOR_DEVICE_NAMES[:], -1,
+		toolbar, "ui_editor.device", GUI_EDITOR_DEVICE_NAMES[:], -1,
 		&GUI_EDITOR_DEVICE_COMBO_STYLE,
 	)
 	gui_set_tooltip(
@@ -2154,66 +2312,8 @@ gui_editor_build :: proc "c" (
 		"Stage device size. Saved in the scene [dock] viewport.",
 	)
 
-	// Main toolbar: file, history and canvas zoom.
-	toolbar := gui_make_hbox(column, "ui_editor.toolbar", &GUI_EDITOR_TOOLBAR_STYLE)
-	PANEL.toolbar_file = toolbar
-	_ = gui_editor_make_toolbar_button(toolbar, "ui_editor.new", "New", gui_new_pressed, 42)
-	_ = gui_editor_make_toolbar_button(toolbar, "ui_editor.open", "Open", gui_open_pressed, 48)
-	_ = gui_editor_make_toolbar_button(toolbar, "ui_editor.save", "Save", gui_save_pressed, 46)
-	_ = gui_editor_make_toolbar_button(toolbar, "ui_editor.save_as", "Save As", gui_save_as_pressed, 62)
-	_ = gui_editor_make_toolbar_button(toolbar, "ui_editor.undo", "Undo", gui_undo_pressed, 48)
-	_ = gui_editor_make_toolbar_button(toolbar, "ui_editor.redo", "Redo", gui_redo_pressed, 48)
-	_ = gui_make_label(toolbar, "ui_editor.toolbar.spacer", "", &GUI_EDITOR_SPACER_STYLE)
-	fit_button := gui_editor_make_toolbar_button(toolbar, "ui_editor.fit", "Fit", gui_fit_pressed, 36)
-	gui_set_tooltip(fit_button, "Fit the stage to the viewport (Ctrl+Alt+F).")
-	_ = gui_editor_make_toolbar_button(toolbar, "ui_editor.zoom_out", "-", gui_zoom_out_pressed, 24)
-	PANEL.zoom_button = gui_editor_make_toolbar_button(
-		toolbar, "ui_editor.zoom", "100%", gui_zoom_reset_pressed, 48,
-	)
-	gui_set_tooltip(
-		PANEL.zoom_button,
-		"Stage zoom. Click for 100%. Ctrl+wheel zooms, Alt+drag or right-drag pans.",
-	)
-	_ = gui_editor_make_toolbar_button(toolbar, "ui_editor.zoom_in", "+", gui_zoom_in_pressed, 24)
-
-	// Body: hierarchy tree, viewport with stage/overlay, inspector.
-	body := gui_make_hbox(column, "ui_editor.body", &GUI_EDITOR_BODY_STYLE)
-	if body == 0 do return
-
-	left := gui_make_vbox(body, "ui_editor.left", &GUI_EDITOR_LEFT_STYLE)
-	_ = gui_make_label(left, "ui_editor.tree_header", "Hierarchy", &GUI_EDITOR_HEADER_STYLE)
-	add_row := gui_make_hbox(left, "ui_editor.toolbar.edit", &GUI_EDITOR_TOOLBAR_STYLE)
-	PANEL.toolbar_edit = add_row
-	PANEL.widget_combo = gui_make_combo(
-		add_row, "ui_editor.widget_type", GUI_EDITOR_WIDGET_TYPES[:], 0,
-		&GUI_EDITOR_WIDGET_COMBO_STYLE,
-	)
-	gui_set_tooltip(PANEL.widget_combo, "Widget type to add under the current selection.")
-	PANEL.add_button = gui_editor_make_toolbar_button(
-		add_row, "ui_editor.add", "Add", gui_add_pressed, 44,
-	)
-	gui_set_tooltip(PANEL.add_button, "Add the selected widget type under the current selection.")
-	PANEL.tree = gui_make_tree(left, "ui_editor.tree", &GUI_EDITOR_TREE_STYLE)
-	actions_row := gui_make_hbox(left, "ui_editor.actions", &GUI_EDITOR_TOOLBAR_STYLE)
-	duplicate := gui_editor_make_toolbar_button(
-		actions_row, "ui_editor.duplicate", "Duplicate", gui_duplicate_pressed, 56,
-	)
-	gui_set_tooltip(duplicate, "Duplicate the selected widget.")
-	delete_button := gui_editor_make_toolbar_button(
-		actions_row, "ui_editor.delete", "Delete", gui_delete_pressed, 44,
-	)
-	gui_set_tooltip(delete_button, "Delete the selected widget (not the root).")
-	up_button := gui_editor_make_toolbar_button(
-		actions_row, "ui_editor.up", "Up", gui_move_up_pressed, 28,
-	)
-	gui_set_tooltip(up_button, "Move the selected widget up among its siblings.")
-	down_button := gui_editor_make_toolbar_button(
-		actions_row, "ui_editor.down", "Down", gui_move_down_pressed, 40,
-	)
-	gui_set_tooltip(down_button, "Move the selected widget down among its siblings.")
-
 	PANEL.viewport = gui_make_panel(
-		body, "ui_editor.viewport", {0, 0, 0, 0}, &GUI_EDITOR_VIEWPORT_STYLE,
+		column, "ui_editor.viewport", {0, 0, 0, 0}, &GUI_EDITOR_VIEWPORT_STYLE,
 	)
 	if PANEL.viewport != 0 {
 		PANEL.stage = gui_make_panel(
@@ -2226,15 +2326,6 @@ gui_editor_build :: proc "c" (
 		)
 		gui_set_mouse_filter(PANEL.overlay, .Ignore)
 	}
-
-	right := gui_make_vbox(body, "ui_editor.inspector", &GUI_EDITOR_RIGHT_STYLE)
-	_ = gui_make_label(right, "ui_editor.inspector_header", "Inspector", &GUI_EDITOR_HEADER_STYLE)
-	PANEL.inspector_scroll = gui_make_scroll(
-		right, "ui_editor.inspector_scroll", {0, 0, 0, 0}, &GUI_EDITOR_SCROLL_STYLE,
-	)
-	PANEL.inspector_column = gui_make_vbox(
-		PANEL.inspector_scroll, "ui_editor.inspector_column", &GUI_EDITOR_COLUMN_STYLE,
-	)
 
 	// Status and logs. Empty diagnostic rows are hidden instead of reserving room.
 	PANEL.status_label = gui_make_label(
@@ -2249,9 +2340,14 @@ gui_editor_build :: proc "c" (
 	gui_set_visible(PANEL.issue_label, false)
 	gui_set_visible(PANEL.event_label, false)
 
-	// Context menu lives under the GUI root so it is not clipped by the panel.
+	// Context menu lives on the host root so it is not clipped by any dock cell.
+	menu_parent := root
+	if EXT.ep != nil && EXT.ep.root != nil {
+		host_root := EXT.ep.root(EXT.ep.instance)
+		if host_root != 0 do menu_parent = host_root
+	}
 	PANEL.context_menu = gui_make_context_menu(
-		root, "ui_editor.context_menu", &GUI_EDITOR_MENU_STYLE,
+		menu_parent, "ui_editor.context_menu", &GUI_EDITOR_MENU_STYLE,
 	)
 
 	PANEL.ready = true
@@ -2293,15 +2389,35 @@ gui_editor_step :: proc "c" (user: rawptr, dt: f32) {
 	if !EXT.active || !PANEL.ready || PANEL.root_widget == 0 do return
 	if EXT.widgets == nil || EXT.ui_ctx == nil do return
 	if !gui_widget_alive(PANEL.root_widget) do return
-	if !gui_widget_shown(PANEL.root_widget) do return
-
-	gui_editor_device_step()
-	gui_editor_stage_place()
-	if PANEL.mode == .Design {
-		gui_editor_tree_step()
-		gui_editor_canvas_step()
+	gui_editor_widget_tree_sync()
+	shown := gui_widget_shown(PANEL.root_widget)
+	if shown {
+		if !PANEL.was_shown {
+			PANEL.was_shown = true
+			gui_editor_focus_workspace()
+		}
+		gui_editor_device_step()
+		gui_editor_stage_place()
+		if PANEL.mode == .Design {
+			gui_editor_tree_step()
+			gui_editor_canvas_step()
+		}
+		gui_editor_inspector_step()
+		return
 	}
-	gui_editor_inspector_step()
+	PANEL.was_shown = false
+	PANEL.hover_uid = 0
+
+	// The hierarchy and inspector live in host panels that can stay visible
+	// while another centre tab is active.
+	if PANEL.mode == .Design && PANEL.tree != 0 && gui_widget_alive(PANEL.tree) &&
+	   gui_widget_shown(PANEL.tree) {
+		gui_editor_tree_step()
+	}
+	if PANEL.inspector_column != 0 && gui_widget_alive(PANEL.inspector_column) &&
+	   gui_widget_shown(PANEL.inspector_column) {
+		gui_editor_inspector_step()
+	}
 }
 
 @(private)
@@ -2310,6 +2426,7 @@ gui_editor_panel_unload :: proc() {
 	gui_editor_drag_cancel_without_restore()
 	gui_editor_tree_drag_cancel()
 	gui_editor_preview_release()
+	gui_editor_context_menu_release()
 	gui_editor_inspector_clear()
 	gui_editor_tree_clear_labels()
 	if PANEL.doc_handle != 0 {
@@ -2324,6 +2441,7 @@ gui_editor_panel_unload :: proc() {
 	if PANEL.selection != nil do delete(PANEL.selection)
 	if PANEL.tree_labels != nil do delete(PANEL.tree_labels)
 	if PANEL.tree_uids != nil do delete(PANEL.tree_uids)
+	if PANEL.widget_tree_types != nil do delete(PANEL.widget_tree_types)
 	if PANEL.inspector_fields != nil do delete(PANEL.inspector_fields)
 	if PANEL.drag.items != nil do delete(PANEL.drag.items)
 	if PANEL.drag.x_lines != nil do delete(PANEL.drag.x_lines)

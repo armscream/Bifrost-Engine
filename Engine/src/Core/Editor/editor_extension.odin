@@ -70,8 +70,9 @@ Editor_Tool_Desc :: struct {
 }
 
 // Editor_Tool_Tab_Desc registers a page inside an existing tool host's tab
-// container. `host_key` names the host tool (`"inspector"` is supported); the
-// editor creates the page, labels it with `title`, and runs `build` on it.
+// container. `host_key` names the host tool (`"inspector"` or a host published
+// through `register_tool_tab_host`); the editor creates the page, labels it
+// with `title`, and runs `build` on it.
 Editor_Tool_Tab_Desc :: struct {
 	host_key:  Editor_String,
 	key:       Editor_String,
@@ -440,15 +441,16 @@ Editor_Extension_Point :: struct {
 		capacity: u32,
 	) -> u32,
 
-	// add_tool_tab adds an extension page to an existing tabbed tool host. The
-	// returned handle is the page widget (0 on failure).
+	// add_tool_tab adds an extension page to a tabbed tool host (the Inspector or
+	// a host published through register_tool_tab_host). The returned handle is
+	// the page widget (0 on failure or while the host is still missing).
 	add_tool_tab: proc "c" (
 		instance: rawptr,
 		desc: ^Editor_Tool_Tab_Desc,
 	) -> u64,
 
-	// select_tool_tab makes an existing tool host's page current by key and
-	// shows the host if it was closed.
+	// select_tool_tab makes an extension page or tool-host page current by key
+	// and shows the host if it was closed.
 	select_tool_tab: proc "c" (
 		instance: rawptr,
 		host_key: Editor_String,

@@ -10,7 +10,7 @@ import "core:fmt"
 import "core:strconv"
 import "core:strings"
 
-UI_EDITOR_SCROLL_PAD    :: f32(8)
+UI_EDITOR_SCROLL_PAD    :: f32(6)
 UI_EDITOR_CONTENT_MIN_W :: f32(160)
 
 // Canonical dense editor styles. Imported by BF_Editor and the extension tools
@@ -29,14 +29,14 @@ EDITOR_STYLE_COLUMN: UI_Widget_Style = {
 	blank          = true,
 	no_margin      = true,
 	has_separation = true,
-	separation     = 4,
+	separation     = 3,
 	min_size       = {UI_EDITOR_CONTENT_MIN_W, 0},
 	shrink_weight  = 1,
 }
 
 EDITOR_STYLE_LABEL: UI_Widget_Style = {
 	no_margin     = true,
-	min_size      = {0, 16},
+	min_size      = {0, 15},
 	size_flags_h  = UI_SIZE_FILL,
 	shrink_weight = 1,
 	text          = {size = 11, valign = 1, clip = true, overrun = 1},
@@ -44,7 +44,7 @@ EDITOR_STYLE_LABEL: UI_Widget_Style = {
 
 EDITOR_STYLE_NOTE: UI_Widget_Style = {
 	no_margin     = true,
-	min_size      = {0, 14},
+	min_size      = {0, 13},
 	size_flags_h  = UI_SIZE_FILL,
 	shrink_weight = 1,
 	text          = {size = 10, valign = 1, clip = true, overrun = 1},
@@ -52,7 +52,7 @@ EDITOR_STYLE_NOTE: UI_Widget_Style = {
 
 EDITOR_STYLE_HEADER: UI_Widget_Style = {
 	no_margin     = true,
-	min_size      = {0, 18},
+	min_size      = {0, 16},
 	size_flags_h  = UI_SIZE_FILL,
 	shrink_weight = 1,
 	text          = {size = 12, valign = 1, clip = true, overrun = 1},
@@ -60,14 +60,14 @@ EDITOR_STYLE_HEADER: UI_Widget_Style = {
 
 EDITOR_STYLE_FIELD_LABEL: UI_Widget_Style = {
 	no_margin     = true,
-	min_size      = {64, 16},
+	min_size      = {64, 15},
 	shrink_weight = 1,
 	text          = {size = 11, valign = 1, clip = true, overrun = 1},
 }
 
 EDITOR_STYLE_AXIS_LABEL: UI_Widget_Style = {
 	no_margin     = true,
-	min_size      = {14, 16},
+	min_size      = {14, 15},
 	size_flags_h  = UI_SIZE_FILL,
 	shrink_weight = 1,
 	text          = {size = 10, valign = 1, align = 1, clip = true, overrun = 1},
@@ -77,48 +77,48 @@ EDITOR_STYLE_ROW: UI_Widget_Style = {
 	blank          = true,
 	no_margin      = true,
 	has_separation = true,
-	separation     = 4,
-	min_size       = {0, 16},
+	separation     = 3,
+	min_size       = {0, 15},
 	size_flags_h   = UI_SIZE_FILL,
 	shrink_weight  = 1,
 }
 
 EDITOR_STYLE_BUTTON: UI_Widget_Style = {
-	min_size      = {0, 16},
+	min_size      = {0, 15},
 	size_flags_h  = UI_SIZE_FILL,
 	shrink_weight = 1,
 	has_margin    = true,
-	margin        = {4, 1, 4, 1},
+	margin        = {3, 0, 3, 0},
 	text          = {size = 11, clip = true, overrun = 1},
 }
 
 EDITOR_STYLE_ROW_BUTTON: UI_Widget_Style = {
-	min_size      = {0, 16},
+	min_size      = {0, 15},
 	size_flags_h  = UI_SIZE_FILL | UI_SIZE_EXPAND,
 	shrink_weight = 1,
 	has_margin    = true,
-	margin        = {4, 1, 4, 1},
+	margin        = {3, 0, 3, 0},
 	text          = {size = 11, align = 1, clip = true, overrun = 1},
 }
 
 EDITOR_STYLE_TEXT_BOX: UI_Widget_Style = {
-	min_size      = {0, 16},
+	min_size      = {0, 15},
 	size_flags_h  = UI_SIZE_FILL | UI_SIZE_EXPAND,
 	shrink_weight = 1,
 	has_margin    = true,
-	margin        = {4, 1, 4, 1},
+	margin        = {3, 0, 3, 0},
 	text          = {size = 11},
 }
 
 EDITOR_STYLE_COMBO: UI_Widget_Style = {
-	min_size      = {0, 16},
+	min_size      = {0, 18},
 	size_flags_h  = UI_SIZE_FILL,
 	shrink_weight = 1,
 	text          = {size = 11, clip = true, overrun = 1},
 }
 
 EDITOR_STYLE_CHECK: UI_Widget_Style = {
-	min_size      = {0, 16},
+	min_size      = {0, 15},
 	size_flags_h  = UI_SIZE_FILL,
 	shrink_weight = 1,
 	text          = {size = 11, clip = true, overrun = 1},
@@ -202,18 +202,21 @@ ui_editor_make_combo :: proc(
 ) -> u64 {
 	if w == nil || w.make_combo_box == nil do return 0
 	values: [64]UI_Widget_String
-	views := values[:]
-	if len(items) > len(values) {
-		views = make([]UI_Widget_String, len(items), context.temp_allocator)
+	count := len(items)
+	views: []UI_Widget_String
+	if count <= len(values) {
+		views = values[:count]
+	} else {
+		views = make([]UI_Widget_String, count, context.temp_allocator)
 	}
 	for text, i in items {
 		views[i] = UI_Widget_String{ptr = raw_data(text), len = u32(len(text))}
 	}
 	ptr: [^]UI_Widget_String
-	if len(views) > 0 do ptr = raw_data(views)
+	if count > 0 do ptr = raw_data(views)
 	return w.make_combo_box(
 		w.instance, ctx, parent, raw_data(name), u32(len(name)),
-		offsets, style, ptr, u32(len(views)), selected,
+		offsets, style, ptr, u32(count), selected,
 	)
 }
 
