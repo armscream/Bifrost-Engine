@@ -28,6 +28,7 @@ on_init :: proc() {
 		project_demo_input_init()
 		project_demo_hud_init()
 		project_demo_map_init()
+		project_demo_session_init()
 		project_nvg_overlay_init()
 		project_main_menu_init()
 		project_game_menu_init()
@@ -76,6 +77,10 @@ on_init :: proc() {
 		}
 		_ = Core.engine_register_system_dependency("BF_Input.Update", "Project.PlayerInput")
 		_ = Core.engine_register_system_dependency("BF_Input.Update", "Project.NVGOverlay")
+		// Player input and AI write movement intent before the Update-stage
+		// Character_Movement system consumes and clears it.
+		_ = Core.engine_register_system_dependency("Project.PlayerInput", "ECS.EntitySystemsPre")
+		_ = Core.engine_register_system_dependency("BF_Agent.NavUpdate", "ECS.EntitySystemsPre")
 		when !Core.RUN_HEADLESS {
 			_ = Core.engine_register_system_dependency("Project.DemoHUD", "BF_UI.Frame")
 			_ = Core.engine_register_system_dependency("Project.MainMenu", "BF_UI.Frame")
@@ -112,6 +117,7 @@ on_pre_tick :: proc(dt: f32, frame_index: u64) {
 on_present :: proc(dt: f32, frame_index: u64) {}
 on_shutdown :: proc() {
 	when !RUN_EDITOR {
+		project_demo_session_shutdown()
 		project_demo_map_shutdown()
 		project_game_menu_shutdown()
 		project_main_menu_shutdown()

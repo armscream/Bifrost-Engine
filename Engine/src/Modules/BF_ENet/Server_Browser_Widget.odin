@@ -614,24 +614,23 @@ server_browser_service_step_ui :: proc(instance: rawptr, handle: rawptr) {
 	w := cast(^Server_Browser_Widget)handle
 	if w == nil || !w.initialized || !w.visible do return
 	server_browser_widget_refresh_state(w)
-	if len(w.rows) > 0 || w.has_lan {
-		// Row list changes only when LAN results arrive or a direct endpoint is
-		// added; rebuilding every step keeps the list current and is cheap.
-		filter := Server_Browser_Filter{
-			sources       = server_browser_widget_filter_sources(
-				w.widgets.get_selected(w.widgets.instance, w.ui_ctx, w.source_combo),
-			),
-			hide_full     = w.widgets.get_checked(w.widgets.instance, w.ui_ctx, w.hide_full_check),
-			hide_password = w.widgets.get_checked(w.widgets.instance, w.ui_ctx, w.hide_password_check),
-		}
-		query_buf: [256]u8
-		filter.query = server_browser_widget_get_text(w, w.filter_box, query_buf[:])
-		order := server_browser_widget_sort_from_index(
-			w.widgets.get_selected(w.widgets.instance, w.ui_ctx, w.sort_combo),
-		)
-		_ = server_browser_build_rows(&w.browser, filter, order, &w.rows)
-		server_browser_widget_refresh_state(w)
+	// Rebuild every step: direct endpoints must appear even when LAN discovery
+	// is unavailable, and rebuilt rows keep the selection index current.
+	filter := Server_Browser_Filter{
+		sources       = server_browser_widget_filter_sources(
+			w.widgets.get_selected(w.widgets.instance, w.ui_ctx, w.source_combo),
+		),
+		hide_full     = w.widgets.get_checked(w.widgets.instance, w.ui_ctx, w.hide_full_check),
+		hide_password = w.widgets.get_checked(w.widgets.instance, w.ui_ctx, w.hide_password_check),
 	}
+	query_buf: [256]u8
+	filter.query = server_browser_widget_get_text(w, w.filter_box, query_buf[:])
+	order := server_browser_widget_sort_from_index(
+		w.widgets.get_selected(w.widgets.instance, w.ui_ctx, w.sort_combo),
+	)
+	_ = server_browser_build_rows(&w.browser, filter, order, &w.rows)
+	if w.selected_index < 0 && len(w.rows) > 0 do w.selected_index = 0
+	server_browser_widget_refresh_state(w)
 }
 
 @(private)

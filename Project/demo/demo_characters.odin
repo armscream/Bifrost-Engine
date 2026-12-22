@@ -34,6 +34,9 @@ project_demo_controls_allowed :: proc() -> bool {
 project_demo_clear_movement_intent :: proc(entity: Core.Entity_Handle) {
 	if entity == Core.ENTITY_HANDLE_INVALID do return
 	if !Core.engine_ecs_entity_is_alive(entity) do return
+	if PROJECT_DEMO_SESSION.role == .Client && entity == PROJECT_DEMO_SESSION.client_player {
+		project_demo_session_send_client_input({}, false)
+	}
 	fields := [2]Core.Component_Field_Value {
 		{name = "move_dir", value = Core.component_value_vec3({0, 0, 0})},
 		{name = "jump", value = Core.component_value_bool(false)},
@@ -55,26 +58,34 @@ project_demo_release_possession :: proc() {
 	project_demo_hud_clear()
 }
 
+project_demo_disable_ai :: proc(entity: Core.Entity_Handle) {
+	if entity == Core.ENTITY_HANDLE_INVALID do return
+	if !Core.engine_ecs_entity_is_alive(entity) do return
+	_ = Core.engine_ecs_system_set_enabled(entity, "ai_wander", false)
+}
+
 @(private = "file")
-project_demo_select_entity :: proc() -> Core.Entity_Handle {
+project_demo_select_entity :: proc(
+	spawn_position: [3]f32 = {},
+	has_spawn_position := false,
+) -> Core.Entity_Handle {
 	node := Core.engine_spawn_node_find_player_spawn()
-	if node != Core.ENTITY_HANDLE_INVALID {
-		if entity := Core.engine_spawn_player_at_node(node);
-		   entity != Core.ENTITY_HANDLE_INVALID &&
-		   Core.engine_ecs_entity_is_alive(entity) {
-			return entity
+	if node == Core.ENTITY_HANDLE_INVALID do return Core.ENTITY_HANDLE_INVALID
+	entity := Core.engine_spawn_player_at_node(node)
+	if entity == Core.ENTITY_HANDLE_INVALID || !Core.engine_ecs_entity_is_alive(entity) {
+		return Core.ENTITY_HANDLE_INVALID
+	}
+	if has_spawn_position {
+		transform: Core.Map_DB_Transform
+		if Core.engine_ecs_get_transform(entity, &transform) {
+			transform.position = spawn_position
+			if Core.engine_ecs_set_transform(entity, transform) {
+				_ = Core.engine_ecs_assign_spawn_chunk(entity, spawn_position)
+			}
 		}
 	}
-	total := Core.engine_ecs_archetype_query("human-character", nil)
-	if total == 0 do return Core.ENTITY_HANDLE_INVALID
-	list := make([]Core.Entity_Handle, int(total), context.temp_allocator)
-	defer delete(list, context.temp_allocator)
-	count := Core.engine_ecs_archetype_query("human-character", list)
-	if count == 0 do return Core.ENTITY_HANDLE_INVALID
-	for i in 0 ..< min(int(count), len(list)) {
-		if Core.engine_ecs_entity_is_alive(list[i]) do return list[i]
-	}
-	return Core.ENTITY_HANDLE_INVALID
+	project_demo_disable_ai(entity)
+	return entity
 }
 
 @(private = "file")
@@ -100,8 +111,24 @@ project_demo_try_acquire :: proc() -> bool {
 	if !Core.engine_map_is_active(DEMO_MAP_NAME) do return false
 	st := &PROJECT_DEMO_CONTROL
 	controller := Core.engine_controller_local()
-	entity := project_demo_select_entity()
-	if entity == Core.ENTITY_HANDLE_INVALID do return false
+	entity: Core.Entity_Handle
+	if PROJECT_DEMO_SESSION.role == .Client {
+		// The client owns its local simulation; the server copies input to the
+		// authoritative entity that is replicated to the other clients.
+		if !PROJECT_DEMO_SESSION.remote_spawned do return false
+		entity = PROJECT_DEMO_SESSION.client_player
+		if entity == Core.ENTITY_HANDLE_INVALID || !Core.engine_ecs_entity_is_alive(entity) {
+			entity = project_demo_select_entity(
+				PROJECT_DEMO_SESSION.remote_spawn_position,
+				PROJECT_DEMO_SESSION.has_remote_spawn_position,
+			)
+			if entity == Core.ENTITY_HANDLE_INVALID do return false
+			PROJECT_DEMO_SESSION.client_player = entity
+		}
+	} else {
+		entity = project_demo_select_entity()
+		if entity == Core.ENTITY_HANDLE_INVALID do return false
+	}
 	if !Core.engine_controller_possess(controller, entity) do return false
 	project_demo_prefer_first_person(entity)
 	_ = Core.engine_controller_set_input_context(controller, PROJECT_DEMO_INPUT.context_handle)
@@ -145,12 +172,18 @@ project_demo_write_movement :: proc(entity: Core.Entity_Handle) {
 		{name = "jump", value = Core.component_value_bool(jump)},
 	}
 	_ = Core.engine_ecs_component_set(entity, "character_move_intent", "", fields[:])
+	if PROJECT_DEMO_SESSION.role == .Client && entity == PROJECT_DEMO_SESSION.client_player {
+		project_demo_session_send_client_input(move, jump)
+	}
 }
 
 @(private = "file")
 project_demo_toggle_orientation :: proc(entity: Core.Entity_Handle) {
 	if entity == Core.ENTITY_HANDLE_INVALID do return
 	if !Core.engine_ecs_entity_is_alive(entity) do return
+	if PROJECT_DEMO_SESSION.role == .Client && entity == PROJECT_DEMO_SESSION.client_player {
+		_ = project_demo_session_send_toggle_orientation()
+	}
 	fields_buf: [16]Core.Component_Field_Value
 	count, ok := Core.engine_ecs_component_get(entity, "character_mover", "", fields_buf[:])
 	current := i32(0)
@@ -171,12 +204,12 @@ project_demo_toggle_orientation :: proc(entity: Core.Entity_Handle) {
 }
 
 @(private = "file")
-project_demo_toggle_free_look :: proc(entity: Core.Entity_Handle) {
+project_demo_apply_free_look :: proc(entity: Core.Entity_Handle, free_look: bool) {
 	if entity == Core.ENTITY_HANDLE_INVALID do return
 	if !Core.engine_ecs_entity_is_alive(entity) do return
 	fields_buf: [32]Core.Component_Field_Value
 	count, ok := Core.engine_ecs_component_get(entity, "camera", "FirstPerson", fields_buf[:])
-	current := i32(0)
+	current := i32(-1)
 	if ok && count > 0 {
 		fields := fields_buf[:min(int(count), len(fields_buf))]
 		if field, found := Core.component_field_values_find(fields, "look_mode"); found {
@@ -188,9 +221,10 @@ project_demo_toggle_free_look :: proc(entity: Core.Entity_Handle) {
 	}
 	// 0 = Free-look (camera yaw independent of body, clamped relative to body),
 	// 1 = Orient to Camera (body yaw follows the first-person camera).
-	next := current == 0 ? i32(1) : i32(0)
+	want := free_look ? i32(0) : i32(1)
+	if current == want do return
 	update := [1]Core.Component_Field_Value {
-		{name = "look_mode", value = Core.component_value_i32(next)},
+		{name = "look_mode", value = Core.component_value_i32(want)},
 	}
 	_ = Core.engine_ecs_component_set(entity, "camera", "FirstPerson", update[:])
 }
@@ -200,6 +234,9 @@ project_demo_control_tick :: proc() {
 	controller := Core.engine_controller_local()
 	PROJECT_FRAME_KEY = Core.engine_input_latest_key_scancode()
 	project_game_menu_tick_input()
+	if PROJECT_DEMO_SESSION.role == .Hosting {
+		project_demo_session_server_apply_inputs()
+	}
 
 	if PROJECT_MAIN_MENU.active {
 		if st.possessed != Core.ENTITY_HANDLE_INVALID do project_demo_release_possession()
@@ -263,9 +300,12 @@ project_demo_control_tick :: proc() {
 	if Core.engine_input_action_triggered(DEMO_INPUT_PLAYER, "Player.ToggleOrientation") {
 		project_demo_toggle_orientation(st.possessed)
 	}
-	if Core.engine_input_action_triggered(DEMO_INPUT_PLAYER, "Player.ToggleFreeLook") {
-		project_demo_toggle_free_look(st.possessed)
-	}
+	// Hold Left Alt for temporary first-person free-look; releasing it returns
+	// to Orient to Camera so the body turns with the camera again.
+	project_demo_apply_free_look(
+		st.possessed,
+		Core.engine_input_action_bool(DEMO_INPUT_PLAYER, "Player.ToggleFreeLook"),
+	)
 
 	project_camera_apply_fov(st.possessed)
 	project_demo_write_movement(st.possessed)

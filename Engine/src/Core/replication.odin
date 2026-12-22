@@ -113,12 +113,40 @@ Replication_Service_State :: enum u8 {
 	Failed,
 }
 
+Replication_Connection_State :: enum u8 {
+	Unknown = 0,
+	Disconnected,
+	Connecting,
+	Connected,
+}
+
+Replication_Disconnect_Reason :: enum u8 {
+	None = 0,
+	Local_Close,
+	Remote_Close,
+	Handshake_Timeout,
+	Handshake_Rejected,
+	Too_Many_Connections,
+	Protocol_Error,
+	Encryption_Failed,
+	Timeout,
+	Connect_Failed,
+	Protocol_Mismatch,
+	Schema_Mismatch,
+	Password_Required,
+	Server_Full,
+	Admission_Timeout,
+	Malformed_Packet,
+}
+
 Replication_Service_Status :: struct {
-	mode:         Session_Mode,
-	state:        Replication_Service_State,
-	tick:         u64,
-	client_count: u32,
-	entity_count: u32,
+	mode:              Session_Mode,
+	state:             Replication_Service_State,
+	tick:              u64,
+	client_count:      u32,
+	entity_count:      u32,
+	connection_state:  Replication_Connection_State,
+	disconnect_reason: Replication_Disconnect_Reason,
 }
 
 Replication_Component_Desc :: struct {
@@ -166,6 +194,42 @@ Replication_RPC_Handler :: proc(
 	message: ^Replication_RPC_Message,
 	user_data: rawptr,
 ) -> bool
+
+// -- Component codecs ----------------------------------------------------------
+//
+// Replication_Component_Desc.codec points at a Replication_Codec. Codecs own
+// the wire layout for one stable network component key. Encode/decode operate
+// on the active ECS world for the session; handles are entity handles.
+
+Replication_Codec_Encode_Proc :: proc(
+	entity: Entity_Handle,
+	out: ^[dynamic]u8,
+	user_data: rawptr,
+) -> bool
+
+Replication_Codec_Decode_Proc :: proc(
+	entity: Entity_Handle,
+	payload: []u8,
+	user_data: rawptr,
+) -> bool
+
+Replication_Codec_Validate_Proc :: proc(payload: []u8, user_data: rawptr) -> bool
+
+Replication_Codec_Remove_Proc :: proc(entity: Entity_Handle, user_data: rawptr) -> bool
+
+Replication_Codec :: struct {
+	encode:    Replication_Codec_Encode_Proc,
+	decode:    Replication_Codec_Decode_Proc,
+	validate:  Replication_Codec_Validate_Proc,
+	remove:    Replication_Codec_Remove_Proc,
+	max_error: f32,
+	user_data: rawptr,
+}
+
+// Generic runtime-spawn hook. Invoked for entities already present when a
+// server starts and for entities spawned while it runs, so gameplay code can
+// add replication declarations without polling archetypes every tick.
+Replication_Entity_Spawn_Proc :: proc(entity: Entity_Handle, user_data: rawptr)
 
 // -- RepNotify ----------------------------------------------------------------
 
@@ -491,6 +555,32 @@ Replication_Service_ABI :: struct {
 	replay_import:          proc(instance: rawptr, data: []u8) -> bool,
 	replay_play:            proc(instance: rawptr, callback: Replication_Replay_Event_Proc, user_data: rawptr) -> bool,
 	replay_event_count:     proc(instance: rawptr) -> int,
+
+	// ABI v3 addendum: listen-host view ownership, runtime-spawn hooks and
+	// explicit network id assignment. Appended so older offsets stay valid.
+	local_view_active:    proc(instance: rawptr) -> bool,
+	set_spawn_hook:       proc(
+		instance: rawptr,
+		hook: Replication_Entity_Spawn_Proc,
+		user_data: rawptr,
+	) -> bool,
+	ensure_entity_network_id: proc(
+		instance: rawptr,
+		entity: Entity_Handle,
+		out: ^u64,
+	) -> bool,
+
+	// ABI v3 addendum: client presentation interpolation. `interpolation_enable`
+	// turns on per-delta transform tracking for the session's client view;
+	// `sample_present_transform` returns the interpolated presentation transform
+	// for an entity at the session's current presentation time. Appended so older
+	// offsets stay valid.
+	interpolation_enable: proc(instance: rawptr, enabled: bool) -> bool,
+	sample_present_transform: proc(
+		instance: rawptr,
+		entity: Entity_Handle,
+		out: ^Map_DB_Transform,
+	) -> bool,
 }
 
 @(private)
@@ -859,4 +949,57 @@ engine_replication_replay_event_count :: proc() -> int {
 	svc := replication_service()
 	if svc == nil || svc.replay_event_count == nil do return 0
 	return svc.replay_event_count(svc.instance)
+}
+
+// engine_replication_local_view_active reports whether a listen server has
+// attached its loopback client view world to the renderer. Host-side code must
+// not overwrite the renderer world while this is true.
+engine_replication_local_view_active :: proc() -> bool {
+	svc := replication_service()
+	if svc == nil || svc.local_view_active == nil do return false
+	return svc.local_view_active(svc.instance)
+}
+
+engine_replication_set_spawn_hook :: proc(
+	hook: Replication_Entity_Spawn_Proc,
+	user_data: rawptr = nil,
+) -> bool {
+	svc := replication_service()
+	if svc == nil || svc.set_spawn_hook == nil do return false
+	return svc.set_spawn_hook(svc.instance, hook, user_data)
+}
+
+// engine_replication_set_interpolation toggles client-side transform
+// interpolation tracking. Presentation code enables it and samples poses with
+// engine_replication_sample_present_transform.
+engine_replication_set_interpolation :: proc(enabled: bool) -> bool {
+	svc := replication_service()
+	if svc == nil || svc.interpolation_enable == nil do return false
+	return svc.interpolation_enable(svc.instance, enabled)
+}
+
+// engine_replication_sample_present_transform samples the interpolated
+// presentation transform for `entity` at the session's current presentation
+// time. Returns false when interpolation is disabled or no segment is tracked.
+engine_replication_sample_present_transform :: proc(
+	entity: Entity_Handle,
+	out: ^Map_DB_Transform,
+) -> bool {
+	if out == nil do return false
+	svc := replication_service()
+	if svc == nil || svc.sample_present_transform == nil do return false
+	return svc.sample_present_transform(svc.instance, entity, out)
+}
+
+engine_replication_ensure_entity_network_id :: proc(
+	entity: Entity_Handle,
+) -> (network_id: u64, ok: bool) {
+	if entity == ENTITY_HANDLE_INVALID do return 0, false
+	svc := replication_service()
+	if svc == nil || svc.ensure_entity_network_id == nil do return 0, false
+	out: u64
+	if !svc.ensure_entity_network_id(svc.instance, entity, &out) {
+		return 0, false
+	}
+	return out, out != 0
 }

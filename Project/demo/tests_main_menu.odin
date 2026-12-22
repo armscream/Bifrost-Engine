@@ -18,7 +18,10 @@ demo_main_menu_save_list_allows_only_demo_map :: proc(t: ^testing.T) {
 @(test)
 demo_main_menu_layout_places_compact_vertical_buttons :: proc(t: ^testing.T) {
 	layout := project_main_menu_layout(800, 600, 2)
-	buttons := [5]Demo_Menu_Rect{layout.play, layout.controls, layout.options, layout.graphics, layout.exit}
+	buttons := [7]Demo_Menu_Rect{
+		layout.play, layout.host, layout.join, layout.controls,
+		layout.options, layout.graphics, layout.exit,
+	}
 	previous_bottom := f32(0)
 	for button in buttons {
 		testing.expect(t, project_main_menu_rect_contains(button, button.x + button.w * 0.5, button.y + button.h * 0.5))
@@ -32,6 +35,9 @@ demo_main_menu_layout_places_compact_vertical_buttons :: proc(t: ^testing.T) {
 	_testing_controls := project_main_menu_layout(800, 600, 2, .Controls)
 	testing.expect(t, _testing_controls.back.x >= _testing_controls.panel.x)
 	testing.expect(t, _testing_controls.back.y + _testing_controls.back.h <= _testing_controls.panel.y + _testing_controls.panel.h)
+
+	_testing_join := project_main_menu_layout(800, 600, 2, .Join)
+	testing.expect(t, _testing_join.panel.w > 0 && _testing_join.panel.h > 0)
 }
 
 @(test)

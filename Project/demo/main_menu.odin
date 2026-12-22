@@ -15,6 +15,8 @@ import Core "../../Engine/src/Core"
 DEMO_MENU_TITLE :: "BIFROST ENGINE"
 DEMO_MENU_SUBTITLE :: "Character Controller Demo"
 DEMO_MENU_PLAY_LABEL :: "PLAY"
+DEMO_MENU_HOST_LABEL :: "HOST"
+DEMO_MENU_JOIN_LABEL :: "JOIN SESSION"
 DEMO_MENU_CONTROLS_LABEL :: "CONTROLS"
 DEMO_MENU_OPTIONS_LABEL :: "OPTIONS"
 DEMO_MENU_GRAPHICS_LABEL :: "GRAPHICS"
@@ -27,11 +29,15 @@ DEMO_MENU_HINT :: "Select PLAY"
 DEMO_MENU_MAPS_HINT :: "Select a map, then OPEN"
 DEMO_MENU_LOADING_LABEL :: "Loading..."
 DEMO_MENU_ERROR_LABEL :: "Failed to load save"
+DEMO_MENU_CONNECT_ERROR_LABEL :: "Connection failed or host closed"
+DEMO_MENU_JOIN_HINT :: "Select a server or enter an address, then CONNECT  •  ESC: back"
+DEMO_MENU_JOIN_ERROR_LABEL :: "Server browser unavailable"
 DEMO_MENU_MAX_ROWS :: 4
 
 Demo_Main_Menu_Page :: enum u8 {
 	Main,
 	Maps,
+	Join,
 	Controls,
 	Options,
 	Graphics,
@@ -48,6 +54,8 @@ Demo_Menu_Rect :: struct {
 Demo_Main_Menu_Layout :: struct {
 	panel:      Demo_Menu_Rect,
 	play:       Demo_Menu_Rect,
+	host:       Demo_Menu_Rect,
+	join:       Demo_Menu_Rect,
 	controls:   Demo_Menu_Rect,
 	options:    Demo_Menu_Rect,
 	graphics:   Demo_Menu_Rect,
@@ -66,9 +74,10 @@ Demo_Main_Menu_State :: struct {
 	saves:           [dynamic]Demo_Main_Menu_Save,
 	selected_save:   int,
 	mouse_down_prev: bool,
-	loading:         bool,
-	load_error:      bool,
-	was_visible:     bool,
+	loading:             bool,
+	load_error:          bool,
+	connect_error:       bool,
+	was_visible:         bool,
 }
 
 PROJECT_MAIN_MENU := Demo_Main_Menu_State{
@@ -88,7 +97,7 @@ project_main_menu_page_panel :: proc(page: Demo_Main_Menu_Page) -> Demo_UI_Panel
 	case .Controls: return .Controls
 	case .Options: return .Options
 	case .Graphics: return .Graphics
-	case .Main, .Maps:
+	case .Main, .Maps, .Join:
 	}
 	return .None
 }
@@ -102,11 +111,11 @@ project_main_menu_layout :: proc(
 	switch page {
 	case .Main:
 		panel_w = min(f32(300), max(vw - 40, f32(220)))
-		panel_h = min(f32(330), max(vh - 40, f32(280)))
+		panel_h = min(f32(410), max(vh - 40, f32(360)))
 	case .Maps:
 		panel_w = min(f32(460), max(vw - 80, f32(280)))
 		panel_h = min(f32(420), max(vh - 48, f32(340)))
-	case .Controls, .Options, .Graphics:
+	case .Join, .Controls, .Options, .Graphics:
 		panel_w = min(f32(560), max(vw - 40, f32(300)))
 		panel_h = min(f32(520), max(vh - 48, f32(300)))
 	}
@@ -118,8 +127,10 @@ project_main_menu_layout :: proc(
 
 	switch page {
 	case .Main:
-		labels := [5]string {
+		labels := [7]string {
 			DEMO_MENU_PLAY_LABEL,
+			DEMO_MENU_HOST_LABEL,
+			DEMO_MENU_JOIN_LABEL,
 			DEMO_MENU_CONTROLS_LABEL,
 			DEMO_MENU_OPTIONS_LABEL,
 			DEMO_MENU_GRAPHICS_LABEL,
@@ -136,6 +147,10 @@ project_main_menu_layout :: proc(
 		y := py + 86
 		step := button_h + 7
 		layout.play = Demo_Menu_Rect{button_x, y, button_w, button_h}
+		y += step
+		layout.host = Demo_Menu_Rect{button_x, y, button_w, button_h}
+		y += step
+		layout.join = Demo_Menu_Rect{button_x, y, button_w, button_h}
 		y += step
 		layout.controls = Demo_Menu_Rect{button_x, y, button_w, button_h}
 		y += step
@@ -156,6 +171,7 @@ project_main_menu_layout :: proc(
 				44,
 			}
 		}
+	case .Join:
 	case .Controls, .Options, .Graphics:
 		layout.back = project_ui_panel_back_rect(layout.panel)
 	}
@@ -266,10 +282,13 @@ project_main_menu_open :: proc() {
 	st := &PROJECT_MAIN_MENU
 	if !st.initialized do return
 	if !st.active {
+		project_demo_session_stop()
+		project_demo_session_close_join_ui()
 		st.active = true
 		st.page = .Main
 		st.loading = false
 		st.load_error = false
+		st.connect_error = false
 		st.selected_save = -1
 		st.mouse_down_prev = Core.engine_input_mouse_button_down(0)
 		project_menu_ui_cancel_rebind()
@@ -302,12 +321,14 @@ project_main_menu_enter :: proc(save_name: string) {
 		st.active = false
 		st.loading = false
 		st.load_error = false
+		st.connect_error = false
 		Core.engine_ui_set_game_capture(PROJECT_GAME_MENU.active)
 		return
 	}
 	if PROJECT_DEMO_MAP.travel_in_flight do return
 	st.loading = true
 	st.load_error = false
+	st.connect_error = false
 	if !project_demo_map_travel(name) {
 		st.loading = false
 		st.load_error = true
@@ -319,6 +340,7 @@ project_main_menu_on_map_swapped :: proc "contextless" () {
 	st.active = false
 	st.loading = false
 	st.load_error = false
+	st.connect_error = false
 	st.page = .Main
 	st.selected_save = -1
 	project_menu_ui_cancel_rebind()
@@ -379,6 +401,7 @@ project_main_menu_panel_frame :: proc(layer: Core.HUD_Layer_Handle, panel: Demo_
 }
 
 project_main_menu_tick :: proc() {
+	project_demo_session_tick()
 	st := &PROJECT_MAIN_MENU
 	if !st.initialized do return
 	if !st.active {
@@ -413,6 +436,9 @@ project_main_menu_tick :: proc() {
 	key_consumed := project_menu_ui_handle_key(PROJECT_FRAME_KEY)
 	if !key_consumed && PROJECT_FRAME_KEY == u32(Core.Input_Key.Escape) && st.page != .Main {
 		project_menu_ui_cancel_rebind()
+		if st.page == .Join {
+			project_demo_session_close_join_ui()
+		}
 		st.page = .Main
 	}
 
@@ -423,6 +449,13 @@ project_main_menu_tick :: proc() {
 			if project_main_menu_rect_contains(layout.play, mx, my) {
 				st.page = .Maps
 				st.load_error = false
+				consumed_click = true
+			} else if project_main_menu_rect_contains(layout.host, mx, my) {
+				project_demo_session_request_host()
+				consumed_click = true
+			} else if project_main_menu_rect_contains(layout.join, mx, my) {
+				_ = project_demo_session_open_join_ui()
+				st.page = .Join
 				consumed_click = true
 			} else if project_main_menu_rect_contains(layout.controls, mx, my) {
 				st.page = .Controls
@@ -462,6 +495,7 @@ project_main_menu_tick :: proc() {
 				project_main_menu_enter(st.saves[st.selected_save].name)
 			}
 		}
+	case .Join:
 	case .Controls, .Options, .Graphics:
 		// Panel clicks and BACK are handled while rendering the shared panel.
 	}
@@ -489,8 +523,10 @@ project_main_menu_tick :: proc() {
 			12,
 			{0.58, 0.74, 0.92, 1.0},
 		)
-		buttons := [5]struct{rect: Demo_Menu_Rect, label: string} {
+		buttons := [7]struct{rect: Demo_Menu_Rect, label: string} {
 			{layout.play, DEMO_MENU_PLAY_LABEL},
+			{layout.host, DEMO_MENU_HOST_LABEL},
+			{layout.join, DEMO_MENU_JOIN_LABEL},
 			{layout.controls, DEMO_MENU_CONTROLS_LABEL},
 			{layout.options, DEMO_MENU_OPTIONS_LABEL},
 			{layout.graphics, DEMO_MENU_GRAPHICS_LABEL},
@@ -499,6 +535,34 @@ project_main_menu_tick :: proc() {
 		for button in buttons {
 			hovered := project_main_menu_rect_contains(button.rect, mx, my)
 			project_ui_draw_button(st.layer, button.rect, button.label, hovered, true, false, 15)
+		}
+		if st.loading {
+			project_main_menu_label(
+				st.layer,
+				DEMO_MENU_LOADING_LABEL,
+				.Top_Center,
+				{0, layout.panel.y + layout.panel.h - 24},
+				13,
+				{0.95, 0.85, 0.45, 1.0},
+			)
+		} else if st.load_error {
+			project_main_menu_label(
+				st.layer,
+				DEMO_MENU_ERROR_LABEL,
+				.Top_Center,
+				{0, layout.panel.y + layout.panel.h - 24},
+				13,
+				{0.95, 0.36, 0.36, 1.0},
+			)
+		} else if st.connect_error {
+			project_main_menu_label(
+				st.layer,
+				DEMO_MENU_CONNECT_ERROR_LABEL,
+				.Top_Center,
+				{0, layout.panel.y + layout.panel.h - 24},
+				13,
+				{0.95, 0.36, 0.36, 1.0},
+			)
 		}
 	case .Maps:
 		project_main_menu_panel_frame(st.layer, layout.panel)
@@ -566,6 +630,34 @@ project_main_menu_tick :: proc() {
 			{0, layout.panel.y + layout.panel.h - 28},
 			13,
 			st.loading ? [4]f32{0.95, 0.85, 0.45, 1.0} : [4]f32{0.62, 0.68, 0.76, 1.0},
+		)
+	case .Join:
+		if PROJECT_DEMO_SESSION.error == .Connect_Failed || !PROJECT_DEMO_SESSION.join_open {
+			project_main_menu_label(
+				st.layer,
+				DEMO_MENU_JOIN_ERROR_LABEL,
+				.Top_Center,
+				{0, layout.panel.y + 24},
+				16,
+				{0.95, 0.42, 0.38, 1.0},
+			)
+		} else {
+			project_main_menu_label(
+				st.layer,
+				DEMO_MENU_JOIN_LABEL,
+				.Top_Center,
+				{0, 16},
+				20,
+				{0.94, 0.97, 1.0, 1.0},
+			)
+		}
+		project_main_menu_label(
+			st.layer,
+			DEMO_MENU_JOIN_HINT,
+			.Bottom_Center,
+			{0, -18},
+			13,
+			{0.62, 0.68, 0.76, 1.0},
 		)
 	case .Controls, .Options, .Graphics:
 		panel_kind := project_main_menu_page_panel(st.page)

@@ -264,7 +264,7 @@ project_demo_input_action_label :: proc(action: string) -> string {
 	case "Jump": return "Jump"
 	case "Player.NextCharacter": return "Next Character"
 	case "Player.ToggleOrientation": return "Toggle Strafe Mode"
-	case "Player.ToggleFreeLook": return "Toggle Free-look (First Person)"
+	case "Player.ToggleFreeLook": return "Hold Free-look (First Person)"
 	case "Camera.NextView": return "Next Camera"
 	case "Player.ToggleNVG": return "Toggle NVG Overlay"
 	case "Player.ToggleGammaGuard": return "Toggle Gamma Guard"

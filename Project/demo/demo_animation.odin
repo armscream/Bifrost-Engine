@@ -36,10 +36,11 @@ Demo_Anim_Entity_State :: struct {
 }
 
 Demo_Animation_State :: struct {
-	initialized: bool,
-	states:      map[Core.Entity_Handle]Demo_Anim_Entity_State,
-	entities:    [dynamic]Core.Entity_Handle,
-	dead:        [dynamic]Core.Entity_Handle,
+	initialized:           bool,
+	interpolation_enabled: bool,
+	states:                map[Core.Entity_Handle]Demo_Anim_Entity_State,
+	entities:              [dynamic]Core.Entity_Handle,
+	dead:                  [dynamic]Core.Entity_Handle,
 }
 
 PROJECT_DEMO_ANIMATION := Demo_Animation_State{}
@@ -107,6 +108,18 @@ project_demo_animation_prune :: proc(st: ^Demo_Animation_State) {
 	for entity in st.dead do delete_key(&st.states, entity)
 }
 
+// project_demo_animation_present_transform uses the replication session's
+// interpolated presentation pose when available and falls back to the
+// authoritative ECS transform for local-only entities.
+project_demo_animation_present_transform :: proc(
+	entity: Core.Entity_Handle,
+	out: ^Core.Map_DB_Transform,
+) -> bool {
+	if out == nil do return false
+	if Core.engine_replication_sample_present_transform(entity, out) do return true
+	return Core.engine_ecs_get_transform(entity, out)
+}
+
 project_demo_animation_tick :: proc() {
 	st := &PROJECT_DEMO_ANIMATION
 	if !st.initialized do return
@@ -114,8 +127,11 @@ project_demo_animation_tick :: proc() {
 		project_demo_animation_prune(st)
 		return
 	}
+	if !st.interpolation_enabled {
+		st.interpolation_enabled = Core.engine_replication_set_interpolation(true)
+	}
 
-	total := Core.engine_ecs_archetype_query("human-character", nil)
+	total := Core.engine_ecs_component_query("character_mover", nil)
 	if total == 0 {
 		project_demo_animation_prune(st)
 		return
@@ -123,14 +139,14 @@ project_demo_animation_tick :: proc() {
 	if int(total) > len(st.entities) {
 		resize(&st.entities, int(total))
 	}
-	count := min(Core.engine_ecs_archetype_query("human-character", st.entities[:int(total)]), u32(len(st.entities)))
+	count := min(Core.engine_ecs_component_query("character_mover", st.entities[:int(total)]), u32(len(st.entities)))
 	dt := PROJECT_DEMO_FRAME_DT
 
 	for i in 0 ..< int(count) {
 		entity := st.entities[i]
 		if !Core.engine_ecs_entity_is_alive(entity) do continue
 		transform: Core.Map_DB_Transform
-		if !Core.engine_ecs_get_transform(entity, &transform) do continue
+		if !project_demo_animation_present_transform(entity, &transform) do continue
 
 		state, has_state := st.states[entity]
 		if !has_state do state = Demo_Anim_Entity_State{}
