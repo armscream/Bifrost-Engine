@@ -16,6 +16,9 @@ GUI_EDITOR_SNAP_DISTANCE   :: f32(6)
 GUI_EDITOR_HANDLE_HIT      :: f32(7)
 GUI_EDITOR_HANDLE_SIZE     :: f32(7)
 GUI_EDITOR_DRAG_THRESHOLD  :: f32(3)
+GUI_EDITOR_VIEWPORT_MARGIN :: f32(24)
+GUI_EDITOR_MIN_ZOOM        :: f32(0.1)
+GUI_EDITOR_MAX_ZOOM        :: f32(4)
 
 GUI_EDITOR_PROP_ANCHORS     :: "anchors"
 GUI_EDITOR_PROP_OFFSETS     :: "offsets"
@@ -241,6 +244,48 @@ gui_editor_parse_numbers :: proc(text: string, out: []f32) -> int {
 
 gui_editor_is_space :: proc(c: u8) -> bool {
 	return c == ' ' || c == '\t' || c == '\r' || c == '\n'
+}
+
+//* The zoom that fits a stage inside a viewport with a visible margin.
+//* It never magnifies past 100%: fitting a small stage should not inflate it.
+gui_editor_fit_zoom :: proc(viewport_w, viewport_h, stage_w, stage_h: f32) -> f32 {
+	if viewport_w <= 0 || viewport_h <= 0 || stage_w <= 0 || stage_h <= 0 do return 1
+	avail_w := max(viewport_w - GUI_EDITOR_VIEWPORT_MARGIN * 2, 1)
+	avail_h := max(viewport_h - GUI_EDITOR_VIEWPORT_MARGIN * 2, 1)
+	zoom := min(min(avail_w / stage_w, avail_h / stage_h), 1)
+	return clamp(zoom, GUI_EDITOR_MIN_ZOOM, GUI_EDITOR_MAX_ZOOM)
+}
+
+//* Scene properties whose numeric value is a pixel length, so a scaled preview
+//* document can display the stage zoomed without a separate render transform.
+gui_editor_property_scales_with_zoom :: proc(key: string) -> bool {
+	switch key {
+	case "offsets", "min_size", "custom_min_size", "font_size",
+	     "border_width", "padding", "corner_radius", "backdrop_blur",
+	     "shadow_size", "shadow_offset", "shadow_spread", "float_pos", "float_size":
+		return true
+	}
+	return false
+}
+
+@(private)
+gui_editor_format_scalar :: proc(value: f32, allocator := context.allocator) -> string {
+	if value == f32(int(value)) do return fmt.aprintf("%d", int(value), allocator = allocator)
+	return fmt.aprintf("%v", value, allocator = allocator)
+}
+
+//* Multiplies every number in a scene value by `zoom`, preserving scalar vs
+//* vector formatting. Non-numeric values are returned unchanged.
+gui_editor_scale_property_value :: proc(
+	raw: string, zoom: f32, allocator := context.temp_allocator,
+) -> string {
+	if zoom == 1 || len(raw) == 0 do return raw
+	values: [4]f32
+	count := gui_editor_parse_numbers(raw, values[:])
+	if count <= 0 || count > len(values) do return raw
+	for i in 0 ..< count do values[i] *= zoom
+	if count == 1 do return gui_editor_format_scalar(values[0], allocator)
+	return gui_editor_format_numbers(values[:count], allocator)
 }
 
 gui_editor_preset_anchors :: proc(preset: GUI_Editor_Layout_Preset) -> [4]f32 {

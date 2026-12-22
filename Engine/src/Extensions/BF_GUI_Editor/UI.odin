@@ -130,6 +130,8 @@ GUI_Editor_Panel :: struct {
 	toolbar_edit:u64,
 	widget_combo:u64,
 	add_button:  u64,
+	zoom_button: u64,
+	zoom_shown:  i32,
 
 	// Tree
 	tree:        u64,
@@ -149,9 +151,14 @@ GUI_Editor_Panel :: struct {
 	stage:       u64,
 	overlay:     u64,
 	preview_root:u64,
+	preview_doc: u64, // derived document with geometry scaled by the zoom
+	preview_zoom:f32,
 	preview_mode_play: bool,
 	stage_w:     f32,
 	stage_h:     f32,
+	zoom:        f32,
+	zoom_auto:   bool,
+	hover_uid:   u64,
 	pan:         [2]f32,
 	stage_offsets_last: [4]f32,
 	stage_offsets_valid: bool,
@@ -247,6 +254,26 @@ gui_make_button :: proc(
 }
 
 @(private)
+gui_editor_make_toolbar_button :: proc(
+	parent: u64, name, text: string,
+	callback: CoreUI.UI_Widget_Pressed,
+	width: f32, user: rawptr = nil,
+) -> u64 {
+	return gui_editor_make_fixed_button(parent, name, text, callback, width, 20, user)
+}
+
+@(private)
+gui_editor_make_fixed_button :: proc(
+	parent: u64, name, text: string,
+	callback: CoreUI.UI_Widget_Pressed,
+	width, height: f32, user: rawptr = nil,
+) -> u64 {
+	style := GUI_EDITOR_TOOLBAR_BUTTON_STYLE
+	style.min_size = {width, height}
+	return gui_make_button(parent, name, text, callback, &style, user)
+}
+
+@(private)
 gui_make_text_box :: proc(
 	parent: u64, name, text: string, style: ^CoreUI.UI_Widget_Style, max_len: i32,
 ) -> u64 {
@@ -318,6 +345,14 @@ gui_set_text :: proc(widget: u64, text: string) {
 gui_set_enabled :: proc(widget: u64, enabled: bool) {
 	if widget == 0 do return
 	CoreUI.ui_editor_set_enabled(gw(), EXT.ui_ctx, widget, enabled)
+}
+
+@(private)
+gui_set_visible :: proc(widget: u64, visible: bool) {
+	if widget == 0 do return
+	w := gw()
+	if w == nil || w.set_visible == nil || EXT.ui_ctx == nil do return
+	w.set_visible(w.instance, EXT.ui_ctx, widget, visible)
 }
 
 @(private)
@@ -815,7 +850,10 @@ gui_editor_set_status :: proc(text: string) {
 
 @(private)
 gui_editor_set_event :: proc(text: string) {
-	gui_set_text(PANEL.event_label, text)
+	if PANEL.event_label == 0 do return
+	has_text := len(text) > 0
+	gui_set_visible(PANEL.event_label, has_text)
+	if has_text do gui_set_text(PANEL.event_label, text)
 }
 
 @(private)
@@ -871,8 +909,10 @@ gui_editor_refresh_diagnostics :: proc() {
 	count := int(w.scene_report_count(w.instance, EXT.ui_ctx))
 	if count == 0 {
 		gui_set_text(PANEL.issue_label, "")
+		gui_set_visible(PANEL.issue_label, false)
 		return
 	}
+	gui_set_visible(PANEL.issue_label, true)
 	first_index := 0
 	first: CoreUI.UI_Scene_Diagnostic
 	for i in 0 ..< count {
@@ -1149,6 +1189,7 @@ gui_editor_new_scene :: proc() {
 	PANEL.stage_w = GUI_EDITOR_DEFAULT_STAGE_W
 	PANEL.stage_h = GUI_EDITOR_DEFAULT_STAGE_H
 	PANEL.pan = {0, 0}
+	PANEL.zoom_auto = true
 	gui_editor_stage_placement_invalidate()
 	gui_editor_preview_rebuild()
 	gui_editor_set_status("New UI scene.")
@@ -1211,6 +1252,7 @@ gui_editor_open_path :: proc(path: string) -> bool {
 	PANEL.stage_h = GUI_EDITOR_DEFAULT_STAGE_H
 	_ = gui_editor_read_doc_viewport()
 	PANEL.pan = {0, 0}
+	PANEL.zoom_auto = true
 	gui_editor_adopt_document(new_doc, path, "")
 	gui_editor_stage_placement_invalidate()
 	gui_editor_preview_rebuild()
@@ -1347,6 +1389,7 @@ gui_editor_toggle_play_mode :: proc() {
 	} else {
 		PANEL.mode = .Play
 	}
+	PANEL.hover_uid = 0
 	gui_editor_reset_interaction()
 	gui_editor_apply_preview_mode()
 	play_text := "Play"
@@ -1370,8 +1413,47 @@ gui_fit_pressed :: proc "c" (user: rawptr, widget: u64) {
 	_ = user
 	_ = widget
 	PANEL.pan = {0, 0}
+	PANEL.zoom_auto = true
 	gui_editor_stage_placement_invalidate()
+	gui_editor_stage_place()
 	gui_editor_set_status("Fitted the stage to the viewport.")
+}
+
+@(private)
+gui_editor_zoom_apply :: proc(zoom: f32, auto: bool) {
+	z := zoom
+	if z <= 0 do z = 1
+	PANEL.zoom = clamp(z, GUI_EDITOR_MIN_ZOOM, GUI_EDITOR_MAX_ZOOM)
+	PANEL.zoom_auto = auto
+	gui_editor_stage_placement_invalidate()
+	gui_editor_stage_place()
+	if !PANEL.zoom_auto {
+		gui_editor_set_status(fmt.tprintf("Zoom: %d%%.", i32(PANEL.zoom * 100 + 0.5)))
+	}
+}
+
+@(private)
+gui_zoom_out_pressed :: proc "c" (user: rawptr, widget: u64) {
+	context = runtime.default_context()
+	_ = user
+	_ = widget
+	gui_editor_zoom_apply(gui_editor_zoom() / 1.25, false)
+}
+
+@(private)
+gui_zoom_in_pressed :: proc "c" (user: rawptr, widget: u64) {
+	context = runtime.default_context()
+	_ = user
+	_ = widget
+	gui_editor_zoom_apply(gui_editor_zoom() * 1.25, false)
+}
+
+@(private)
+gui_zoom_reset_pressed :: proc "c" (user: rawptr, widget: u64) {
+	context = runtime.default_context()
+	_ = user
+	_ = widget
+	gui_editor_zoom_apply(1, false)
 }
 
 @(private)
@@ -1582,6 +1664,27 @@ GUI_EDITOR_TOOLBAR_STYLE := CoreUI.UI_Widget_Style {
 @(private)
 GUI_EDITOR_TOOLBAR_BUTTON_STYLE := CoreUI.UI_Widget_Style {
 	min_size      = {0, 20},
+	size_flags_h  = CoreUI.UI_SIZE_FILL,
+	size_flags_v  = CoreUI.UI_SIZE_FILL,
+	shrink_weight = 1,
+	has_margin    = true,
+	margin        = {3, 0, 3, 0},
+	text          = {size = 11, align = 1, clip = true, overrun = 1},
+}
+
+@(private)
+GUI_EDITOR_SPACER_STYLE := CoreUI.UI_Widget_Style {
+	blank         = true,
+	no_margin     = true,
+	min_size      = {0, 0},
+	size_flags_h  = CoreUI.UI_SIZE_FILL | CoreUI.UI_SIZE_EXPAND,
+	size_flags_v  = CoreUI.UI_SIZE_FILL,
+	shrink_weight = 1,
+}
+
+@(private)
+GUI_EDITOR_FULL_BUTTON_STYLE := CoreUI.UI_Widget_Style {
+	min_size      = {0, 18},
 	size_flags_h  = CoreUI.UI_SIZE_FILL | CoreUI.UI_SIZE_EXPAND,
 	size_flags_v  = CoreUI.UI_SIZE_FILL,
 	shrink_weight = 1,
@@ -1618,7 +1721,7 @@ GUI_EDITOR_LEFT_STYLE := CoreUI.UI_Widget_Style {
 	no_margin      = true,
 	has_separation = true,
 	separation     = 3,
-	min_size       = {170, 0},
+	min_size       = {190, 0},
 	size_flags_h   = CoreUI.UI_SIZE_FILL,
 	size_flags_v   = CoreUI.UI_SIZE_FILL | CoreUI.UI_SIZE_EXPAND,
 	shrink_weight  = 1,
@@ -1631,7 +1734,7 @@ GUI_EDITOR_RIGHT_STYLE := CoreUI.UI_Widget_Style {
 	no_margin      = true,
 	has_separation = true,
 	separation     = 3,
-	min_size       = {240, 0},
+	min_size       = {290, 0},
 	size_flags_h   = CoreUI.UI_SIZE_FILL,
 	size_flags_v   = CoreUI.UI_SIZE_FILL | CoreUI.UI_SIZE_EXPAND,
 	shrink_weight  = 1,
@@ -1699,7 +1802,7 @@ GUI_EDITOR_ADD_ROW_STYLE := CoreUI.UI_Widget_Style {
 
 @(private)
 GUI_EDITOR_WIDGET_COMBO_STYLE := CoreUI.UI_Widget_Style {
-	min_size      = {80, 18},
+	min_size      = {80, 20},
 	size_flags_h  = CoreUI.UI_SIZE_FILL | CoreUI.UI_SIZE_EXPAND,
 	size_flags_v  = CoreUI.UI_SIZE_FILL,
 	shrink_weight = 1,
@@ -1787,7 +1890,7 @@ GUI_EDITOR_MENU_STYLE := CoreUI.UI_Widget_Style {
 
 @(private)
 GUI_EDITOR_DEVICE_COMBO_STYLE := CoreUI.UI_Widget_Style {
-	min_size      = {140, 18},
+	min_size      = {156, 20},
 	size_flags_h  = CoreUI.UI_SIZE_FILL,
 	size_flags_v  = CoreUI.UI_SIZE_FILL,
 	shrink_weight = 1,
@@ -1797,7 +1900,7 @@ GUI_EDITOR_DEVICE_COMBO_STYLE := CoreUI.UI_Widget_Style {
 
 @(private)
 GUI_EDITOR_SMALL_BUTTON_STYLE := CoreUI.UI_Widget_Style {
-	min_size      = {48, 20},
+	min_size      = {52, 20},
 	size_flags_h  = CoreUI.UI_SIZE_FILL,
 	size_flags_v  = CoreUI.UI_SIZE_FILL,
 	shrink_weight = 1,
@@ -1827,7 +1930,7 @@ GUI_EDITOR_FIELD_ROW_STYLE := CoreUI.UI_Widget_Style {
 	no_margin      = true,
 	has_separation = true,
 	separation     = 3,
-	min_size       = {0, 15},
+	min_size       = {0, 18},
 	size_flags_h   = CoreUI.UI_SIZE_FILL,
 	shrink_weight  = 1,
 	clip           = true,
@@ -1836,14 +1939,14 @@ GUI_EDITOR_FIELD_ROW_STYLE := CoreUI.UI_Widget_Style {
 @(private)
 GUI_EDITOR_FIELD_LABEL_STYLE := CoreUI.UI_Widget_Style {
 	no_margin     = true,
-	min_size      = {84, 15},
+	min_size      = {96, 16},
 	shrink_weight = 1,
 	text          = {size = 11, valign = 1, clip = true, overrun = 1},
 }
 
 @(private)
 GUI_EDITOR_INPUT_STYLE := CoreUI.UI_Widget_Style {
-	min_size      = {0, 15},
+	min_size      = {0, 16},
 	size_flags_h  = CoreUI.UI_SIZE_FILL | CoreUI.UI_SIZE_EXPAND,
 	shrink_weight = 1,
 	has_margin    = true,
@@ -1853,7 +1956,17 @@ GUI_EDITOR_INPUT_STYLE := CoreUI.UI_Widget_Style {
 
 @(private)
 GUI_EDITOR_INLINE_BUTTON_STYLE := CoreUI.UI_Widget_Style {
-	min_size      = {0, 15},
+	min_size      = {50, 16},
+	size_flags_h  = CoreUI.UI_SIZE_FILL,
+	shrink_weight = 1,
+	has_margin    = true,
+	margin        = {3, 0, 3, 0},
+	text          = {size = 11, align = 1, clip = true, overrun = 1},
+}
+
+@(private)
+GUI_EDITOR_ICON_BUTTON_STYLE := CoreUI.UI_Widget_Style {
+	min_size      = {24, 16},
 	size_flags_h  = CoreUI.UI_SIZE_FILL,
 	shrink_weight = 1,
 	has_margin    = true,
@@ -1991,17 +2104,26 @@ gui_editor_build :: proc "c" (
 	PANEL.toolbar_edit = 0
 	PANEL.widget_combo = 0
 	PANEL.add_button = 0
+	PANEL.zoom_button = 0
+	PANEL.zoom_shown = -1
 	PANEL.tree = 0
 	PANEL.context_menu = 0
 	PANEL.viewport = 0
 	PANEL.stage = 0
 	PANEL.overlay = 0
 	PANEL.preview_root = 0
+	PANEL.preview_doc = 0
+	PANEL.preview_zoom = 0
+	PANEL.hover_uid = 0
 	PANEL.inspector_scroll = 0
 	PANEL.inspector_column = 0
 	PANEL.status_label = 0
 	PANEL.issue_label = 0
 	PANEL.event_label = 0
+	if PANEL.zoom <= 0 {
+		PANEL.zoom = 1
+		PANEL.zoom_auto = true
+	}
 
 	PANEL.root_widget = gui_make_panel(
 		panel, "ui_editor.root", {0, 0, 0, 0}, &GUI_EDITOR_FRAME_STYLE,
@@ -2032,48 +2154,27 @@ gui_editor_build :: proc "c" (
 		"Stage device size. Saved in the scene [dock] viewport.",
 	)
 
-	// File toolbar.
-	file_row := gui_make_hbox(column, "ui_editor.toolbar.file", &GUI_EDITOR_TOOLBAR_STYLE)
-	PANEL.toolbar_file = file_row
-	_ = gui_make_button(file_row, "ui_editor.new", "New", gui_new_pressed, &GUI_EDITOR_TOOLBAR_BUTTON_STYLE)
-	_ = gui_make_button(file_row, "ui_editor.open", "Open", gui_open_pressed, &GUI_EDITOR_TOOLBAR_BUTTON_STYLE)
-	_ = gui_make_button(file_row, "ui_editor.save", "Save", gui_save_pressed, &GUI_EDITOR_TOOLBAR_BUTTON_STYLE)
-	_ = gui_make_button(file_row, "ui_editor.save_as", "Save As", gui_save_as_pressed, &GUI_EDITOR_TOOLBAR_BUTTON_STYLE)
-	_ = gui_make_button(file_row, "ui_editor.undo", "Undo", gui_undo_pressed, &GUI_EDITOR_TOOLBAR_BUTTON_STYLE)
-	_ = gui_make_button(file_row, "ui_editor.redo", "Redo", gui_redo_pressed, &GUI_EDITOR_TOOLBAR_BUTTON_STYLE)
-	_ = gui_make_button(file_row, "ui_editor.fit", "Fit", gui_fit_pressed, &GUI_EDITOR_TOOLBAR_BUTTON_STYLE)
-
-	// Add and edit toolbar.
-	edit_row := gui_make_hbox(column, "ui_editor.toolbar.edit", &GUI_EDITOR_TOOLBAR_STYLE)
-	PANEL.toolbar_edit = edit_row
-	PANEL.widget_combo = gui_make_combo(
-		edit_row, "ui_editor.widget_type", GUI_EDITOR_WIDGET_TYPES[:], 0,
-		&GUI_EDITOR_WIDGET_COMBO_STYLE,
+	// Main toolbar: file, history and canvas zoom.
+	toolbar := gui_make_hbox(column, "ui_editor.toolbar", &GUI_EDITOR_TOOLBAR_STYLE)
+	PANEL.toolbar_file = toolbar
+	_ = gui_editor_make_toolbar_button(toolbar, "ui_editor.new", "New", gui_new_pressed, 42)
+	_ = gui_editor_make_toolbar_button(toolbar, "ui_editor.open", "Open", gui_open_pressed, 48)
+	_ = gui_editor_make_toolbar_button(toolbar, "ui_editor.save", "Save", gui_save_pressed, 46)
+	_ = gui_editor_make_toolbar_button(toolbar, "ui_editor.save_as", "Save As", gui_save_as_pressed, 62)
+	_ = gui_editor_make_toolbar_button(toolbar, "ui_editor.undo", "Undo", gui_undo_pressed, 48)
+	_ = gui_editor_make_toolbar_button(toolbar, "ui_editor.redo", "Redo", gui_redo_pressed, 48)
+	_ = gui_make_label(toolbar, "ui_editor.toolbar.spacer", "", &GUI_EDITOR_SPACER_STYLE)
+	fit_button := gui_editor_make_toolbar_button(toolbar, "ui_editor.fit", "Fit", gui_fit_pressed, 36)
+	gui_set_tooltip(fit_button, "Fit the stage to the viewport (Ctrl+Alt+F).")
+	_ = gui_editor_make_toolbar_button(toolbar, "ui_editor.zoom_out", "-", gui_zoom_out_pressed, 24)
+	PANEL.zoom_button = gui_editor_make_toolbar_button(
+		toolbar, "ui_editor.zoom", "100%", gui_zoom_reset_pressed, 48,
 	)
-	gui_set_tooltip(PANEL.widget_combo, "Widget type to add under the current selection.")
-	PANEL.add_button = gui_make_button(
-		edit_row, "ui_editor.add", "Add", gui_add_pressed, &GUI_EDITOR_TOOLBAR_BUTTON_STYLE,
+	gui_set_tooltip(
+		PANEL.zoom_button,
+		"Stage zoom. Click for 100%. Ctrl+wheel zooms, Alt+drag or right-drag pans.",
 	)
-	gui_set_tooltip(PANEL.add_button, "Add the selected widget type under the current selection.")
-	_ = gui_make_button(edit_row, "ui_editor.duplicate", "Duplicate", gui_duplicate_pressed, &GUI_EDITOR_TOOLBAR_BUTTON_STYLE)
-	_ = gui_make_button(edit_row, "ui_editor.delete", "Delete", gui_delete_pressed, &GUI_EDITOR_TOOLBAR_BUTTON_STYLE)
-	_ = gui_make_button(edit_row, "ui_editor.up", "Up", gui_move_up_pressed, &GUI_EDITOR_TOOLBAR_BUTTON_STYLE)
-	_ = gui_make_button(edit_row, "ui_editor.down", "Down", gui_move_down_pressed, &GUI_EDITOR_TOOLBAR_BUTTON_STYLE)
-
-	// Alignment toolbar.
-	align_row := gui_make_hbox(column, "ui_editor.toolbar.align", &GUI_EDITOR_TOOLBAR_STYLE)
-	align_labels := [?]string{"Left", "HMid", "Right", "Top", "VMid", "Bottom"}
-	align_tips := [?]string{
-		"Align left edges", "Align horizontal centres", "Align right edges",
-		"Align top edges", "Align vertical centres", "Align bottom edges",
-	}
-	for label, i in align_labels {
-		button := gui_make_button(
-			align_row, fmt.tprintf("ui_editor.align.%d", i), label,
-			gui_align_pressed, &GUI_EDITOR_TOOLBAR_BUTTON_STYLE, rawptr(uintptr(i)),
-		)
-		gui_set_tooltip(button, align_tips[i])
-	}
+	_ = gui_editor_make_toolbar_button(toolbar, "ui_editor.zoom_in", "+", gui_zoom_in_pressed, 24)
 
 	// Body: hierarchy tree, viewport with stage/overlay, inspector.
 	body := gui_make_hbox(column, "ui_editor.body", &GUI_EDITOR_BODY_STYLE)
@@ -2081,7 +2182,35 @@ gui_editor_build :: proc "c" (
 
 	left := gui_make_vbox(body, "ui_editor.left", &GUI_EDITOR_LEFT_STYLE)
 	_ = gui_make_label(left, "ui_editor.tree_header", "Hierarchy", &GUI_EDITOR_HEADER_STYLE)
+	add_row := gui_make_hbox(left, "ui_editor.toolbar.edit", &GUI_EDITOR_TOOLBAR_STYLE)
+	PANEL.toolbar_edit = add_row
+	PANEL.widget_combo = gui_make_combo(
+		add_row, "ui_editor.widget_type", GUI_EDITOR_WIDGET_TYPES[:], 0,
+		&GUI_EDITOR_WIDGET_COMBO_STYLE,
+	)
+	gui_set_tooltip(PANEL.widget_combo, "Widget type to add under the current selection.")
+	PANEL.add_button = gui_editor_make_toolbar_button(
+		add_row, "ui_editor.add", "Add", gui_add_pressed, 44,
+	)
+	gui_set_tooltip(PANEL.add_button, "Add the selected widget type under the current selection.")
 	PANEL.tree = gui_make_tree(left, "ui_editor.tree", &GUI_EDITOR_TREE_STYLE)
+	actions_row := gui_make_hbox(left, "ui_editor.actions", &GUI_EDITOR_TOOLBAR_STYLE)
+	duplicate := gui_editor_make_toolbar_button(
+		actions_row, "ui_editor.duplicate", "Duplicate", gui_duplicate_pressed, 56,
+	)
+	gui_set_tooltip(duplicate, "Duplicate the selected widget.")
+	delete_button := gui_editor_make_toolbar_button(
+		actions_row, "ui_editor.delete", "Delete", gui_delete_pressed, 44,
+	)
+	gui_set_tooltip(delete_button, "Delete the selected widget (not the root).")
+	up_button := gui_editor_make_toolbar_button(
+		actions_row, "ui_editor.up", "Up", gui_move_up_pressed, 28,
+	)
+	gui_set_tooltip(up_button, "Move the selected widget up among its siblings.")
+	down_button := gui_editor_make_toolbar_button(
+		actions_row, "ui_editor.down", "Down", gui_move_down_pressed, 40,
+	)
+	gui_set_tooltip(down_button, "Move the selected widget down among its siblings.")
 
 	PANEL.viewport = gui_make_panel(
 		body, "ui_editor.viewport", {0, 0, 0, 0}, &GUI_EDITOR_VIEWPORT_STYLE,
@@ -2107,7 +2236,7 @@ gui_editor_build :: proc "c" (
 		PANEL.inspector_scroll, "ui_editor.inspector_column", &GUI_EDITOR_COLUMN_STYLE,
 	)
 
-	// Status and logs.
+	// Status and logs. Empty diagnostic rows are hidden instead of reserving room.
 	PANEL.status_label = gui_make_label(
 		column, "ui_editor.status", "Ready.", &GUI_EDITOR_STATUS_STYLE,
 	)
@@ -2117,6 +2246,8 @@ gui_editor_build :: proc "c" (
 	PANEL.event_label = gui_make_label(
 		column, "ui_editor.events", "", &GUI_EDITOR_EVENT_STYLE,
 	)
+	gui_set_visible(PANEL.issue_label, false)
+	gui_set_visible(PANEL.event_label, false)
 
 	// Context menu lives under the GUI root so it is not clipped by the panel.
 	PANEL.context_menu = gui_make_context_menu(
@@ -2128,6 +2259,7 @@ gui_editor_build :: proc "c" (
 		PANEL.stage_w = GUI_EDITOR_DEFAULT_STAGE_W
 		PANEL.stage_h = GUI_EDITOR_DEFAULT_STAGE_H
 		PANEL.pan = {0, 0}
+		PANEL.zoom_auto = true
 		doc := gui_editor_create_blank_doc()
 		if doc == 0 {
 			gui_editor_set_status("Could not create a new UI scene.")

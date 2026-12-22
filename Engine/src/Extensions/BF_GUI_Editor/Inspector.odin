@@ -248,7 +248,7 @@ gui_editor_inspector_build_connections :: proc(column: u64) {
 		remove := gui_make_button(
 			row, fmt.tprintf("ui_editor.conn.remove.%d", i), "x",
 			gui_inspector_remove_connection_pressed,
-			&GUI_EDITOR_INLINE_BUTTON_STYLE, rawptr(uintptr(i + 1)),
+			&GUI_EDITOR_ICON_BUTTON_STYLE, rawptr(uintptr(i + 1)),
 		)
 		gui_set_tooltip(remove, "Remove this signal connection.")
 	}
@@ -282,8 +282,54 @@ gui_editor_inspector_build_connections :: proc(column: u64) {
 	)
 	PANEL.conn_add_button = gui_make_button(
 		add_row, "ui_editor.conn.add", "Add Connection", gui_inspector_add_connection_pressed,
-		&GUI_EDITOR_TOOLBAR_BUTTON_STYLE,
+		&GUI_EDITOR_FULL_BUTTON_STYLE,
 	)
+}
+
+@(private)
+gui_editor_inspector_build_align :: proc(column: u64) {
+	if column == 0 do return
+	_ = gui_make_label(
+		column, "ui_editor.inspector.align_header", "Alignment", &GUI_EDITOR_GROUP_STYLE,
+	)
+	h_labels := [?]string{"Left", "Center", "Right"}
+	h_tips := [?]string{
+		"Align left edges", "Align horizontal centres", "Align right edges",
+	}
+	h_actions := [?]GUI_Editor_Align_Action{.Left, .HCenter, .Right}
+	h_row := gui_make_hbox(
+		column, "ui_editor.inspector.align_h", &GUI_EDITOR_FIELD_ROW_STYLE,
+	)
+	_ = gui_make_label(
+		h_row, "ui_editor.inspector.align_h.label", "Horizontal",
+		&GUI_EDITOR_FIELD_LABEL_STYLE,
+	)
+	for label, i in h_labels {
+		button := gui_editor_make_fixed_button(
+			h_row, fmt.tprintf("ui_editor.inspector.align_h.%d", i), label,
+			gui_align_pressed, 54, 18, rawptr(uintptr(int(h_actions[i]))),
+		)
+		gui_set_tooltip(button, h_tips[i])
+	}
+	v_labels := [?]string{"Top", "Middle", "Bottom"}
+	v_tips := [?]string{
+		"Align top edges", "Align vertical centres", "Align bottom edges",
+	}
+	v_actions := [?]GUI_Editor_Align_Action{.Top, .VCenter, .Bottom}
+	v_row := gui_make_hbox(
+		column, "ui_editor.inspector.align_v", &GUI_EDITOR_FIELD_ROW_STYLE,
+	)
+	_ = gui_make_label(
+		v_row, "ui_editor.inspector.align_v.label", "Vertical",
+		&GUI_EDITOR_FIELD_LABEL_STYLE,
+	)
+	for label, i in v_labels {
+		button := gui_editor_make_fixed_button(
+			v_row, fmt.tprintf("ui_editor.inspector.align_v.%d", i), label,
+			gui_align_pressed, 54, 18, rawptr(uintptr(int(v_actions[i]))),
+		)
+		gui_set_tooltip(button, v_tips[i])
+	}
 }
 
 @(private)
@@ -351,7 +397,7 @@ gui_editor_inspector_rebuild :: proc() {
 				column, "ui_editor.inspector.preset_row", &GUI_EDITOR_FIELD_ROW_STYLE,
 			)
 			_ = gui_make_label(
-				preset_row, "ui_editor.inspector.preset_label", "Layout",
+				preset_row, "ui_editor.inspector.preset_label", "Preset",
 				&GUI_EDITOR_FIELD_LABEL_STYLE,
 			)
 			anchors := gui_editor_node_anchors(primary_index)
@@ -374,6 +420,8 @@ gui_editor_inspector_rebuild :: proc() {
 			&CoreUI.EDITOR_STYLE_NOTE,
 		)
 	}
+
+	gui_editor_inspector_build_align(column)
 
 	_ = gui_make_label(
 		column, "ui_editor.inspector.props_header", "Properties",

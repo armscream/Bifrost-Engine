@@ -20,6 +20,34 @@ gui_editor_preview_map_clear :: proc() {
 }
 
 @(private)
+gui_editor_zoom :: proc() -> f32 {
+	if PANEL.zoom <= 0 do return 1
+	return PANEL.zoom
+}
+
+@(private)
+gui_editor_update_zoom_label :: proc() {
+	if PANEL.zoom_button == 0 do return
+	pct := i32(gui_editor_zoom() * 100 + 0.5)
+	if pct == PANEL.zoom_shown do return
+	PANEL.zoom_shown = pct
+	gui_set_text(PANEL.zoom_button, fmt.tprintf("%d%%", pct))
+}
+
+@(private)
+gui_editor_screen_offsets :: proc(offsets: [4]f32) -> [4]f32 {
+	z := gui_editor_zoom()
+	return [4]f32{offsets[0] * z, offsets[1] * z, offsets[2] * z, offsets[3] * z}
+}
+
+@(private)
+gui_editor_doc_offsets :: proc(offsets: [4]f32) -> [4]f32 {
+	z := gui_editor_zoom()
+	if z <= 0 do return offsets
+	return [4]f32{offsets[0] / z, offsets[1] / z, offsets[2] / z, offsets[3] / z}
+}
+
+@(private)
 gui_editor_preview_release :: proc() {
 	w := gw()
 	if PANEL.preview_mode_play && w != nil && w.scene_set_signal_handler != nil &&
@@ -32,7 +60,105 @@ gui_editor_preview_release :: proc() {
 		_ = w.widget_free(w.instance, EXT.ui_ctx, PANEL.preview_root)
 	}
 	PANEL.preview_root = 0
+	PANEL.preview_zoom = 0
+	if PANEL.preview_doc != 0 {
+		if w != nil && w.scene_doc_destroy != nil && EXT.ui_ctx != nil {
+			_ = w.scene_doc_destroy(w.instance, EXT.ui_ctx, PANEL.preview_doc)
+		}
+		PANEL.preview_doc = 0
+	}
 	gui_editor_preview_map_clear()
+}
+
+// Builds a private copy of the scene document whose pixel properties are scaled
+// by `zoom`. Instantiating it into the stage gives a crisp zoomed preview with
+// no transform pass in CalcUI layout or drawing.
+@(private)
+gui_editor_build_preview_doc :: proc(zoom: f32) -> u64 {
+	w := gw()
+	if w == nil || w.scene_doc_create == nil || w.scene_doc_add_node == nil ||
+	   w.scene_doc_set_property == nil || EXT.ui_ctx == nil || PANEL.doc_handle == 0 {
+		return 0
+	}
+	doc: u64
+	if !w.scene_doc_create(w.instance, EXT.ui_ctx, &doc) || doc == 0 do return 0
+
+	path_uid := make(map[string]u64, 32)
+	defer delete(path_uid)
+	root_uid: u64 = 0
+	count := gui_editor_node_count()
+	for i in 0 ..< count {
+		info, ok := gui_editor_node_info(i)
+		if !ok || info.uid == 0 do continue
+		name := gui_editor_ws(info.name)
+		typ := gui_editor_ws(info.type)
+		path := gui_editor_ws(info.path)
+		parent_uid: u64 = 0
+		if info.parent.len > 0 {
+			parent_index := gui_editor_node_parent_index(i, info)
+			if parent_index >= 0 {
+				pinfo, pok := gui_editor_node_info(parent_index)
+				if pok do parent_uid = path_uid[gui_editor_ws(pinfo.path)]
+			}
+			if parent_uid == 0 do parent_uid = root_uid
+		}
+		if info.skipped {
+			// A skipped node is absent from the preview; its children attach
+			// where it would have left them, as in CalcUI instantiation.
+			path_uid[path] = parent_uid
+			continue
+		}
+		new_uid := w.scene_doc_add_node(
+			w.instance, EXT.ui_ctx, doc, parent_uid,
+			raw_data(name), u32(len(name)), raw_data(typ), u32(len(typ)),
+		)
+		if new_uid == 0 do continue
+		if root_uid == 0 && parent_uid == 0 do root_uid = new_uid
+		path_uid[path] = new_uid
+		for pi in 0 ..< int(info.property_count) {
+			prop, pok := gui_editor_node_property_at(i, pi)
+			if !pok do continue
+			key := gui_editor_ws(prop.key)
+			if len(key) == 0 do continue
+			raw := gui_editor_ws(prop.value)
+			value := raw
+			if zoom != 1 && gui_editor_property_scales_with_zoom(key) {
+				value = gui_editor_scale_property_value(raw, zoom, context.temp_allocator)
+			}
+			_ = w.scene_doc_set_property(
+				w.instance, EXT.ui_ctx, doc, new_uid,
+				raw_data(key), u32(len(key)),
+				raw_data(value), u32(len(value)),
+			)
+		}
+	}
+
+	if w.scene_doc_connection_count != nil && w.scene_doc_connection != nil &&
+	   w.scene_doc_add_connection != nil {
+		count_conn := int(w.scene_doc_connection_count(
+			w.instance, EXT.ui_ctx, PANEL.doc_handle,
+		))
+		for ci in 0 ..< count_conn {
+			c: CoreUI.UI_Scene_Connection
+			if !w.scene_doc_connection(
+				w.instance, EXT.ui_ctx, PANEL.doc_handle, u32(ci), &c,
+			) {
+				continue
+			}
+			sig := gui_editor_ws(c.signal)
+			from := gui_editor_ws(c.from)
+			to := gui_editor_ws(c.to)
+			method := gui_editor_ws(c.method)
+			_ = w.scene_doc_add_connection(
+				w.instance, EXT.ui_ctx, doc,
+				raw_data(sig), u32(len(sig)),
+				raw_data(from), u32(len(from)),
+				raw_data(to), u32(len(to)),
+				raw_data(method), u32(len(method)),
+			)
+		}
+	}
+	return doc
 }
 
 @(private)
@@ -42,7 +168,16 @@ gui_editor_preview_rebuild :: proc() {
 	w := gw()
 	if w == nil || w.scene_instantiate_into == nil || EXT.ui_ctx == nil do return
 
-	root := w.scene_instantiate_into(w.instance, EXT.ui_ctx, PANEL.doc_handle, PANEL.stage)
+	zoom := gui_editor_zoom()
+	preview_doc := gui_editor_build_preview_doc(zoom)
+	if preview_doc == 0 {
+		gui_editor_set_status("Could not build the scene preview.")
+		return
+	}
+	PANEL.preview_doc = preview_doc
+	PANEL.preview_zoom = zoom
+
+	root := w.scene_instantiate_into(w.instance, EXT.ui_ctx, preview_doc, PANEL.stage)
 	if root == 0 {
 		gui_editor_set_status("Could not instantiate the scene preview.")
 		return
@@ -181,6 +316,7 @@ gui_editor_device_step :: proc() {
 	PANEL.stage_w = preset.w
 	PANEL.stage_h = preset.h
 	PANEL.pan = {0, 0}
+	PANEL.zoom_auto = true
 	if PANEL.doc_handle != 0 && w.scene_doc_set_viewport != nil {
 		_ = w.scene_doc_set_viewport(
 			w.instance, EXT.ui_ctx, PANEL.doc_handle, preset.w, preset.h,
@@ -211,24 +347,47 @@ gui_editor_stage_place :: proc() {
 
 	sw := max(PANEL.stage_w, 1)
 	sh := max(PANEL.stage_h, 1)
-	sx := vrect[0] + (vrect[2] - sw) * 0.5 + PANEL.pan[0]
-	sy := vrect[1] + (vrect[3] - sh) * 0.5 + PANEL.pan[1]
+	zoom := PANEL.zoom
+	if PANEL.zoom_auto {
+		zoom = gui_editor_fit_zoom(vrect[2], vrect[3], sw, sh)
+	} else {
+		if zoom <= 0 do zoom = 1
+		zoom = clamp(zoom, GUI_EDITOR_MIN_ZOOM, GUI_EDITOR_MAX_ZOOM)
+	}
+	PANEL.zoom = zoom
+
+	zw := sw * zoom
+	zh := sh * zoom
+	sx := vrect[0] + (vrect[2] - zw) * 0.5 + PANEL.pan[0]
+	sy := vrect[1] + (vrect[3] - zh) * 0.5 + PANEL.pan[1]
 	PANEL.stage_origin = {sx, sy}
 	PANEL.stage_origin_valid = true
 
 	ox := sx - vrect[0]
 	oy := sy - vrect[1]
-	offsets := [4]f32{ox, oy, ox + sw, oy + sh}
+	offsets := [4]f32{ox, oy, ox + zw, oy + zh}
 	if !PANEL.stage_offsets_valid || offsets != PANEL.stage_offsets_last {
 		gui_set_offsets(PANEL.stage, offsets)
 		PANEL.stage_offsets_last = offsets
 		PANEL.stage_offsets_valid = true
 	}
+	gui_editor_update_zoom_label()
+	if PANEL.ready && PANEL.doc_handle != 0 &&
+	   abs(PANEL.preview_zoom - zoom) > 0.0005 {
+		if PANEL.drag.armed || PANEL.drag.active {
+			gui_editor_drag_cancel_without_restore()
+		}
+		if PANEL.tree_dragging do gui_editor_tree_drag_cancel()
+		gui_editor_preview_rebuild()
+	}
 }
 
 @(private)
 gui_editor_stage_rect :: proc() -> [4]f32 {
-	return [4]f32{PANEL.stage_origin[0], PANEL.stage_origin[1], PANEL.stage_w, PANEL.stage_h}
+	z := gui_editor_zoom()
+	return [4]f32{
+		PANEL.stage_origin[0], PANEL.stage_origin[1], PANEL.stage_w * z, PANEL.stage_h * z,
+	}
 }
 
 @(private)
@@ -318,7 +477,8 @@ gui_editor_node_parent_size :: proc(uid: u64) -> (w, h: f32, ok: bool) {
 	}
 	parent_rect, rect_ok := gui_editor_node_parent_rect(uid)
 	if !rect_ok do return 0, 0, false
-	return parent_rect[2], parent_rect[3], true
+	z := gui_editor_zoom()
+	return parent_rect[2] / z, parent_rect[3] / z, true
 }
 
 @(private)
@@ -430,7 +590,7 @@ gui_editor_drag_gather :: proc(only_uid: u64) -> bool {
 				parent_uid := gui_editor_parent_uid(index, info)
 				append(&drag.items, GUI_Editor_Drag_Item {
 					uid         = uid,
-					offsets     = gui_editor_node_offsets(index),
+					offsets     = gui_editor_screen_offsets(gui_editor_node_offsets(index)),
 					anchors     = gui_editor_node_anchors(index),
 					live        = live,
 					start_rect  = start_rect,
@@ -453,7 +613,7 @@ gui_editor_drag_gather :: proc(only_uid: u64) -> bool {
 			parent_uid := gui_editor_parent_uid(index, info)
 			append(&drag.items, GUI_Editor_Drag_Item {
 				uid         = uid,
-				offsets     = gui_editor_node_offsets(index),
+				offsets     = gui_editor_screen_offsets(gui_editor_node_offsets(index)),
 				anchors     = gui_editor_node_anchors(index),
 				live        = live,
 				start_rect  = start_rect,
@@ -569,8 +729,8 @@ gui_editor_drag_cancel_and_restore :: proc() {
 
 @(private)
 gui_editor_drag_apply_offsets :: proc(item: ^GUI_Editor_Drag_Item, offsets: [4]f32) {
-	offs := offsets
-	text := gui_editor_format_numbers(offs[:], context.temp_allocator)
+	doc_offsets := gui_editor_doc_offsets(offsets)
+	text := gui_editor_format_numbers(doc_offsets[:], context.temp_allocator)
 	_ = gui_editor_doc_set_property(item.uid, GUI_EDITOR_PROP_OFFSETS, text)
 	gui_set_offsets(item.live, offsets)
 }
@@ -668,8 +828,9 @@ gui_editor_drag_update :: proc(x, y: f32) {
 		if move_bottom do offsets[3] += dy
 
 		// Keep a minimum size in the parent's coordinate space.
+		min_node := GUI_EDITOR_MIN_NODE * gui_editor_zoom()
 		base_w := item.parent_rect[2] * (item.anchors[2] - item.anchors[0])
-		min_diff_w := GUI_EDITOR_MIN_NODE - base_w
+		min_diff_w := min_node - base_w
 		if offsets[2] - offsets[0] < min_diff_w {
 			if move_right {
 				offsets[2] = offsets[0] + min_diff_w
@@ -678,7 +839,7 @@ gui_editor_drag_update :: proc(x, y: f32) {
 			}
 		}
 		base_h := item.parent_rect[3] * (item.anchors[3] - item.anchors[1])
-		min_diff_h := GUI_EDITOR_MIN_NODE - base_h
+		min_diff_h := min_node - base_h
 		if offsets[3] - offsets[1] < min_diff_h {
 			if move_bottom {
 				offsets[3] = offsets[1] + min_diff_h
@@ -770,13 +931,74 @@ gui_editor_overlay_paint :: proc "c" (user: rawptr, widget: u64) {
 	if rect, ok := gui_widget_global_rect(widget); ok {
 		origin = {rect[0], rect[1]}
 	}
-	view_w := PANEL.viewport_rect[2]
-	view_h := PANEL.viewport_rect[3]
-	if !PANEL.viewport_rect_valid || view_w <= 0 || view_h <= 0 {
+	vrect := PANEL.viewport_rect
+	has_vrect := PANEL.viewport_rect_valid
+	if !has_vrect || vrect[2] <= 0 || vrect[3] <= 0 {
 		if rect, ok := gui_widget_global_rect(PANEL.viewport); ok {
-			view_w = rect[2]
-			view_h = rect[3]
+			vrect = rect
+			has_vrect = rect[2] > 0 && rect[3] > 0
 		}
+	}
+	if !has_vrect do return
+
+	stage_valid := gui_editor_stage_rect_valid()
+	stage := gui_editor_stage_rect()
+	if stage_valid {
+		// Subtle grid outside the stage and a frame around it.
+		grid_colour := [4]f32{0.15, 0.18, 0.23, 0.75}
+		step := f32(24)
+		x := vrect[0] + step
+		for x < vrect[0] + vrect[2] {
+			if x < stage[0] - 1 || x > stage[0] + stage[2] + 1 {
+				gui_editor_canvas_line(
+					w, widget, origin, {x, vrect[1]}, {x, vrect[1] + vrect[3]}, grid_colour,
+				)
+			} else {
+				if stage[1] > vrect[1] + 1 {
+					gui_editor_canvas_line(
+						w, widget, origin, {x, vrect[1]}, {x, stage[1]}, grid_colour,
+					)
+				}
+				bottom := stage[1] + stage[3]
+				if bottom < vrect[1] + vrect[3] - 1 {
+					gui_editor_canvas_line(
+						w, widget, origin, {x, bottom},
+						{x, vrect[1] + vrect[3]}, grid_colour,
+					)
+				}
+			}
+			x += step
+		}
+		y := vrect[1] + step
+		for y < vrect[1] + vrect[3] {
+			if y < stage[1] - 1 || y > stage[1] + stage[3] + 1 {
+				gui_editor_canvas_line(
+					w, widget, origin, {vrect[0], y}, {vrect[0] + vrect[2], y}, grid_colour,
+				)
+			} else {
+				if stage[0] > vrect[0] + 1 {
+					gui_editor_canvas_line(
+						w, widget, origin, {vrect[0], y}, {stage[0], y}, grid_colour,
+					)
+				}
+				right := stage[0] + stage[2]
+				if right < vrect[0] + vrect[2] - 1 {
+					gui_editor_canvas_line(
+						w, widget, origin, {right, y},
+						{vrect[0] + vrect[2], y}, grid_colour,
+					)
+				}
+			}
+			y += step
+		}
+		gui_editor_canvas_outline(
+			w, widget, origin,
+			{stage[0] - 1, stage[1] - 1, stage[2] + 2, stage[3] + 2},
+			{0.02, 0.03, 0.04, 0.95}, 1,
+		)
+		gui_editor_canvas_outline(
+			w, widget, origin, stage, {0.38, 0.44, 0.55, 0.95}, 1,
+		)
 	}
 
 	// Tree drag target highlight.
@@ -784,6 +1006,16 @@ gui_editor_overlay_paint :: proc "c" (user: rawptr, widget: u64) {
 		if rect, ok := gui_editor_node_global_rect(PANEL.tree_drag_hover_uid); ok {
 			gui_editor_canvas_outline(
 				w, widget, origin, rect, {0.35, 0.92, 0.55, 0.95}, 2,
+			)
+		}
+	}
+
+	// Hover outline for the widget under the pointer.
+	if PANEL.hover_uid != 0 && !gui_editor_selection_has(PANEL.hover_uid) &&
+	   !PANEL.drag.active {
+		if rect, ok := gui_editor_node_global_rect(PANEL.hover_uid); ok {
+			gui_editor_canvas_outline(
+				w, widget, origin, rect, {0.62, 0.74, 0.92, 0.65}, 1,
 			)
 		}
 	}
@@ -827,13 +1059,15 @@ gui_editor_overlay_paint :: proc "c" (user: rawptr, widget: u64) {
 		for i in 0 ..< PANEL.drag.guide_x_count {
 			gx := PANEL.drag.guide_x[i]
 			gui_editor_canvas_line(
-				w, widget, origin, {gx, origin[1]}, {gx, origin[1] + view_h}, guide_colour,
+				w, widget, origin, {gx, vrect[1]},
+				{gx, vrect[1] + vrect[3]}, guide_colour,
 			)
 		}
 		for i in 0 ..< PANEL.drag.guide_y_count {
 			gy := PANEL.drag.guide_y[i]
 			gui_editor_canvas_line(
-				w, widget, origin, {origin[0], gy}, {origin[0] + view_w, gy}, guide_colour,
+				w, widget, origin, {vrect[0], gy},
+				{vrect[0] + vrect[2], gy}, guide_colour,
 			)
 		}
 	}
@@ -851,6 +1085,7 @@ gui_editor_canvas_step :: proc() {
 	has_vrect := PANEL.viewport_rect_valid
 	in_viewport := has_vrect && gui_editor_pointer_in_rect(vrect, ptr.x, ptr.y)
 	pan_changed := false
+	zoom_changed := false
 
 	// Right button: drag pans; a click without movement opens the context menu.
 	if ptr.right_pressed && in_viewport && !PANEL.panning {
@@ -917,14 +1152,26 @@ gui_editor_canvas_step :: proc() {
 		}
 	}
 
-	// Wheel pans the stage while the pointer is over the viewport.
+	// Wheel: Ctrl zooms, otherwise pan the stage while over the viewport.
 	if in_viewport && ptr.wheel != 0 && !PANEL.drag.active {
-		if (ptr.mods & CoreUI.UI_MOD_SHIFT) != 0 {
-			PANEL.pan[0] += ptr.wheel * 36
+		if (ptr.mods & CoreUI.UI_MOD_CTRL) != 0 {
+			z := gui_editor_zoom()
+			if ptr.wheel > 0 {
+				z *= 1.15
+			} else {
+				z /= 1.15
+			}
+			PANEL.zoom = clamp(z, GUI_EDITOR_MIN_ZOOM, GUI_EDITOR_MAX_ZOOM)
+			PANEL.zoom_auto = false
+			zoom_changed = true
 		} else {
-			PANEL.pan[1] += ptr.wheel * 36
+			if (ptr.mods & CoreUI.UI_MOD_SHIFT) != 0 {
+				PANEL.pan[0] += ptr.wheel * 36
+			} else {
+				PANEL.pan[1] += ptr.wheel * 36
+			}
+			pan_changed = true
 		}
-		pan_changed = true
 	}
 
 	// Left press: handles, selection and drag arming.
@@ -998,8 +1245,18 @@ gui_editor_canvas_step :: proc() {
 		}
 	}
 
-	if pan_changed {
+	if zoom_changed {
+		gui_editor_stage_placement_invalidate()
 		gui_editor_stage_place()
+	} else if pan_changed {
+		gui_editor_stage_place()
+	}
+
+	if PANEL.mode == .Design && in_viewport && !PANEL.drag.active && !PANEL.panning {
+		hover := gui_editor_pick_node(ptr.x, ptr.y)
+		if hover != PANEL.hover_uid do PANEL.hover_uid = hover
+	} else if PANEL.hover_uid != 0 {
+		PANEL.hover_uid = 0
 	}
 }
 
@@ -1031,7 +1288,7 @@ gui_editor_align_selection :: proc(action: GUI_Editor_Align_Action) {
 		if live == 0 || !rect_ok || !parent_ok do continue
 		append(&items, GUI_Editor_Drag_Item {
 			uid         = uid,
-			offsets     = gui_editor_node_offsets(index),
+			offsets     = gui_editor_screen_offsets(gui_editor_node_offsets(index)),
 			anchors     = gui_editor_node_anchors(index),
 			live        = live,
 			start_rect  = start_rect,

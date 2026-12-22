@@ -96,6 +96,32 @@ test_snapping :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_fit_zoom_and_property_scaling :: proc(t: ^testing.T) {
+	zoom := gui_editor_fit_zoom(512, 332, 960, 540)
+	want := (512.0 - GUI_EDITOR_VIEWPORT_MARGIN * 2) / 960.0
+	testing.expectf(t, abs(zoom - want) < 0.001, "fit zoom %.4f want %.4f", zoom, want)
+	testing.expect_value(t, gui_editor_fit_zoom(2000, 1200, 960, 540), f32(1))
+	testing.expect_value(t, gui_editor_fit_zoom(0, 0, 960, 540), f32(1))
+	tall := gui_editor_fit_zoom(2000, 300, 960, 540)
+	tall_want := (300.0 - GUI_EDITOR_VIEWPORT_MARGIN * 2) / 540.0
+	testing.expectf(t, abs(tall - tall_want) < 0.001, "fit height %.4f want %.4f", tall, tall_want)
+
+	testing.expect(t, gui_editor_property_scales_with_zoom("offsets"))
+	testing.expect(t, gui_editor_property_scales_with_zoom("font_size"))
+	testing.expect(t, gui_editor_property_scales_with_zoom("shadow_offset"))
+	testing.expect(t, !gui_editor_property_scales_with_zoom("text"))
+	testing.expect(t, !gui_editor_property_scales_with_zoom("microphone"))
+
+	testing.expect_value(
+		t, gui_editor_scale_property_value("{10, 20, 30, 40}", 0.5), "{5, 10, 15, 20}",
+	)
+	testing.expect_value(t, gui_editor_scale_property_value("16", 0.5), "8")
+	testing.expect_value(t, gui_editor_scale_property_value("8", 2), "16")
+	testing.expect_value(t, gui_editor_scale_property_value("stretch", 0.5), "stretch")
+	testing.expect_value(t, gui_editor_scale_property_value("{1, 2}", 1), "{1, 2}")
+}
+
+@(test)
 test_rect_union_and_types :: proc(t: ^testing.T) {
 	a := [4]f32{10, 20, 30, 40}
 	b := [4]f32{50, 5, 10, 10}
