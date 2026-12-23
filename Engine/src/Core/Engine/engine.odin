@@ -125,6 +125,9 @@ init :: proc(app: ^Core.Engine_App_Interface, run_editor: bool) -> bool {
 	if !Core.engine_controller_state_register(&Core.GLOBAL_SERVICE_REGISTRY) {
 		log.warn("[Engine] controller state service registration failed")
 	}
+	if !Core.engine_runtime_terrain_state_register(&Core.GLOBAL_SERVICE_REGISTRY) {
+		log.warn("[Engine] runtime terrain state service registration failed")
+	}
 	Core.engine_quit_providers_init()
 
 	if !engine_runtime_init(context.allocator) || !engine_runtime_register() {

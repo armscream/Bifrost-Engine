@@ -137,6 +137,49 @@ material_graph_bake_reflects_edited_graph_values :: proc(t: ^testing.T) {
 }
 
 @(test)
+material_graph_bake_preview_accepts_terrain_graphs :: proc(t: ^testing.T) {
+	src := Material_Graph_Source {
+		name              = "Terrain Preview",
+		base_color_factor = {0.8, 0.7, 0.6, 1},
+		emissive_factor   = {0, 0, 0},
+		emissive_strength = 1,
+		metallic_factor   = 0.25,
+		roughness_factor  = 0.5,
+	}
+	src.texture_sources[BMAT_SLOT_BASE_COLOR] = "textures/terrain_base.btex"
+	text := material_graph_build_text(src, context.allocator)
+	defer delete(text, context.allocator)
+
+	terrain_kind, kind_changed := strings.replace_all(
+		text, "kind=\"Material\"", "kind=\"Terrain Material\"", context.allocator,
+	)
+	defer if kind_changed do delete(terrain_kind, context.allocator)
+	terrain_out, out_changed := strings.replace_all(
+		terrain_kind, "PBR Material Output", "Terrain Material Output", context.allocator,
+	)
+	defer if out_changed do delete(terrain_out, context.allocator)
+	// Swap the colour multiply for a scene-varying terrain input; the preview
+	// bake approximates it as a constant instead of failing.
+	terrain_node, node_changed := strings.replace_all(
+		terrain_out, "Multiply Colour", "Terrain Slope", context.allocator,
+	)
+	defer if node_changed do delete(terrain_node, context.allocator)
+	bake_text := node_changed ? terrain_node : terrain_out
+
+	strict := material_graph_bake_text(bake_text, "", context.allocator)
+	defer material_graph_bake_destroy(&strict, context.allocator)
+	testing.expect(t, !strict.ok, "the strict bake still rejects terrain graphs")
+
+	preview := material_graph_bake_text(bake_text, "", context.allocator, preview = true)
+	defer material_graph_bake_destroy(&preview, context.allocator)
+	testing.expect(t, preview.ok, preview.message)
+	if !preview.ok do return
+	mg_bake_test_near(t, preview.source.base_color_factor[0], 0.5, "preview base r")
+	mg_bake_test_near(t, preview.source.metallic_factor, 0.25, "preview metallic")
+	mg_bake_test_near(t, preview.source.roughness_factor, 0.5, "preview roughness")
+}
+
+@(test)
 material_graph_bake_rejects_unsupported_node_with_diagnostic :: proc(t: ^testing.T) {
 	src := mg_bake_test_source()
 	text := material_graph_build_text(src, context.allocator)

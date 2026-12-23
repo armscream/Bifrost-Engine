@@ -211,7 +211,7 @@ module_activate :: proc(ctx: ^Core.Lib_Context) -> bool {
 	if CoreEditor.editor_add_tool(
 		EXT.ep,
 		GUI_EDITOR_TOOL_KEY, GUI_EDITOR_TITLE, GUI_EDITOR_TITLE,
-		.Center, true, GUI_EDITOR_MIN_WIDTH,
+		.Center, false, GUI_EDITOR_MIN_WIDTH,
 		gui_editor_build, rawptr(&EXT),
 	) == 0 {
 		log.warn("[BF_GUI_Editor] failed to register the UI Editor panel")

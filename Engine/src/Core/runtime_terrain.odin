@@ -7,6 +7,7 @@ import "core:mem"
 import mth "BF_Math"
 
 RUNTIME_TERRAIN_MATERIALIZE_MAX_CELLS :: u32(2048)
+RUNTIME_TERRAIN_STATE_SERVICE_NAME :: "Core.RuntimeTerrain"
 
 @(private)
 Runtime_Terrain_State :: struct {
@@ -22,8 +23,31 @@ Runtime_Terrain_State :: struct {
 @(private)
 GLOBAL_RUNTIME_TERRAIN: Runtime_Terrain_State
 
+// runtime_terrain_state resolves the host-owned state through the service
+// registry. Module DLLs link their own Core copy, so without this they would
+// read an unmounted local global instead of the host's resident heightfield.
+@(private)
+runtime_terrain_state :: proc() -> ^Runtime_Terrain_State {
+	if svc := service_abi(RUNTIME_TERRAIN_STATE_SERVICE_NAME, Runtime_Terrain_State); svc != nil {
+		return svc
+	}
+	return &GLOBAL_RUNTIME_TERRAIN
+}
+
+// engine_runtime_terrain_state_register publishes the host-owned runtime
+// terrain state before modules load.
+engine_runtime_terrain_state_register :: proc(registry: ^Service_Registry) -> bool {
+	if registry == nil do return false
+	if _, found := service_find(registry, RUNTIME_TERRAIN_STATE_SERVICE_NAME); found do return true
+	_, ok := service_register(registry, {}, Service_Registration {
+		name     = RUNTIME_TERRAIN_STATE_SERVICE_NAME,
+		instance = rawptr(&GLOBAL_RUNTIME_TERRAIN),
+	})
+	return ok
+}
+
 engine_runtime_terrain_release :: proc() {
-	state := &GLOBAL_RUNTIME_TERRAIN
+	state := runtime_terrain_state()
 	if !state.active {
 		if state.heights != nil {
 			delete(state.heights, state.allocator)
@@ -77,7 +101,7 @@ engine_runtime_terrain_mount :: proc() -> bool {
 		raw_data(heights),
 	)
 	collider_ok := result.error == .None && handle != PHYSICS_HEIGHTFIELD_HANDLE_INVALID
-	GLOBAL_RUNTIME_TERRAIN = Runtime_Terrain_State {
+	runtime_terrain_state()^ = Runtime_Terrain_State {
 		handle    = collider_ok ? handle : PHYSICS_HEIGHTFIELD_HANDLE_INVALID,
 		cells     = info.cells,
 		cell_size = info.cell_size,
@@ -98,16 +122,18 @@ engine_runtime_terrain_mount :: proc() -> bool {
 }
 
 engine_runtime_terrain_active :: proc() -> bool {
-	return GLOBAL_RUNTIME_TERRAIN.active && len(GLOBAL_RUNTIME_TERRAIN.heights) > 0
+	state := runtime_terrain_state()
+	return state.active && len(state.heights) > 0
 }
 
 engine_runtime_terrain_collider :: proc() -> Physics_Heightfield_Handle {
-	if !GLOBAL_RUNTIME_TERRAIN.active do return PHYSICS_HEIGHTFIELD_HANDLE_INVALID
-	return GLOBAL_RUNTIME_TERRAIN.handle
+	state := runtime_terrain_state()
+	if !state.active do return PHYSICS_HEIGHTFIELD_HANDLE_INVALID
+	return state.handle
 }
 
 engine_runtime_terrain_height_at :: proc(x, z: f32) -> (height: f32, ok: bool) {
-	state := &GLOBAL_RUNTIME_TERRAIN
+	state := runtime_terrain_state()
 	if !state.active || len(state.heights) == 0 || !(state.cell_size > 0) do return 0, false
 	cells := f32(state.cells)
 	fx := (x - state.origin[0]) / state.cell_size

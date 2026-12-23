@@ -134,6 +134,10 @@ mg_bake_ctx :: struct {
 	scratch: mem.Allocator,
 	depth:   int,
 	err:     string,
+	// Preview mode also accepts terrain material graphs and approximates
+	// scene-varying inputs as constants so the editor can show a representative
+	// material instead of failing the bake.
+	preview: bool,
 }
 
 MG_BAKE_DEPTH_MAX :: 64
@@ -290,6 +294,7 @@ mg_bake_parse :: proc(
 	text: string,
 	scratch: mem.Allocator,
 	out: ^mg_bake_graph,
+	preview := false,
 ) -> string {
 	out.scratch = scratch
 	out.nodes = make([dynamic]mg_bake_node, 0, 32, scratch)
@@ -308,8 +313,11 @@ mg_bake_parse :: proc(
 		if len(line) == 0 || line[0] == '#' do continue
 		switch mg_bake_keyword(line) {
 		case "graph":
-			if kind, ok := mg_bake_attr(line, "kind"); ok && strings.equal_fold(kind, MATERIAL_GRAPH_KIND) {
-				is_material = true
+			if kind, ok := mg_bake_attr(line, "kind"); ok {
+				if strings.equal_fold(kind, MATERIAL_GRAPH_KIND) ||
+				   (preview && strings.equal_fold(kind, TERRAIN_MATERIAL_GRAPH_KIND)) {
+					is_material = true
+				}
 			}
 		case "meta":
 			key, key_ok := mg_bake_attr(line, "key")
@@ -1343,6 +1351,22 @@ mg_bake_eval_output_node :: proc(
 	case "Texture Coordinates", "World Position", "Terrain Height", "Terrain Slope",
 	     "Splat Map", "Panner", "Time", "Two Sided Sign", "Fresnel", "Curvature",
 	     "Distance Fade", "Noise", "Texture Object", "Texture Object Parameter":
+		if ctx.preview {
+			width := mg_bake_type_width(port.type_name)
+			if width <= 0 do width = 1
+			value: f32 = 0.5
+			switch {
+			case strings.equal_fold(node.type_name, "Texture Coordinates"): value = 0
+			case strings.equal_fold(node.type_name, "Panner"):              value = 0
+			case strings.equal_fold(node.type_name, "Time"):                value = 0
+			case strings.equal_fold(node.type_name, "Two Sided Sign"):      value = 1
+			case strings.equal_fold(node.type_name, "Distance Fade"):       value = 1
+			case strings.equal_fold(node.type_name, "Texture Object"),
+			     strings.equal_fold(node.type_name, "Texture Object Parameter"):
+				value = 0
+			}
+			return mg_bake_make_const(value, width), true
+		}
 		if len(ctx.err) == 0 {
 			ctx.err = fmt.aprintf(
 				"The node %q depends on scene-varying or object data and cannot be baked into a flat PBR material.",
@@ -1712,6 +1736,7 @@ material_graph_bake_text :: proc(
 	text: string,
 	fallback_name := "",
 	allocator := context.allocator,
+	preview := false,
 ) -> (bake: Material_Graph_Bake) {
 	arena: virtual.Arena
 	if err := virtual.arena_init_growing(&arena); err != nil {
@@ -1722,21 +1747,24 @@ material_graph_bake_text :: proc(
 	scratch := virtual.arena_allocator(&arena)
 
 	graph: mg_bake_graph
-	if parse_err := mg_bake_parse(text, scratch, &graph); len(parse_err) > 0 {
+	if parse_err := mg_bake_parse(text, scratch, &graph, preview); len(parse_err) > 0 {
 		bake.message = strings.clone(parse_err, allocator)
 		return
 	}
-	ctx := mg_bake_ctx{graph = &graph, scratch = scratch}
+	ctx := mg_bake_ctx{graph = &graph, scratch = scratch, preview = preview}
 
 	output: ^mg_bake_node
 	for &node in graph.nodes {
-		if strings.equal_fold(node.type_name, MATERIAL_GRAPH_OUTPUT_TYPE) {
+		if strings.equal_fold(node.type_name, MATERIAL_GRAPH_OUTPUT_TYPE) ||
+		   (preview && strings.equal_fold(node.type_name, TERRAIN_MATERIAL_GRAPH_OUTPUT_TYPE)) {
 			output = &node
 			break
 		}
 	}
 	if output == nil {
-		bake.message = strings.clone("The graph has no PBR Material Output node.", allocator)
+		message := "The graph has no PBR Material Output node."
+		if preview do message = "The graph has no Material Output node."
+		bake.message = strings.clone(message, allocator)
 		return
 	}
 	attributes := mg_bake_attribute_source(&graph, output)

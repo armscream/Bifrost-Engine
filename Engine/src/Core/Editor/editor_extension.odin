@@ -6,13 +6,15 @@ import UI "../UI"
 import Core ".."
 
 EDITOR_EXTENSION_POINT_SERVICE_NAME :: "BF_Editor.ExtensionPoint"
-EDITOR_EXTENSION_POINT_VERSION      :: u32(36)
+EDITOR_EXTENSION_POINT_VERSION      :: u32(37)
 
 // Tab host keys with special meaning in Editor_Tab_Ref. Any other host key
 // names a tool tab host published through register_tool_tab_host.
 EDITOR_TAB_HOST_VIEWPORT  :: ""
 EDITOR_TAB_HOST_INSPECTOR :: "inspector"
 EDITOR_TAB_HOST_BAND      :: "@band"
+EDITOR_TAB_HOST_LEFT      :: "@left"
+EDITOR_PREVIEW_TOOL_KEY   :: "anim_preview"
 
 @(private)
 editor_extension_point :: proc() -> ^Editor_Extension_Point {
@@ -157,6 +159,30 @@ Editor_Cancel_Action :: proc "c" (user: rawptr)
 // the Delete hotkey fires. Returning true consumes the deletion because the
 // extension removed its own selected authoring object.
 Editor_Delete_Handler :: proc "c" (user: rawptr) -> bool
+
+EDITOR_PREVIEW_PRIMITIVE_SPHERE   :: u32(0)
+EDITOR_PREVIEW_PRIMITIVE_CUBE     :: u32(1)
+EDITOR_PREVIEW_PRIMITIVE_PLANE    :: u32(2)
+EDITOR_PREVIEW_PRIMITIVE_CYLINDER :: u32(3)
+EDITOR_PREVIEW_PRIMITIVE_COUNT    :: u32(4)
+
+// Editor_Preview_Material is the material description a graph provider hands to
+// the shared Preview panel. Texture sources are borrowed until the next poll.
+Editor_Preview_Material :: struct {
+	revision:           u64,
+	base_color_factor:  [4]f32,
+	emissive_factor:    [3]f32,
+	emissive_strength:  f32,
+	metallic_factor:    f32,
+	roughness_factor:   f32,
+	occlusion_strength: f32,
+	transparent:        bool,
+	texture_sources:    [6]Editor_String,
+}
+
+// Editor_Preview_Provider returns true when its panel currently owns the
+// Preview panel and fills `out` with the material to show.
+Editor_Preview_Provider :: proc "c" (user: rawptr, out: ^Editor_Preview_Material) -> bool
 
 // Editor_Editor_Step is an editor-driven per-frame callback. BF_Editor calls
 // every registered step at the start of its UiStep in registration order, before
@@ -628,4 +654,27 @@ Editor_Extension_Point :: struct {
 		user: rawptr,
 		handler: Editor_Delete_Handler,
 	) -> bool,
+
+	// set_preview_provider registers a material preview provider (v37). The
+	// Preview panel polls providers in registration order and shows the first
+	// active material. Passing a nil provider removes the user's entry.
+	set_preview_provider: proc "c" (
+		instance: rawptr,
+		user: rawptr,
+		provider: Editor_Preview_Provider,
+	) -> bool,
+	// preview_material polls the registered providers for the active material.
+	preview_material: proc "c" (
+		instance: rawptr,
+		out: ^Editor_Preview_Material,
+	) -> bool,
+	// material_preview_texture renders a material on a preview primitive and
+	// returns a CoreUI texture id owned by the caller (destroy via the UI
+	// widget service). Primitive 0 is a sphere.
+	material_preview_texture: proc "c" (
+		instance: rawptr,
+		material: ^Editor_Preview_Material,
+		primitive: u32,
+		size: u32,
+	) -> u32,
 }

@@ -57,18 +57,14 @@ make_shell :: proc(
 	return
 }
 
-Graph_Canvas_Opts :: struct {
-	canvas_min_w:    f32,
-	inspector_min_w: f32,
-	inspector_max_w: f32,
-}
-
+// make_canvas builds the graph canvas that fills the tool panel. The node
+// inspector is docked separately in the Inspector host through make_inspector.
 make_canvas :: proc(
 	gui: ^CGUI.GUI,
 	root: CGUI.Widget_ID,
-	area_name, canvas_name, inspector_name: string,
-	opts: Graph_Canvas_Opts,
-) -> (graph, inspector: CGUI.Widget_ID) {
+	area_name, canvas_name: string,
+	canvas_min_w: f32,
+) -> CGUI.Widget_ID {
 	area := CGUI.Make_HBox(gui, root, CGUI.Box_Opts {
 		Base_Opts = CGUI.Base_Opts {
 			name          = area_name,
@@ -79,10 +75,10 @@ make_canvas :: proc(
 			clip_contents = .On,
 		},
 	})
-	graph = CGUI.Make_Node_Graph(gui, area, CGUI.Node_Graph_Opts {
+	return CGUI.Make_Node_Graph(gui, area, CGUI.Node_Graph_Opts {
 		Base_Opts = CGUI.Base_Opts {
 			name          = canvas_name,
-			min_size      = {opts.canvas_min_w, 0},
+			min_size      = {canvas_min_w, 0},
 			size_flags_h  = {.Fill, .Expand},
 			size_flags_v  = {.Fill, .Expand},
 			shrink_weight = 1,
@@ -92,12 +88,21 @@ make_canvas :: proc(
 		grid_size  = 20,
 		grid_major = 4,
 	})
-	inspector = CGUI.Make_Node_Graph_Inspector(gui, area, CGUI.Node_Graph_Inspector_Opts {
+}
+
+// make_inspector builds a node graph inspector inside a docked tab page.
+make_inspector :: proc(
+	gui: ^CGUI.GUI,
+	page: u64,
+	name: string,
+	graph: CGUI.Widget_ID,
+) -> CGUI.Widget_ID {
+	return CGUI.Make_Node_Graph_Inspector(gui, unpack_widget(page), CGUI.Node_Graph_Inspector_Opts {
 		Base_Opts = CGUI.Base_Opts {
-			name          = inspector_name,
-			min_size      = {opts.inspector_min_w, 0},
-			max_size      = {opts.inspector_max_w, 0},
-			size_flags_h  = {.Fill},
+			name          = name,
+			anchors       = {0, 0, 1, 1},
+			offsets       = {0, 0, 0, 0},
+			size_flags_h  = {.Fill, .Expand},
 			size_flags_v  = {.Fill, .Expand},
 			shrink_weight = 1,
 			use_theme     = true,
@@ -107,7 +112,6 @@ make_canvas :: proc(
 		show_header = true,
 		show_tabs   = true,
 	})
-	return
 }
 
 status_label :: proc(

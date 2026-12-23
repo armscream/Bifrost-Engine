@@ -17,6 +17,8 @@ import "core:strings"
 
 MATERIAL_GRAPH_KIND :: "Material"
 MATERIAL_GRAPH_OUTPUT_TYPE :: "PBR Material Output"
+TERRAIN_MATERIAL_GRAPH_KIND :: "Terrain Material"
+TERRAIN_MATERIAL_GRAPH_OUTPUT_TYPE :: "Terrain Material Output"
 MATERIAL_GRAPH_DIR :: "graphs/materials"
 MATERIAL_GRAPH_EXTENSION :: ".bgraph"
 
