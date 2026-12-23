@@ -149,6 +149,27 @@ test_editor_job_gates_consumer_and_resets :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_editor_job_worker_signals_completion :: proc(t: ^testing.T) {
+	state: Job_Test_State
+	service := job_test_service(&state)
+
+	job: Editor_Job
+	testing.expect(t, editor_job_init(&job, &service, "Test.Consumer"), "init succeeds")
+	defer editor_job_destroy(&job)
+
+	payload := Job_Test_Payload{}
+	sync.atomic_store(&payload.release, true)
+	testing.expect(t, editor_job_start(&job, job_test_blocking_proc, &payload), "job starts")
+	testing.expect(t, job_test_wait_done(&job), "job finishes")
+	for _ in 0 ..< 2000 {
+		if state.signals > 0 do break
+		time.sleep(time.Millisecond)
+	}
+	testing.expect(t, state.signals > 0, "worker releases the scheduler gate without waiting for a pre-frame hook")
+	testing.expect(t, editor_job_consume(&job), "consume reports the completion")
+}
+
+@(test)
 test_editor_job_cancel_reaches_worker :: proc(t: ^testing.T) {
 	state: Job_Test_State
 	service := job_test_service(&state)

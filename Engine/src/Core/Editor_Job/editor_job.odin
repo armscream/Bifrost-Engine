@@ -164,8 +164,13 @@ editor_job_reap :: proc(job: ^Editor_Job) {
 editor_job_worker :: proc(job: ^Editor_Job) {
 	context = runtime.default_context()
 	defer {
-		sync.atomic_store(&job.done, true)
 		sync.atomic_store(&job.running, false)
+		sync.atomic_store(&job.done, true)
+		// Wake the consumer gate from the worker: waiting for the next pre-frame
+		// hook deadlocks the frame that armed the external dependency.
+		if job.service != nil && job.handle != Core.EXTERNAL_NODE_HANDLE_INVALID {
+			job.service.external_signal(job.service, job.handle)
+		}
 	}
 	if job.run != nil do job.run(job.user, job)
 }
