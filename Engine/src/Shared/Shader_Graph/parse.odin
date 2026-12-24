@@ -356,6 +356,7 @@ expr_source :: proc(e: ^Expr) -> string {
 	case .World_Pos: return "world"
 	case .Normal: return "normal"
 	case .Time: return "time"
+	case .Wind: return "wind()"
 	case .Terrain_Height: return "terrain_height"
 	case .Terrain_Slope: return "terrain_slope"
 	case .Texture_Sample: return "texture()"
@@ -422,6 +423,8 @@ ident_expr :: proc(p: ^Parser, name: string) -> ^Expr {
 		return input(b, .Normal)
 	case "time", "bf_time", "_time", "t":
 		return input(b, .Time)
+	case "wind", "world_wind", "bf_wind", "bf_world_wind":
+		return input(b, .Wind)
 	case "terrain_height", "height":
 		return input(b, .Terrain_Height)
 	case "terrain_slope", "slope":

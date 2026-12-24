@@ -81,6 +81,8 @@ Op :: enum u8 {
 	UV,
 	World_Pos,
 	Time,
+	// Macro wind vector at the shaded world position (vec3, metres/second).
+	Wind,
 	Normal,
 	Terrain_Height,
 	Terrain_Slope,
@@ -478,7 +480,7 @@ op_result_type :: proc(op: Op, a, b2, c: ^Expr) -> Value_Type {
 		return .Vec4
 	case .UV:
 		return .Vec2
-	case .World_Pos, .Normal, .Cross, .Variation_Normal, .Triplanar_Normal:
+	case .World_Pos, .Normal, .Cross, .Variation_Normal, .Triplanar_Normal, .Wind:
 		return .Vec3
 	case .Normalize:
 		if a != nil do return a.type

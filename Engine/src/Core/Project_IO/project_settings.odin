@@ -419,6 +419,7 @@ renderer_settings_inline_into :: proc(doc: ^ts.Document, r: Core.Renderer_Settin
 	ts.inline_table_init(&t)
 	ts.it_add_int(&t, "Window_Width", int(r.Window_Width))
 	ts.it_add_int(&t, "Window_Height", int(r.Window_Height))
+	ts.it_add_string(&t, "quality_preset", Core.quality_preset_name(r.quality_preset))
 	ts.it_add_float(&t, "render_scale", f64(r.render_scale))
 	ts.it_add_float(&t, "lod_bias", f64(r.lod_bias))
 	ts.it_add_int(&t, "shadow_pcf_taps", int(r.shadow_pcf_taps))
@@ -481,6 +482,7 @@ renderer_settings_inline_into :: proc(doc: ^ts.Document, r: Core.Renderer_Settin
 	ts.it_add_int(&t, "particle_budget", int(r.particle_budget))
 	ts.it_add_int(&t, "particle_quality", int(r.particle_quality))
 	ts.it_add_float(&t, "terrain_view_distance", f64(r.terrain_view_distance))
+	ts.it_add_float(&t, "terrain_view_distance_chunks", f64(r.terrain_view_distance_chunks))
 	ts.it_add_float(&t, "terrain_lod_subdivide", f64(r.terrain_lod_subdivide))
 	ts.it_add_float(&t, "terrain_chunk_cells", f64(r.terrain_chunk_cells))
 	ts.it_add_int(&t, "terrain_tile_base_step", int(r.terrain_tile_base_step))
@@ -537,9 +539,10 @@ anti_aliasing_mode_name :: proc(mode: Core.Anti_Aliasing_Mode) -> string {
 @(private)
 ambient_occlusion_mode_name :: proc(mode: Core.Ambient_Occlusion_Mode) -> string {
 	switch mode {
-	case .Off:  return "Off"
-	case .SSAO: return "SSAO"
-	case .GTAO: return "GTAO"
+	case .Off:    return "Off"
+	case .SSAO:   return "SSAO"
+	case .GTAO:   return "GTAO"
+	case .Cortao: return "Cortao"
 	}
 	return "Off"
 }

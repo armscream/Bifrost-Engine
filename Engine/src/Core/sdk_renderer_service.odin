@@ -275,6 +275,13 @@ Renderer_Service_ABI :: struct {
 	// visible on existing mesh instances without reloading the model. Appended so
 	// the ABI is never reordered.
 	reload_material: proc(path: [^]u8, len: u32) -> bool,
+	// Per-map atmosphere and volumetric fog look. Appended so older ABI offsets
+	// stay valid; the map service mirrors the authored .bmap sections through
+	// these setters on load.
+	atmosphere_settings:        proc(out: ^Atmosphere_Settings),
+	set_atmosphere_settings:    proc(settings: ^Atmosphere_Settings),
+	volumetric_fog_settings:    proc(out: ^Volumetric_Fog_Settings),
+	set_volumetric_fog_settings: proc(settings: ^Volumetric_Fog_Settings),
 }
 
 @(private)
@@ -573,6 +580,34 @@ engine_renderer_set_post_settings :: proc(settings: ^Renderer_Post_Settings) -> 
 	svc := renderer_service()
 	if svc == nil || svc.set_post_settings == nil do return false
 	svc.set_post_settings(settings)
+	return true
+}
+
+engine_renderer_atmosphere_settings :: proc(out: ^Atmosphere_Settings) -> bool {
+	svc := renderer_service()
+	if svc == nil || svc.atmosphere_settings == nil do return false
+	svc.atmosphere_settings(out)
+	return true
+}
+
+engine_renderer_set_atmosphere_settings :: proc(settings: ^Atmosphere_Settings) -> bool {
+	svc := renderer_service()
+	if svc == nil || svc.set_atmosphere_settings == nil do return false
+	svc.set_atmosphere_settings(settings)
+	return true
+}
+
+engine_renderer_volumetric_fog_settings :: proc(out: ^Volumetric_Fog_Settings) -> bool {
+	svc := renderer_service()
+	if svc == nil || svc.volumetric_fog_settings == nil do return false
+	svc.volumetric_fog_settings(out)
+	return true
+}
+
+engine_renderer_set_volumetric_fog_settings :: proc(settings: ^Volumetric_Fog_Settings) -> bool {
+	svc := renderer_service()
+	if svc == nil || svc.set_volumetric_fog_settings == nil do return false
+	svc.set_volumetric_fog_settings(settings)
 	return true
 }
 

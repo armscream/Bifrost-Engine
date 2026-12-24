@@ -123,6 +123,7 @@ gen_impl :: proc(
 	case .World_Pos: return "v_world"
 	case .Normal:    return "v_normal"
 	case .Time:      return "bf_time"
+	case .Wind:      return "bf_world_wind(v_world)"
 	case .Terrain_Height: return "v_world.y"
 	case .Terrain_Slope:  return "(1.0 - v_normal.y)"
 	case .Texture_Sample:
@@ -812,6 +813,7 @@ emit_fragment :: proc(m: ^Material, allocator := context.allocator) -> string {
 	fmt.sbprintln(&out, "layout(location = 0) out vec4 out_colour;")
 	fmt.sbprintln(&out, "layout(location = 1) out vec4 out_temperature;")
 	fmt.sbprintln(&out, "uniform float bf_time;")
+	fmt.sbprintln(&out, "vec3 bf_world_wind(vec3 world) { return vec3(0.0); }")
 
 	if m != nil {
 		for _, i in m.samplers {
@@ -945,6 +947,9 @@ emit_terrain_prologue :: proc(
 	fmt.sbprintln(out, "    TerrainDecalListBuffer decal_list;")
 	fmt.sbprintln(out, "    uvec2 pad3;")
 	fmt.sbprintln(out, "    vec4 decal_list_info;") // x = textured decal count
+	fmt.sbprintln(out, "    vec4 lighting;")
+	fmt.sbprintln(out, "    vec4 sky_ambient;")
+	fmt.sbprintln(out, "    vec4 wind_time;")
 	fmt.sbprintln(out, "};")
 	fmt.sbprintln(out, "layout(push_constant) uniform PushConstants {")
 	fmt.sbprintln(out, "    TerrainRootBuffer terrain;")
@@ -956,6 +961,21 @@ emit_terrain_prologue :: proc(
 	fmt.sbprintln(out, "    vec4 material0;") // xyz base colour, w grid spacing
 	fmt.sbprintln(out, "    vec4 material1;") // x grid strength, yzw sun direction
 	fmt.sbprintln(out, "} pc;")
+	// Wind/clock helpers must follow the push-constant declaration: GLSL requires
+	// `pc` to be declared before any function body reads it.
+	fmt.sbprintln(out, "vec3 bf_world_wind(vec3 world) {")
+	fmt.sbprintln(out, "    vec2 w = pc.terrain.wind_time.xy;")
+	fmt.sbprintln(out, "    if (dot(w, w) < 1e-8) return vec3(0.0);")
+	fmt.sbprintln(out, "    vec2 cell = floor(world.xz / 128.0);")
+	fmt.sbprintln(out, "    float h = fract(sin(cell.x * 12.9898 + cell.y * 78.233) * 43758.5453);")
+	fmt.sbprintln(out, "    float h2 = fract(sin(cell.x * 39.3467 + cell.y * 11.135) * 24634.6345);")
+	fmt.sbprintln(out, "    float ang = atan(w.y, w.x) + (h - 0.5) * 0.6;")
+	fmt.sbprintln(out, "    float sp = length(w) * (0.75 + 0.5 * h2);")
+	fmt.sbprintln(out, "    return vec3(cos(ang) * sp, 0.0, sin(ang) * sp);")
+	fmt.sbprintln(out, "}")
+	// Time node in terrain material graphs reads the per-frame animation clock
+	// forwarded through the root header (there is no uniform buffer on this path).
+	fmt.sbprintln(out, "#define bf_time (pc.terrain.wind_time.z)")
 	emit_terrain_decal_helpers(out)
 	emit_terrain_splat_helpers(out)
 
@@ -1287,6 +1307,11 @@ emit_terrain_fragment :: proc(m: ^Material, allocator := context.allocator) -> s
 	fmt.sbprintln(&out, "    vec3 bf_L = pc.material1.yzw;")
 	fmt.sbprintln(&out, "    float bf_light_scale = uintBitsToFloat(pc.pad2.y);")
 	fmt.sbprintln(&out, "    if (!(bf_light_scale > 0.0)) bf_light_scale = 1.0;")
+	// Resolved key-light radiance from the terrain root header (procedural
+	// time-of-day sun or the HDRI key). Falls back to the scalar light scale
+	// when a caller has not populated the header.
+	fmt.sbprintln(&out, "    vec3 bf_light_colour = pc.terrain.lighting.rgb;")
+	fmt.sbprintln(&out, "    if (dot(bf_light_colour, bf_light_colour) < 1e-6) bf_light_colour = vec3(bf_light_scale);")
 	fmt.sbprintln(&out, "    float bf_L_len = length(bf_L);")
 	fmt.sbprintln(&out, "    bf_L = bf_L_len > 1e-5 ? bf_L / bf_L_len : vec3(0.0, 1.0, 0.0);")
 	fmt.sbprintln(&out, "    vec3 bf_V = normalize(bf_eye - v_world);")
@@ -1315,10 +1340,11 @@ emit_terrain_fragment :: proc(m: ^Material, allocator := context.allocator) -> s
 	fmt.sbprintln(&out, "    vec3 bf_F0 = mix(vec3(0.04), bf_base, bf_metallic);")
 	fmt.sbprintln(&out, "    vec3 bf_F = bf_F0 + (1.0 - bf_F0) * pow(1.0 - max(dot(bf_H, bf_V), 0.0), 5.0);")
 	fmt.sbprintln(&out, "    vec3 bf_spec = (bf_D * bf_G) * bf_F / (4.0 * bf_ndl * bf_ndv + 1e-4) * bf_ndl;")
-	fmt.sbprintln(&out, "    bf_spec *= bf_specular * 2.0 * bf_light_scale;")
+	fmt.sbprintln(&out, "    bf_spec *= bf_specular * 2.0 * bf_light_colour;")
 
-	fmt.sbprintln(&out, "    vec3 bf_diffuse = bf_base * (1.0 - bf_metallic) * bf_ndl * bf_ao * bf_light_scale;")
-	fmt.sbprintln(&out, "    vec3 bf_ambient = bf_base * bf_ao * 0.12 * bf_light_scale;")
+	fmt.sbprintln(&out, "    vec3 bf_diffuse = bf_base * (1.0 - bf_metallic) * bf_ndl * bf_ao * bf_light_colour;")
+	fmt.sbprintln(&out, "    vec3 bf_ambient = bf_base * bf_ao * 0.12 * bf_light_colour;")
+	fmt.sbprintln(&out, "    if (pc.terrain.sky_ambient.w > 0.5) bf_ambient = bf_base * bf_ao * pc.terrain.sky_ambient.rgb;")
 	fmt.sbprintln(&out, "    vec3 bf_colour = bf_diffuse + bf_spec + bf_ambient + bf_emissive;")
 	fmt.sbprintln(&out, "    if (bf_dbg == 19u && pc.terrain.splat_info.z > 0.0) {")
 	fmt.sbprintln(&out, "        float bf_sid = bf_splat_id(v_world.xz);")

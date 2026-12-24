@@ -53,11 +53,72 @@ TERRAIN_QUALITY_DEFAULT_CHUNK_EDGE :: f32(64.0)
 // and environment lighting out.
 AMBIENT_LIGHT_DEFAULT :: f32(1.0)
 
+// Quality_Preset is the hardware-aware quality tier. Auto resolves from the
+// device profile (integrated/low devices select Low; discrete devices keep the
+// authored project settings). Low/Medium/High/Epic are explicit tiers.
+Quality_Preset :: enum u8 {
+	Auto,
+	Low,
+	Medium,
+	High,
+	Epic,
+	Custom,
+}
+
+// quality_preset_name is the TOML/debug spelling of a quality tier.
+quality_preset_name :: proc(preset: Quality_Preset) -> string {
+	switch preset {
+	case .Auto:   return "Auto"
+	case .Low:    return "Low"
+	case .Medium: return "Medium"
+	case .High:   return "High"
+	case .Epic:   return "Epic"
+	case .Custom: return "Custom"
+	}
+	return "Auto"
+}
+
+// quality_preset_from_string parses the menu/env names accepted by
+// BF_GPU_PRESET and project tooling. Unknown names return .Auto.
+quality_preset_from_string :: proc(name: string) -> Quality_Preset {
+	switch name {
+	case "low", "Low":       return .Low
+	case "medium", "Medium": return .Medium
+	case "high", "High":     return .High
+	case "epic", "Epic":     return .Epic
+	case "custom", "Custom": return .Custom
+	case:                     return .Auto
+	}
+}
+
+// TERRAIN_VIEW_DISTANCE_CHUNKS_DEFAULT is the fallback authored view distance in
+// world chunks (80 * 64 m = 5120 m) when a project authored none.
+TERRAIN_VIEW_DISTANCE_CHUNKS_DEFAULT :: f32(80.0)
+
+// terrain_view_distance_fraction maps a quality tier onto the authored terrain
+// view distance. Fractions are applied in chunk units by the terrain renderer.
+terrain_view_distance_fraction :: proc(preset: Quality_Preset) -> f32 {
+	switch preset {
+	case .Low:    return 0.35
+	case .Medium: return 0.60
+	case .High:   return 1.0
+	case .Epic:   return 1.5
+	case .Auto, .Custom:
+	}
+	return 1.0
+}
+
 // Graphics_Settings is the user-facing graphics configuration: the knobs a
 // game's options menu exposes. The renderer mirrors it into
 // GPU_Runtime_Settings and applies it through the renderer service. Fields
 // that need a renderer restart say so in their comment.
 Graphics_Settings :: struct {
+	// Hardware-aware quality tier. Auto resolves to Low on integrated/low-end
+	// devices and preserves authored settings on discrete GPUs.
+	quality_preset:        Quality_Preset,
+	// Effective preset after Auto resolution (informational).
+	quality_preset_resolved: Quality_Preset,
+
 	// --- PRESENTATION ---
 	// Internal render resolution as a fraction of the swapchain extent
 	// (0.25 .. 1.0). The composite upscales to the full swapchain size.
@@ -140,6 +201,10 @@ Graphics_Settings :: struct {
 	// distance; 0 disables the distance cull. The terrain view distance is the
 	// single view-distance authority: fog and shadow distance derive from it too.
 	terrain_quality:      Terrain_Quality,
+	// Authored terrain view distance in world chunks. Quality presets scale this
+	// by terrain_view_distance_fraction; terrain_view_distance is the effective
+	// metres the renderer consumes.
+	terrain_view_distance_chunks: f32,
 	terrain_view_distance: f32,
 	// Mesh detail: the effective quadtree subdivide ratio. Below
 	// TERRAIN_LOD_SUBDIVIDE_REFERENCE the renderer coarsens the near mesh by whole
@@ -233,15 +298,16 @@ terrain_lod_base_level :: proc(subdivide: f32) -> u32 {
 }
 
 // graphics_settings_set_terrain_quality maps a preset to the terrain view
-// distance and LOD bias. `chunk_edge` (metres) converts the preset's chunk-unit
-// view distance so it stays independent of `cell_size`. The terrain view distance
-// is the single view-distance authority: fog and shadow distance derive from it
-// too. Camera far planes and the spatial streaming radius remain authored project
-// values and should be kept at or beyond it. .Custom leaves the fields untouched.
+// distance and LOD bias. View distance is authored and applied in world chunks
+// (`chunk_edge` metres per chunk); each preset scales the authored chunk count by
+// its quality fraction. The terrain view distance is the single view-distance
+// authority: fog and shadow distance derive from it too. .Custom leaves the
+// fields untouched.
 graphics_settings_set_terrain_quality :: proc(
 	settings: ^Graphics_Settings,
 	quality: Terrain_Quality,
 	chunk_edge: f32 = 0,
+	base_chunks: f32 = 0,
 ) {
 	if settings == nil do return
 	settings.terrain_quality = quality
@@ -253,27 +319,32 @@ graphics_settings_set_terrain_quality :: proc(
 	settings.terrain_lod_bias = graphics_settings_terrain_lod_bias(quality)
 
 	edge := chunk_edge > 0 ? chunk_edge : TERRAIN_QUALITY_DEFAULT_CHUNK_EDGE
-	view_chunks: f32
+	base := base_chunks > 0 ? base_chunks : settings.terrain_view_distance_chunks
+	if base <= 0 && chunk_edge > 0 && settings.terrain_view_distance > 0 {
+		base = settings.terrain_view_distance / chunk_edge
+	}
+	if base <= 0 do base = TERRAIN_VIEW_DISTANCE_CHUNKS_DEFAULT
+	settings.terrain_view_distance_chunks = base
+
+	fraction: f32
 	switch quality {
-	case .Inherit:
-		view_chunks = 0
-	case .Off:
-		view_chunks = 0
+	case .Inherit, .Off:
+		fraction = 0
 	case .Low:
-		view_chunks = 4
+		fraction = 0.35
 	case .Medium:
-		view_chunks = 6
+		fraction = 0.60
 	case .High:
-		view_chunks = 16
+		fraction = 1.0
 	case .Custom:
 		return
 	}
 
-	settings.terrain_view_distance = view_chunks * edge
+	settings.terrain_view_distance = base * fraction * edge
 
 	// Single view-distance authority: when terrain is drawn to a view distance,
 	// the shadow far plane must not stop short of it or the edge shows as a void.
-	if view_chunks > 0 {
+	if settings.terrain_view_distance > 0 {
 		if settings.shadow_max_distance <= 0 || settings.shadow_max_distance > settings.terrain_view_distance {
 			settings.shadow_max_distance = settings.terrain_view_distance
 		}

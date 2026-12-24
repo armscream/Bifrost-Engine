@@ -607,6 +607,14 @@ Map_DB_Service_ABI :: struct {
 	// passing nil clears it back to the prototype surface.
 	terrain_material:     proc(out: ^Map_DB_Terrain_Material) -> bool,
 	set_terrain_material: proc(material: ^Map_DB_Terrain_Material) -> bool,
+
+	// Per-map atmosphere (section 20) and volumetric fog (section 21).
+	// getters return false when the map has no authored override; setters store
+	// one (nil clears) and apply it to the renderer.
+	atmosphere_settings:        proc(out: ^Atmosphere_Settings) -> bool,
+	set_atmosphere_settings:    proc(settings: ^Atmosphere_Settings) -> bool,
+	volumetric_fog_settings:    proc(out: ^Volumetric_Fog_Settings) -> bool,
+	set_volumetric_fog_settings: proc(settings: ^Volumetric_Fog_Settings) -> bool,
 }
 
 // map_db_service resolves the BF_MapDB.Service handle from the
@@ -905,6 +913,34 @@ engine_mapdb_set_terrain_material :: proc(material: ^Map_DB_Terrain_Material) ->
 	svc := map_db_service()
 	if svc == nil || svc.set_terrain_material == nil do return false
 	return svc.set_terrain_material(material)
+}
+
+// engine_mapdb_atmosphere_settings reads the loaded document's per-map
+// atmosphere override. False means the map uses the engine defaults.
+engine_mapdb_atmosphere_settings :: proc(out: ^Atmosphere_Settings) -> bool {
+	svc := map_db_service()
+	if svc == nil || svc.atmosphere_settings == nil do return false
+	return svc.atmosphere_settings(out)
+}
+
+// engine_mapdb_set_atmosphere_settings stores and applies the map atmosphere.
+// Passing nil clears the override so the map falls back to the defaults.
+engine_mapdb_set_atmosphere_settings :: proc(settings: ^Atmosphere_Settings) -> bool {
+	svc := map_db_service()
+	if svc == nil || svc.set_atmosphere_settings == nil do return false
+	return svc.set_atmosphere_settings(settings)
+}
+
+engine_mapdb_volumetric_fog_settings :: proc(out: ^Volumetric_Fog_Settings) -> bool {
+	svc := map_db_service()
+	if svc == nil || svc.volumetric_fog_settings == nil do return false
+	return svc.volumetric_fog_settings(out)
+}
+
+engine_mapdb_set_volumetric_fog_settings :: proc(settings: ^Volumetric_Fog_Settings) -> bool {
+	svc := map_db_service()
+	if svc == nil || svc.set_volumetric_fog_settings == nil do return false
+	return svc.set_volumetric_fog_settings(settings)
 }
 
 //* DOCUMENT MUTATION (DP1)

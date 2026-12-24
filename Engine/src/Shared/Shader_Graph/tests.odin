@@ -57,6 +57,35 @@ test_emit_terrain_fragment_matches_pipeline_interface :: proc(t: ^testing.T) {
 	testing.expect(t, !strings.contains(glsl, "uniform sampler2D"))
 }
 
+// Generated terrain surfaces share the renderer's resolved key light, sky
+// ambient and macro wind field (plus the animation clock) through the root
+// header rather than a per-frame uniform buffer.
+@(test)
+test_emit_terrain_fragment_lighting_and_wind :: proc(t: ^testing.T) {
+	b: Builder
+	builder_init(&b)
+	defer builder_destroy(&b)
+
+	m := Material {
+		bucket  = {domain = .Terrain, material_class = .Opaque, cull = .None},
+		surface = {base_colour = input(&b, .Wind)},
+	}
+	glsl := emit_terrain_fragment(&m)
+	defer delete(glsl)
+
+	testing.expect(t, strings.contains(glsl, "vec3 bf_world_wind(vec3 world)"))
+	testing.expect(t, strings.contains(glsl, "bf_world_wind(v_world)"))
+	testing.expect(t, strings.contains(glsl, "vec3 bf_light_colour = pc.terrain.lighting.rgb"))
+	testing.expect(t, strings.contains(glsl, "pc.terrain.sky_ambient"))
+	testing.expect(t, strings.contains(glsl, "#define bf_time (pc.terrain.wind_time.z)"))
+	// Emitted helpers read `pc`, so the push constant block must precede them.
+	pc_at := strings.index(glsl, "layout(push_constant) uniform PushConstants {")
+	wind_at := strings.index(glsl, "vec3 bf_world_wind(vec3 world)")
+	time_at := strings.index(glsl, "#define bf_time (pc.terrain.wind_time.z)")
+	testing.expect(t, pc_at >= 0 && wind_at > pc_at, "bf_world_wind must follow the push-constant block")
+	testing.expect(t, time_at > pc_at, "bf_time must follow the push-constant block")
+}
+
 
 // A graph terrain material must sample the same micro-decal normal-depth layer as
 // the static surface, so footprints/tracks show with either pipeline.

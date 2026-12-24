@@ -5,6 +5,8 @@ Renderer_Settings :: struct {
 	Window_Width:  u32,
 	Window_Height: u32,
 
+	quality_preset: Quality_Preset,
+
 	render_scale: f32,
 
 	lod_bias: f32,
@@ -70,6 +72,9 @@ Renderer_Settings :: struct {
 	particle_budget:   u32,
 	particle_quality:  u32,
 
+	// Authored terrain view distance in world chunks (0 derives from the legacy
+	// metre value using the project's chunk edge). Quality tiers scale this.
+	terrain_view_distance_chunks: f32,
 	terrain_view_distance: f32,
 	terrain_lod_subdivide: f32,
 	terrain_chunk_cells: f32,
@@ -165,6 +170,7 @@ project_settings_from_lib :: proc(lib_ctx: ^Lib_Context) -> ^Project_Settings {
 DEFAULT_RENDERER_SETTINGS := Renderer_Settings {
 	Window_Width  = 1280,
 	Window_Height = 720,
+	quality_preset = .Auto,
 	render_scale = 1.0,
 	lod_bias = 0.0,
 	shadow_pcf_taps = 4,
@@ -182,8 +188,8 @@ DEFAULT_RENDERER_SETTINGS := Renderer_Settings {
 	frame_rate_limit = 0,
 	environment_hdr = "",
 	ambient_light  = AMBIENT_LIGHT_DEFAULT,
-	exposure_mode  = .Environment,
-	exposure_ev    = 2.0,
+	exposure_mode  = .Manual,
+	exposure_ev    = 0.75,
 	tonemap        = .Aces,
 	bloom          = true,
 	bloom_strength = 0.30,
@@ -217,6 +223,7 @@ DEFAULT_RENDERER_SETTINGS := Renderer_Settings {
 	particle_budget   = 4096,
 	particle_quality  = 1,
 	terrain_view_distance = 5120.0,
+	terrain_view_distance_chunks = 0.0,
 	terrain_lod_subdivide = 0.5,
 	terrain_chunk_cells    = 0,
 	terrain_tile_base_step = 2,

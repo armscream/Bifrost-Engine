@@ -1,4 +1,4 @@
-graph version=1 kind="Terrain Material" zoom=0.46152163 pan=21.429417,50.942585 grid=1 grid_size=20 grid_major=4 snap=0
+graph version=1 kind="Terrain Material" zoom=0.83106184 pan=78.0893,-50.841377 grid=1 grid_size=20 grid_major=4 snap=0
 meta key="atlas" value="1"
 meta key="virtual" value="1"
 kind name="Terrain Material" description="Terrain material dataflow" execution=0 allowed=""
@@ -40,6 +40,7 @@ type name="Constant2Vector" category="Constants" description="A constant two-cha
 type name="Constant3Vector" category="Constants" description="A constant three-channel vector" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
 type name="Constant4Vector" category="Constants" description="A constant four-channel vector" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
 type name="Time" category="Constants" description="Seconds since startup" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="World Wind" category="Constants" description="Map macro wind vector at this world position (m/s)" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
 type name="Two Sided Sign" category="Constants" description="+1 on front faces, -1 on back faces" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
 type name="Scalar Parameter" category="Parameters" description="A named scalar parameter (baked on apply)" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
 type name="Vector Parameter" category="Parameters" description="A named vector parameter (baked on apply)" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""

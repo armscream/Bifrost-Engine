@@ -189,11 +189,14 @@ Anti_Aliasing_Mode :: enum u8 {
 
 // Ambient_Occlusion_Mode selects the post-chain AO source. SSAO is the legacy
 // half-res hemisphere kernel; GTAO is the horizon-based pass with an
-// edge-aware denoise. Off leaves the AO target untouched.
+// edge-aware denoise; Cortao is the high-quality circular-occluder AO path
+// (full-res, spatial filter, no temporal reprojection). Off leaves the AO
+// target untouched.
 Ambient_Occlusion_Mode :: enum u8 {
 	Off,
 	SSAO,
 	GTAO,
+	Cortao,
 }
 
 // Renderer_Post_Settings is the post-processing chain configuration. The
@@ -425,6 +428,112 @@ renderer_post_settings_from_settings :: proc(r: Renderer_Settings) -> Renderer_P
 	}
 }
 
+// Atmosphere_Mode selects the sky background source. HDRI keeps the baked
+// environment cube; Hybrid keeps it and layers the procedural clouds/aerial
+// perspective; Procedural renders the full Hillaire LUT atmosphere.
+Atmosphere_Mode :: enum u8 {
+	HDRI,
+	Hybrid,
+	Procedural,
+}
+
+// Cloud_Type selects the procedural shape/lighting family for one cloud deck
+// layer. All types are evaluated in the same sky shader (no shader variants).
+Cloud_Type :: enum u8 {
+	Cumulus,      // billowing, high-contrast puffs
+	Stratus,      // flat, stretched, soft overcast sheet
+	Cirrus,       // high, wispy, heavily sheared streaks
+	Altocumulus,  // small packed cells / mackerel sky
+}
+
+// Cloud_Layer_Settings is one configurable level (low / medium / high) of the
+// FBM cloud deck. `speed` multiplies the map's macro wind speed; `scale` is the
+// noise frequency relative to the layer altitude.
+Cloud_Layer_Settings :: struct {
+	coverage: f32,
+	density:  f32,
+	altitude: f32,
+	speed:    f32,
+	scale:    f32,
+	kind:     Cloud_Type,
+}
+
+// Atmosphere_Settings is the per-map sky/atmosphere look. Kept out of
+// project.toml so every map can own its artistic direction.
+Atmosphere_Settings :: struct {
+	mode:              Atmosphere_Mode,
+	rayleigh:          f32,
+	mie:               f32,
+	ozone:             f32,
+	haze:              f32,
+	sun_intensity:     f32,
+	// Solar time in hours [0,24). Only drives the sun when mode == .Procedural;
+	// HDRI/Hybrid keep the environment map's baked sun.
+	time_of_day:       f32,
+	// Rotation of the solar arc around +Y, radians.
+	sun_azimuth:       f32,
+	ground_albedo:     f32,
+	cloud_time_offset: f32,
+	// Low, medium and high cloud levels (each independently configurable).
+	cloud_layers:      [3]Cloud_Layer_Settings,
+	// Macro wind vector shared by every chunk. Direction in radians around +Y
+	// (0 = +X), speed in metres per second. Drives cloud drift and the material
+	// / animation wind field.
+	wind_direction:    f32,
+	wind_speed:        f32,
+}
+
+atmosphere_settings_default :: proc() -> Atmosphere_Settings {
+	return Atmosphere_Settings {
+		// New maps and legacy maps without an atmosphere section get the
+		// procedural Hillaire sky at a calibrated mid-morning sun.
+		mode              = .Procedural,
+		rayleigh          = 1.0,
+		mie               = 0.5,
+		ozone             = 1.0,
+		haze              = 0.0,
+		sun_intensity     = 1.0,
+		time_of_day       = 10.0,
+		sun_azimuth       = 0.55,
+		ground_albedo     = 0.12,
+		cloud_time_offset = 0.0,
+		cloud_layers      = {
+			{coverage = 0.36, density = 0.55, altitude = 2600.0, speed = 1.0,  scale = 1.0,  kind = .Cumulus},
+			{coverage = 0.18, density = 0.30, altitude = 5200.0, speed = 1.25, scale = 0.85, kind = .Altocumulus},
+			{coverage = 0.14, density = 0.22, altitude = 8600.0, speed = 1.6,  scale = 0.72, kind = .Cirrus},
+		},
+		wind_direction    = 0.6,
+		wind_speed        = 12.0,
+	}
+}
+
+// Volumetric_Fog_Settings is the per-map froxel fog configuration layered on
+// top of the post-chain height fog values (density/falloff/colour/anisotropy).
+Volumetric_Fog_Settings :: struct {
+	enabled:          bool,
+	density_scale:    f32,
+	sun_scatter_scale: f32,
+	filter_strength:  f32,
+	height_fog_blend: f32,
+}
+
+volumetric_fog_settings_default :: proc() -> Volumetric_Fog_Settings {
+	return Volumetric_Fog_Settings {
+		enabled           = true,
+		density_scale     = 1.0,
+		sun_scatter_scale = 1.0,
+		filter_strength   = 1.0,
+		height_fog_blend  = 0.0,
+	}
+}
+
+// Fixed little-endian records for the additive per-map sections.
+// Atmosphere grew from 48 bytes (legacy cloud_coverage/density/altitude/speed)
+// to 112 bytes with time-of-day, macro wind and three cloud layers.
+ATMOSPHERE_SETTINGS_SERIALIZED_SIZE :: 112
+ATMOSPHERE_SETTINGS_LEGACY_SIZE :: 48
+VOLUMETRIC_FOG_SETTINGS_SERIALIZED_SIZE :: 20
+
 // LEVEL_POST_SETTINGS_SERIALIZED_SIZE is the fixed little-endian record used by
 // the .bmap POST section and the .blevel sidecar. Encoding is explicit so the
 // layout is independent of struct padding and enum widths.
@@ -540,6 +649,99 @@ level_post_settings_decode :: proc(data: []u8) -> (settings: Level_Post_Settings
 	for i in 0 ..< len(settings.color_tint) do settings.color_tint[i] = post_codec_r_f32(data, &pos)
 	settings.vignette_intensity = post_codec_r_f32(data, &pos)
 	settings.vignette_radius = post_codec_r_f32(data, &pos)
+	return settings, true
+}
+
+atmosphere_settings_encode :: proc(settings: Atmosphere_Settings) -> [ATMOSPHERE_SETTINGS_SERIALIZED_SIZE]u8 {
+	out: [ATMOSPHERE_SETTINGS_SERIALIZED_SIZE]u8
+	pos := 0
+	post_codec_w_u8(out[:], &pos, u8(settings.mode))
+	post_codec_w_f32(out[:], &pos, settings.rayleigh)
+	post_codec_w_f32(out[:], &pos, settings.mie)
+	post_codec_w_f32(out[:], &pos, settings.ozone)
+	post_codec_w_f32(out[:], &pos, settings.haze)
+	post_codec_w_f32(out[:], &pos, settings.sun_intensity)
+	post_codec_w_f32(out[:], &pos, settings.time_of_day)
+	post_codec_w_f32(out[:], &pos, settings.sun_azimuth)
+	post_codec_w_f32(out[:], &pos, settings.ground_albedo)
+	post_codec_w_f32(out[:], &pos, settings.cloud_time_offset)
+	post_codec_w_f32(out[:], &pos, settings.wind_direction)
+	post_codec_w_f32(out[:], &pos, settings.wind_speed)
+	for layer in settings.cloud_layers {
+		post_codec_w_u8(out[:], &pos, u8(layer.kind))
+		post_codec_w_f32(out[:], &pos, layer.coverage)
+		post_codec_w_f32(out[:], &pos, layer.density)
+		post_codec_w_f32(out[:], &pos, layer.altitude)
+		post_codec_w_f32(out[:], &pos, layer.speed)
+		post_codec_w_f32(out[:], &pos, layer.scale)
+	}
+	return out
+}
+
+atmosphere_settings_decode :: proc(data: []u8) -> (settings: Atmosphere_Settings, ok: bool) {
+	if len(data) >= ATMOSPHERE_SETTINGS_SERIALIZED_SIZE {
+		pos := 0
+		settings.mode = Atmosphere_Mode(post_codec_r_u8(data, &pos))
+		settings.rayleigh = post_codec_r_f32(data, &pos)
+		settings.mie = post_codec_r_f32(data, &pos)
+		settings.ozone = post_codec_r_f32(data, &pos)
+		settings.haze = post_codec_r_f32(data, &pos)
+		settings.sun_intensity = post_codec_r_f32(data, &pos)
+		settings.time_of_day = post_codec_r_f32(data, &pos)
+		settings.sun_azimuth = post_codec_r_f32(data, &pos)
+		settings.ground_albedo = post_codec_r_f32(data, &pos)
+		settings.cloud_time_offset = post_codec_r_f32(data, &pos)
+		settings.wind_direction = post_codec_r_f32(data, &pos)
+		settings.wind_speed = post_codec_r_f32(data, &pos)
+		for i in 0 ..< 3 {
+			layer := &settings.cloud_layers[i]
+			layer.kind = Cloud_Type(post_codec_r_u8(data, &pos))
+			layer.coverage = post_codec_r_f32(data, &pos)
+			layer.density = post_codec_r_f32(data, &pos)
+			layer.altitude = post_codec_r_f32(data, &pos)
+			layer.speed = post_codec_r_f32(data, &pos)
+			layer.scale = post_codec_r_f32(data, &pos)
+		}
+		return settings, true
+	}
+	if len(data) != ATMOSPHERE_SETTINGS_LEGACY_SIZE do return {}, false
+	// Legacy 48-byte record: single cloud deck maps onto the low layer.
+	settings = atmosphere_settings_default()
+	pos := 0
+	settings.mode = Atmosphere_Mode(post_codec_r_u8(data, &pos))
+	settings.rayleigh = post_codec_r_f32(data, &pos)
+	settings.mie = post_codec_r_f32(data, &pos)
+	settings.ozone = post_codec_r_f32(data, &pos)
+	settings.haze = post_codec_r_f32(data, &pos)
+	settings.sun_intensity = post_codec_r_f32(data, &pos)
+	settings.cloud_layers[0].coverage = post_codec_r_f32(data, &pos)
+	settings.cloud_layers[0].density = post_codec_r_f32(data, &pos)
+	settings.cloud_layers[0].altitude = post_codec_r_f32(data, &pos)
+	settings.ground_albedo = post_codec_r_f32(data, &pos)
+	settings.cloud_layers[0].speed = post_codec_r_f32(data, &pos)
+	settings.cloud_time_offset = post_codec_r_f32(data, &pos)
+	return settings, true
+}
+
+volumetric_fog_settings_encode :: proc(settings: Volumetric_Fog_Settings) -> [VOLUMETRIC_FOG_SETTINGS_SERIALIZED_SIZE]u8 {
+	out: [VOLUMETRIC_FOG_SETTINGS_SERIALIZED_SIZE]u8
+	pos := 0
+	post_codec_w_u8(out[:], &pos, settings.enabled ? 1 : 0)
+	post_codec_w_f32(out[:], &pos, settings.density_scale)
+	post_codec_w_f32(out[:], &pos, settings.sun_scatter_scale)
+	post_codec_w_f32(out[:], &pos, settings.filter_strength)
+	post_codec_w_f32(out[:], &pos, settings.height_fog_blend)
+	return out
+}
+
+volumetric_fog_settings_decode :: proc(data: []u8) -> (settings: Volumetric_Fog_Settings, ok: bool) {
+	if len(data) < VOLUMETRIC_FOG_SETTINGS_SERIALIZED_SIZE do return {}, false
+	pos := 0
+	settings.enabled = post_codec_r_u8(data, &pos) != 0
+	settings.density_scale = post_codec_r_f32(data, &pos)
+	settings.sun_scatter_scale = post_codec_r_f32(data, &pos)
+	settings.filter_strength = post_codec_r_f32(data, &pos)
+	settings.height_fog_blend = post_codec_r_f32(data, &pos)
 	return settings, true
 }
 

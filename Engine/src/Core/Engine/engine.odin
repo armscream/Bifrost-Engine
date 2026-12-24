@@ -119,6 +119,9 @@ init :: proc(app: ^Core.Engine_App_Interface, run_editor: bool) -> bool {
 	if !Core.engine_map_state_register(&Core.GLOBAL_SERVICE_REGISTRY) {
 		log.warn("[Engine] map state service registration failed")
 	}
+	if !Core.engine_anim_event_state_register(&Core.GLOBAL_SERVICE_REGISTRY) {
+		log.warn("[Engine] animation event state service registration failed")
+	}
 	if !Core.engine_camera_state_register(&Core.GLOBAL_SERVICE_REGISTRY) {
 		log.warn("[Engine] camera state service registration failed")
 	}
@@ -476,6 +479,7 @@ destroy :: proc() -> bool {
 
 	log.info("[Engine] destroy registries")
 	Core.event_registry_destroy(&Core.GLOBAL_EVENT_REGISTRY)
+	Core.engine_anim_event_state_destroy()
 	Core.resource_registry_destroy(&Core.GLOBAL_RESOURCE_REGISTRY)
 	Core.service_registry_destroy(&Core.GLOBAL_SERVICE_REGISTRY)
 
