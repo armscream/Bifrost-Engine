@@ -140,6 +140,20 @@ atmosphere_sky_ambient :: proc(sun_dir: [3]f32, settings: Atmosphere_Settings) -
 	return {col[0] * k, col[1] * k, col[2] * k}
 }
 
+// atmosphere_cloud_attenuation is the fraction of direct sunlight and sky
+// ambient that survives the procedural cloud deck. Clear skies stay near 1;
+// dense overcast coverage reduces both so the ground stops reading as sunlit.
+atmosphere_cloud_attenuation :: proc(settings: Atmosphere_Settings) -> f32 {
+	total := f32(0)
+	for i in 0 ..< 3 {
+		layer := settings.cloud_layers[i]
+		total += clamp(layer.coverage, 0.0, 1.0) * clamp(layer.density, 0.0, 2.0) * (1.0 - 0.18 * f32(i))
+	}
+	t := clamp((total - 0.25) / 0.75, 0.0, 1.0)
+	overcast := t * t * (3.0 - 2.0 * t)
+	return 1.0 - 0.65 * overcast
+}
+
 // atmosphere_wind_vector is the map's macro wind vector (world XZ, no Y),
 // metres per second.
 atmosphere_wind_vector :: proc(settings: Atmosphere_Settings) -> [3]f32 {

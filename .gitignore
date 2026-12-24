@@ -29,5 +29,10 @@ Project/config/editor.toml.tmp
 *.jpg
 *.exr
 *.delta
+*.webp
+*.dll
+*.lib
+*.out
+*.mp4
 
 Project/import_bistro_backup

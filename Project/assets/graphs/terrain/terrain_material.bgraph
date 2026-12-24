@@ -134,23 +134,12 @@ config node=3 key="POM Depth" kind=Float value=0.04 read_only=0
 config node=3 key="Triplanar" kind=Bool value=0 read_only=0
 config node=3 key="Alpha Cutoff" kind=Float value=0.5 read_only=0
 config node=3 key="Shading Model" kind=String value="Default Lit" read_only=0
-node id=4 type="Texture Sampler" kind=normal input_type="" output_type="" title="Texture Sampler" short="Texture Sampler" pos=240.57779,276.64896 size=0,0 collapsed=0
-port node=4 id=1 name="UV" direction=Input port_kind=data type="vec2" capacity=1 visible=1 tooltip="" default_kind=Vec2 default=0,0
-port node=4 id=2 name="X" direction=Input port_kind=data type="float" capacity=1 component_of=1 component=0 visible=1 tooltip=""
-port node=4 id=3 name="Y" direction=Input port_kind=data type="float" capacity=1 component_of=1 component=1 visible=1 tooltip=""
-port node=4 id=4 name="Scale" direction=Input port_kind=data type="float" capacity=1 visible=1 tooltip="" default_kind=Float default=1
-port node=4 id=5 name="RGB" direction=Output port_kind=data type="vec3" capacity=-1 visible=1 components_expanded=1 tooltip=""
-port node=4 id=6 name="X" direction=Output port_kind=data type="float" capacity=1 component_of=5 component=0 visible=1 tooltip=""
-port node=4 id=7 name="Y" direction=Output port_kind=data type="float" capacity=1 component_of=5 component=1 visible=1 tooltip=""
-port node=4 id=8 name="Z" direction=Output port_kind=data type="float" capacity=1 component_of=5 component=2 visible=1 tooltip=""
-port node=4 id=9 name="A" direction=Output port_kind=data type="float" capacity=-1 colour=0.6,0.6,0.6,1 visible=1 tooltip=""
-config node=4 key="Texture" kind=String value="textures\\farm_soil_disp_2k.btex" read_only=0
-config node=4 key="virtual" kind=Bool value=1 read_only=1
+
 node id=5 type="" kind=reroute input_type="" output_type="" title="" short="" pos=130.30548,275.14273 size=20,20 collapsed=0
 port node=5 id=1 name="Reroute" direction=Both port_kind=data type="" capacity=-1 visible=1 tooltip=""
 wire id=1 from_node=5 from_port=1 to_node=2 to_port=1
 wire id=2 from_node=2 from_port=5 to_node=3 to_port=1
-wire id=3 from_node=5 from_port=1 to_node=4 to_port=1
+
 wire id=4 from_node=2 from_port=9 to_node=3 to_port=6
-wire id=5 from_node=4 from_port=6 to_node=3 to_port=14
+
 wire id=6 from_node=1 from_port=1 to_node=5 to_port=1

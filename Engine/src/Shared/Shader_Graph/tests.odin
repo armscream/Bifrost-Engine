@@ -75,8 +75,9 @@ test_emit_terrain_fragment_lighting_and_wind :: proc(t: ^testing.T) {
 
 	testing.expect(t, strings.contains(glsl, "vec3 bf_world_wind(vec3 world)"))
 	testing.expect(t, strings.contains(glsl, "bf_world_wind(v_world)"))
-	testing.expect(t, strings.contains(glsl, "vec3 bf_light_colour = pc.terrain.lighting.rgb"))
-	testing.expect(t, strings.contains(glsl, "pc.terrain.sky_ambient"))
+	testing.expect(t, strings.contains(glsl, "bf_terrain_direct(bf_ctx, bf_scb, v_world"))
+	testing.expect(t, strings.contains(glsl, "bf_terrain_ambient_diffuse(bf_ctx"))
+	testing.expect(t, strings.contains(glsl, "#include \"Includes/Common/TerrainLighting.glsl\""))
 	testing.expect(t, strings.contains(glsl, "#define bf_time (pc.terrain.wind_time.z)"))
 	// Emitted helpers read `pc`, so the push constant block must precede them.
 	pc_at := strings.index(glsl, "layout(push_constant) uniform PushConstants {")
@@ -127,7 +128,7 @@ test_emit_terrain_fragment_applies_emissive_and_guards_normals :: proc(t: ^testi
 
 	testing.expectf(t, strings.contains(glsl, "bf_emissive = vec3(0.1"), "glsl:\n%s", glsl)
 	testing.expect(t, strings.contains(glsl, "vec3 bf_N"))
-	testing.expect(t, strings.contains(glsl, "bf_ndl"))
+	testing.expect(t, strings.contains(glsl, "bf_terrain_direct(bf_ctx"))
 	testing.expect(t, strings.contains(glsl, "bf_V = normalize"))
 }
 
@@ -155,8 +156,7 @@ test_emit_terrain_fragment_uses_bindless_samplers :: proc(t: ^testing.T) {
 	defer delete(glsl)
 
 	testing.expectf(t, strings.contains(glsl, "bf_texture(uint("), "glsl:\n%s", glsl)
-	testing.expect(t, strings.contains(glsl, "uniform texture2D bfTextures[]"))
-	testing.expect(t, strings.contains(glsl, "uniform sampler bfSamplers[]"))
+	testing.expect(t, strings.contains(glsl, "#include \"Includes/Common/TerrainLighting.glsl\""))
 	testing.expect(t, !strings.contains(glsl, "uniform sampler2D bf_sampler"))
 }
 
