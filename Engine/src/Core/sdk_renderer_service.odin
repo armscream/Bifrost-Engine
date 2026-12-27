@@ -282,6 +282,10 @@ Renderer_Service_ABI :: struct {
 	set_atmosphere_settings:    proc(settings: ^Atmosphere_Settings),
 	volumetric_fog_settings:    proc(out: ^Volumetric_Fog_Settings),
 	set_volumetric_fog_settings: proc(settings: ^Volumetric_Fog_Settings),
+	// Per-map climate drivers the renderer conditions the day weather and
+	// solar arc on. Appended so older ABI offsets stay valid.
+	climate_settings:           proc(out: ^Climate_Settings),
+	set_climate_settings:       proc(settings: ^Climate_Settings),
 }
 
 @(private)
@@ -608,6 +612,20 @@ engine_renderer_set_volumetric_fog_settings :: proc(settings: ^Volumetric_Fog_Se
 	svc := renderer_service()
 	if svc == nil || svc.set_volumetric_fog_settings == nil do return false
 	svc.set_volumetric_fog_settings(settings)
+	return true
+}
+
+engine_renderer_climate_settings :: proc(out: ^Climate_Settings) -> bool {
+	svc := renderer_service()
+	if svc == nil || svc.climate_settings == nil do return false
+	svc.climate_settings(out)
+	return true
+}
+
+engine_renderer_set_climate_settings :: proc(settings: ^Climate_Settings) -> bool {
+	svc := renderer_service()
+	if svc == nil || svc.set_climate_settings == nil do return false
+	svc.set_climate_settings(settings)
 	return true
 }
 

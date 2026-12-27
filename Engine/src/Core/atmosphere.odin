@@ -34,23 +34,51 @@ ATMO_BETA_HAZE :: [3]f32{18.0e-6, 18.0e-6, 18.0e-6}
 @(private = "file")
 ATMO_BETA_OZONE :: [3]f32{0.975e-6, 2.8215e-6, 0.1275e-6}
 
-// atmosphere_sun_direction places the sun on a tilted arc from the map's
-// time_of_day (hours [0,24]; horizon at 06:00 / 18:00, noon at 12:00) with
-// sun_azimuth rotating the whole arc around +Y. Returns a direction toward the
-// sun (world space, unit length; y < 0 at night).
-atmosphere_sun_direction :: proc(settings: Atmosphere_Settings) -> [3]f32 {
+CLIMATE_AXIAL_TILT_RAD :: f32(0.4091051767) // 23.44 degrees
+
+// climate_solar_declination maps the season axis to the sun's declination:
+// Spring rises 0..+tilt, Summer +tilt..0, Autumn 0..-tilt, Winter -tilt..0.
+@(private = "file")
+climate_solar_declination :: proc(climate: Climate_Settings) -> f32 {
+	season_idx := int(climate.season)
+	if season_idx < 0 || season_idx >= CLIMATE_SEASON_COUNT do season_idx = int(Climate_Season.Summer)
+	angle := (f32(season_idx) + clamp(climate.season_phase, 0.0, 1.0)) * (f32(math.PI) * 0.5)
+	return CLIMATE_AXIAL_TILT_RAD * math.sin(angle)
+}
+
+// atmosphere_sun_direction places the sun with solar geometry for the map's
+// latitude, season and time_of_day: declination comes from the season axis,
+// the hour angle from solar time (12:00 is solar noon), and elevation from
+// latitude. sun_azimuth offsets the solar azimuth as an artistic rotation
+// around +Y. Returns a unit direction toward the sun (world space; y < 0 at
+// night).
+atmosphere_sun_direction :: proc(settings: Atmosphere_Settings, climate: Climate_Settings) -> [3]f32 {
 	tod := settings.time_of_day
 	for tod < 0 do tod += 24.0
 	for tod >= 24 do tod -= 24.0
-	phase := (tod - 6.0) / 12.0 * f32(math.PI)
-	elevation := math.sin(phase) * 1.05
-	azimuth := settings.sun_azimuth + (tod - 12.0) / 12.0 * f32(math.PI)
-	ce := math.cos(elevation)
-	return {
-		ce * math.cos(azimuth),
-		math.sin(elevation),
-		ce * math.sin(azimuth),
-	}
+
+	lat := clamp(climate.latitude_deg, -90.0, 90.0) * (f32(math.PI) / 180.0)
+	decl := climate_solar_declination(climate)
+	hour_angle := (tod - 12.0) * (f32(math.PI) / 12.0)
+
+	sin_lat := math.sin(lat)
+	cos_lat := math.cos(lat)
+	sin_dec := math.sin(decl)
+	cos_dec := math.cos(decl)
+	cos_h := math.cos(hour_angle)
+
+	// Equatorial horizontal components: east toward the morning sun, north
+	// toward the celestial pole. The vertical axis is the sine of elevation.
+	up := sin_lat * sin_dec + cos_lat * cos_dec * cos_h
+	east := -cos_dec * math.sin(hour_angle)
+	north := sin_dec * cos_lat - cos_dec * sin_lat * cos_h
+
+	cs := math.cos(settings.sun_azimuth)
+	sn := math.sin(settings.sun_azimuth)
+	dir := [3]f32{east * cs - north * sn, up, east * sn + north * cs}
+	l := math.sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2])
+	if l > 1e-5 do return {dir[0] / l, dir[1] / l, dir[2] / l}
+	return {0, 1, 0}
 }
 
 @(private = "file")
@@ -110,6 +138,7 @@ atmosphere_sun_transmittance :: proc(dir: [3]f32, settings: Atmosphere_Settings)
 // applied to the radiance like the existing renderer convention.
 atmosphere_resolve_sun :: proc(
 	settings: Atmosphere_Settings,
+	climate: Climate_Settings,
 	sky_mode: Atmosphere_Mode,
 	env_dir, env_radiance: [3]f32,
 	ambient: f32,
@@ -117,7 +146,7 @@ atmosphere_resolve_sun :: proc(
 	dir = env_dir
 	radiance = env_radiance
 	if sky_mode == .Procedural {
-		dir = atmosphere_sun_direction(settings)
+		dir = atmosphere_sun_direction(settings, climate)
 		tr := atmosphere_sun_transmittance(dir, settings)
 		scale := ATMOSPHERE_SUN_KEY_LUMINANCE * max(settings.sun_intensity, 0.0)
 		radiance = {tr[0] * scale, tr[1] * scale, tr[2] * scale}
@@ -196,6 +225,67 @@ atmosphere_wind_at :: proc(settings: Atmosphere_Settings, position: [3]f32) -> [
 	return {math.cos(angle) * speed, 0.0, math.sin(angle) * speed}
 }
 
+// CPU mirror of Includes/Common/Wind.glsl: the same stateless temporal gust
+// train shared by foliage and clouds, on top of the 128 m cell mean wind.
+@(private = "file")
+weather_wind_hash1 :: proc(n: i32) -> f32 {
+	x := transmute(u32)n
+	x *= 1597334677
+	x ~= x >> 16
+	x *= 0x7feb352d
+	x ~= x >> 15
+	x *= 0x846ca68b
+	x ~= x >> 16
+	return f32(x & 0xFFFF) / 65535.0
+}
+
+@(private = "file")
+weather_wind_noise1 :: proc(x: f32, seed: i32) -> f32 {
+	fl := math.floor(x)
+	i := i32(fl)
+	f := x - fl
+	u := f * f * f * (f * (f * 6.0 - 15.0) + 10.0)
+	a := weather_wind_hash1(i + seed)
+	b := weather_wind_hash1(i + 1 + seed)
+	return a + (b - a) * u
+}
+
+@(private = "file")
+weather_wind_smoother01 :: proc(t_in: f32) -> f32 {
+	t := clamp(t_in, 0.0, 1.0)
+	return t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+}
+
+// weather_wind_at returns the shared wind vector (world XZ, metres/second,
+// y = 0) at a world position and deterministic time.
+weather_wind_at :: proc(settings: Atmosphere_Settings, position: [3]f32, time: f32) -> [3]f32 {
+	base := atmosphere_wind_at(settings, position)
+	speed := math.sqrt(base[0] * base[0] + base[2] * base[2])
+	if speed < 0.02 do return {}
+	macro := max(settings.wind_speed, 0.1)
+	field_gust := clamp(speed / macro, 0.4, 1.6)
+
+	energy := clamp(speed / 10.0, 0.08, 2.6)
+	coherence := weather_smoothstep(0.5, 1.4, 0.5 * energy)
+	gust_time := time * math.pow(max(energy / 0.6, 1.0), 0.6)
+
+	gust_seed := transmute(i32)position[0] ~ transmute(i32)position[2]
+	slow := weather_wind_noise1(gust_time * 0.35, gust_seed)
+	fast := weather_wind_noise1(gust_time * 1.9, gust_seed + 1009)
+	slot_coord := gust_time * 0.6 + slow * 0.5
+	slot_index := math.floor(slot_coord)
+	slot_phase := slot_coord - slot_index
+	slot_rand := weather_wind_hash1(i32(slot_index) + gust_seed + 211)
+	slot_amp := 0.2 + 0.8 * slot_rand
+	attack := weather_wind_smoother01(slot_phase / 0.10)
+	release := 1.0 - weather_wind_smoother01((slot_phase - 0.10) / 0.08)
+	pulse := attack * release * slot_amp
+	temporal := 0.75 + 0.30 * slow + 0.95 * pulse * (0.6 + 0.4 * fast) + 0.12 * (fast - 0.5)
+	floor_gust := 0.25 + 0.5 * coherence
+	gust := max(field_gust * temporal, floor_gust)
+	return {base[0] * gust, 0.0, base[2] * gust}
+}
+
 // Precip_Type is the dominant precipitation a sampled day carries. Dust is
 // wind-lifted sand/dust rather than precipitation but shares the driver.
 Precip_Type :: enum u8 {
@@ -204,6 +294,23 @@ Precip_Type :: enum u8 {
 	Snow,
 	Sleet,
 	Dust,
+}
+
+// Weather flags uploaded into Gpu_Frame_Global_Context.weather_flags.
+WEATHER_FLAG_PRECIP_ACTIVE :: u32(1)
+WEATHER_FLAG_DUST_ACTIVE :: u32(2)
+WEATHER_FLAG_STORM :: u32(4)
+WEATHER_FLAG_OVERCAST :: u32(8)
+
+// Normalised thermal G-buffer domain shared with Common/Weather.glsl.
+WEATHER_THERMAL_MIN_C :: f32(-40.0)
+WEATHER_THERMAL_MAX_C :: f32(55.0)
+
+weather_temperature_c_to_norm :: proc(temp_c: f32) -> f32 {
+	return clamp(
+		(temp_c - WEATHER_THERMAL_MIN_C) / (WEATHER_THERMAL_MAX_C - WEATHER_THERMAL_MIN_C),
+		0.0, 1.0,
+	)
 }
 
 // Day_Weather is the deterministic daily weather sample derived from

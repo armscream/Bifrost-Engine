@@ -7,6 +7,7 @@
 
 package Core
 
+import "core:math"
 import "core:testing"
 
 @(test)
@@ -173,4 +174,117 @@ climate_settings_serialize_round_trip :: proc(t: ^testing.T) {
 
 	_, short := climate_settings_decode(encoded[:len(encoded) - 1])
 	testing.expect(t, !short, "short payloads are rejected")
+}
+
+@(private = "file")
+climate_sun_hours :: proc(climate: Climate_Settings, latitude_deg: f32) -> f32 {
+	settings := atmosphere_settings_default()
+	c := climate
+	c.latitude_deg = latitude_deg
+	hours := f32(0)
+	steps := 96
+	for i in 0 ..< steps {
+		settings.time_of_day = (f32(i) + 0.5) * 24.0 / f32(steps)
+		if atmosphere_sun_direction(settings, c)[1] > 0.0 do hours += 24.0 / f32(steps)
+	}
+	return hours
+}
+
+@(test)
+climate_solar_geometry_follows_season_and_latitude :: proc(t: ^testing.T) {
+	settings := atmosphere_settings_default()
+	settings.time_of_day = 12.0
+	settings.sun_azimuth = 0.0
+	summer := climate_settings_default()
+	winter := summer
+	winter.season = .Winter
+
+	summer_noon := atmosphere_sun_direction(settings, summer)
+	winter_noon := atmosphere_sun_direction(settings, winter)
+	testing.expect(t, summer_noon[1] > 0.8, "summer noon is high at 45 N")
+	testing.expect(t, winter_noon[1] < summer_noon[1] - 0.3, "winter noon sits lower")
+	testing.expect(
+		t,
+		math.abs(summer_noon[0] * summer_noon[0] + summer_noon[1] * summer_noon[1] +
+			summer_noon[2] * summer_noon[2] - 1.0) < 1e-3,
+	)
+
+	equator := summer
+	equator.latitude_deg = 0.0
+	high := summer
+	high.latitude_deg = 65.0
+	testing.expect(
+		t,
+		atmosphere_sun_direction(settings, equator)[1] >
+		atmosphere_sun_direction(settings, high)[1],
+		"noon elevation drops with latitude",
+	)
+
+	summer_hours := climate_sun_hours(summer, 60.0)
+	winter_hours := climate_sun_hours(winter, 60.0)
+	testing.expect(t, summer_hours > winter_hours + 4.0, "summer days are longer than winter days")
+	equator_hours := climate_sun_hours(equator, 0.0)
+	testing.expect(t, equator_hours > 11.5 && equator_hours < 12.5)
+
+	// Polar day at 85 N midsummer: the sun never sets.
+	settings.time_of_day = 0.0
+	polar := summer
+	polar.latitude_deg = 85.0
+	testing.expect(t, atmosphere_sun_direction(settings, polar)[1] > 0.0)
+
+	// sun_azimuth rotates the arc around Y without changing elevation.
+	rotated := settings
+	rotated.time_of_day = 9.0
+	rotated.sun_azimuth = 0.0
+	base_dir := atmosphere_sun_direction(rotated, summer)
+	rotated.sun_azimuth = 1.0
+	rot_dir := atmosphere_sun_direction(rotated, summer)
+	testing.expect(t, math.abs(base_dir[1] - rot_dir[1]) < 1e-5)
+	testing.expect(
+		t,
+		math.abs(base_dir[0] - rot_dir[0]) > 0.01 || math.abs(base_dir[2] - rot_dir[2]) > 0.01,
+	)
+}
+
+@(test)
+climate_wind_temperature_and_chill_respond_to_weather :: proc(t: ^testing.T) {
+	settings := atmosphere_settings_default()
+	climate := climate_settings_default()
+	hotter := false
+	colder := false
+	for i in 1 ..= 256 {
+		settings.day_seed = u64(i) * 0x9E3779B97F4A7C15
+		w := weather_day_sample(settings, climate)
+		if w.wind_temp_c > w.ambient_temp_c + 0.01 do hotter = true
+		if w.wind_temp_c < w.ambient_temp_c - 0.01 do colder = true
+		testing.expect(t, w.wind_chill_c <= w.ambient_temp_c + 0.001)
+	}
+	testing.expect(t, hotter && colder, "the advected air mass can be warmer or colder than ambient")
+	testing.expect(t, weather_wind_chill_c(-10.0, 12.0) < weather_wind_chill_c(-10.0, 2.0))
+	testing.expect(t, weather_wind_chill_c(20.0, 12.0) == 20.0)
+}
+
+@(test)
+weather_thermal_norm_maps_physical_range :: proc(t: ^testing.T) {
+	testing.expect_value(t, weather_temperature_c_to_norm(WEATHER_THERMAL_MIN_C), f32(0))
+	testing.expect_value(t, weather_temperature_c_to_norm(WEATHER_THERMAL_MAX_C), f32(1))
+	testing.expect(t, weather_temperature_c_to_norm(0.0) > weather_temperature_c_to_norm(-10.0))
+	testing.expect_value(t, weather_temperature_c_to_norm(500.0), f32(1))
+}
+
+@(test)
+weather_wind_at_shares_stateless_gust :: proc(t: ^testing.T) {
+	settings := atmosphere_settings_default()
+	pos := [3]f32{120.0, 0.0, -60.0}
+	w1 := weather_wind_at(settings, pos, 10.0)
+	w2 := weather_wind_at(settings, pos, 10.0)
+	w3 := weather_wind_at(settings, pos, 10.75)
+	testing.expect_value(t, w1, w2)
+	testing.expect(t, w1 != w3, "the gust train varies with time")
+	testing.expect_value(t, w1[1], f32(0))
+	mean := atmosphere_wind_at(settings, pos)
+	mean_len := math.sqrt(mean[0] * mean[0] + mean[2] * mean[2])
+	gust_len := math.sqrt(w1[0] * w1[0] + w1[2] * w1[2])
+	testing.expect(t, mean_len > 0.0 && gust_len > 0.0)
+	testing.expect(t, gust_len > mean_len * 0.2 && gust_len < mean_len * 4.0)
 }
