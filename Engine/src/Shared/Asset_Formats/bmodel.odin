@@ -16,6 +16,15 @@
 //   6 IMPORT_SRC    BMODEL_Import_Source (optional)
 //   7 NODES         BMODEL_Node[node_count] (optional; named sockets on static models)
 //   8 PROVENANCE    BMODEL_Provenance (optional; generator/tool provenance)
+//   9 WIND          BMODEL_Wind_Input (optional; foliage wind input)
+//  10 MESH_INSTANCES       BMODEL_Mesh_Instance[] (optional; instanced shared base meshes)
+//  11 MESH_INSTANCE_RANGES BMODEL_Mesh_Instance_Range[model_count] (optional)
+//  12 MESH_MATERIAL_NAMES  u32[mesh_count] string offsets (optional material-name overrides)
+//
+// Models without MESH_INSTANCE_RANGES keep the legacy layout where every
+// BMODEL_Mesh is one identity-transform draw slot. When ranges are present a
+// model's BMODEL_Mesh entries are shared base meshes and the ranges name the
+// mesh instances (transform + optional wind payload) that draw them.
 //
 // The baked model name is derived from the glTF mesh name so the map, the
 // converter, and the loader cannot disagree.
@@ -27,7 +36,7 @@ import "base:runtime"
 BMODEL_MAGIC :: [4]u8{'B', 'M', 'O', 'D'}
 
 BMODEL_VERSION_MAJOR :: u32(1)
-BMODEL_VERSION_MINOR :: u32(5)
+BMODEL_VERSION_MINOR :: u32(6)
 BMODEL_VERSION_PATCH :: u32(0)
 
 BMODEL_VERSION :: u32(
@@ -64,6 +73,30 @@ BMODEL_SECTION_PROVENANCE :: u32(8)
 // runtime chunk wind system may drive either the material or a skeletal clip
 // with. Readers skip it when absent.
 BMODEL_SECTION_WIND :: u32(9)
+// MESH_INSTANCES / MESH_INSTANCE_RANGES are additive: modular models keep one
+// BMODEL_Mesh per shared source mesh and draw it once per socket/transform in
+// BMODEL_Mesh_Instance. Readers skip them for legacy models.
+BMODEL_SECTION_MESH_INSTANCES :: u32(10)
+BMODEL_SECTION_MESH_INSTANCE_RANGES :: u32(11)
+// MESH_MATERIAL_NAMES is additive: one string offset per BMODEL_Mesh; zero
+// inherits the referenced .bmesh submesh's material name.
+BMODEL_SECTION_MESH_MATERIAL_NAMES :: u32(12)
+
+// BMODEL_Mesh_Instance.flags bits:
+//   bit 0      BMODEL_INSTANCE_FLAG_WIND (wind_packed/wind_pivot valid)
+//   bits 8..11 LOD mask: bit N set means the instance is drawn at LOD N.
+//              Zero means "all LODs" (legacy records / procedural identity).
+BMODEL_INSTANCE_FLAG_WIND   :: u32(1 << 0)
+BMODEL_INSTANCE_LOD_SHIFT   :: u32(8)
+BMODEL_INSTANCE_LOD_MASK    :: u32(0xF)
+BMODEL_INSTANCE_ALL_LODS    :: u32(0xF)
+
+// bmodel_instance_lod_mask returns the LOD bits an instance participates in.
+// A zero mask is the legacy/identity case: every supported LOD.
+bmodel_instance_lod_mask :: proc(flags: u32) -> u32 {
+	mask := (flags >> BMODEL_INSTANCE_LOD_SHIFT) & BMODEL_INSTANCE_LOD_MASK
+	return mask == 0 ? BMODEL_INSTANCE_ALL_LODS : mask
+}
 
 BMODEL_WIND_FLAG_ENABLED  :: u32(1 << 0)
 BMODEL_WIND_FLAG_MATERIAL :: u32(1 << 1)
@@ -156,6 +189,26 @@ BMODEL_Mesh :: struct #packed {
 	material_index:         u32,
 }
 
+// BMODEL_Mesh_Instance is one drawable placement of a model-local base mesh
+// (BMODEL_Mesh) with a TRS transform and an optional per-instance foliage wind
+// payload. `wind_pivot` is in model space and `wind_packed` uses the same
+// unorm8 branch/trunk/droop/phase packing as Gpu_Vertex_Wind.
+BMODEL_Mesh_Instance :: struct #packed {
+	mesh_index:  u32,
+	flags:       u32,
+	position:    [3]f32,
+	rotation:    [4]f32,
+	scale:       [3]f32,
+	wind_pivot:  [3]f32,
+	wind_packed: u32,
+}
+#assert(size_of(BMODEL_Mesh_Instance) == 64)
+
+BMODEL_Mesh_Instance_Range :: struct #packed {
+	offset: u32,
+	count:  u32,
+}
+
 Bmodel_View :: struct {
 	container:            Container,
 	header:               BMODEL_Header,
@@ -168,6 +221,9 @@ Bmodel_View :: struct {
 	has_provenance:       bool,
 	wind:                 BMODEL_Wind_Input,
 	has_wind:             bool,
+	mesh_instances:       []BMODEL_Mesh_Instance,
+	mesh_instance_ranges: []BMODEL_Mesh_Instance_Range,
+	mesh_material_names:  []u32,
 	// import_source_offset points into STRINGS when the file carries an
 	// IMPORT_SOURCE section; has_import_source guards the empty case because
 	// offset 0 is a valid string-table entry (the model name).
@@ -264,12 +320,65 @@ bmodel_view_parse :: proc(
 		}
 	}
 
+	if instance_bytes := container_section(&container, BMODEL_SECTION_MESH_INSTANCES);
+	   len(instance_bytes) > 0 {
+		if len(instance_bytes) % size_of(BMODEL_Mesh_Instance) != 0 {
+			bmodel_view_destroy(&view)
+			return {}, false
+		}
+		instance_count := len(instance_bytes) / size_of(BMODEL_Mesh_Instance)
+		view.mesh_instances = make([]BMODEL_Mesh_Instance, instance_count, allocator)
+		runtime.mem_copy(raw_data(view.mesh_instances), raw_data(instance_bytes), len(instance_bytes))
+	}
+	if range_bytes := container_section(&container, BMODEL_SECTION_MESH_INSTANCE_RANGES);
+	   len(range_bytes) > 0 {
+		if len(range_bytes) % size_of(BMODEL_Mesh_Instance_Range) != 0 {
+			bmodel_view_destroy(&view)
+			return {}, false
+		}
+		range_count := len(range_bytes) / size_of(BMODEL_Mesh_Instance_Range)
+		view.mesh_instance_ranges = make([]BMODEL_Mesh_Instance_Range, range_count, allocator)
+		runtime.mem_copy(raw_data(view.mesh_instance_ranges), raw_data(range_bytes), len(range_bytes))
+	}
+	if name_bytes := container_section(&container, BMODEL_SECTION_MESH_MATERIAL_NAMES);
+	   len(name_bytes) > 0 {
+		if len(name_bytes) % 4 != 0 {
+			bmodel_view_destroy(&view)
+			return {}, false
+		}
+		name_count := len(name_bytes) / 4
+		view.mesh_material_names = make([]u32, name_count, allocator)
+		runtime.mem_copy(raw_data(view.mesh_material_names), raw_data(name_bytes), len(name_bytes))
+	}
+
 	// Validate every model's mesh range exactly once.
 	for model in view.models {
 		if int(model.mesh_offset) + int(model.mesh_count) > mesh_count {
 			bmodel_view_destroy(&view)
 			return {}, false
 		}
+	}
+	if len(view.mesh_instance_ranges) > 0 {
+		if len(view.mesh_instance_ranges) != len(view.models) {
+			bmodel_view_destroy(&view)
+			return {}, false
+		}
+		for model, model_index in view.models {
+			range := view.mesh_instance_ranges[model_index]
+			if int(range.offset) + int(range.count) > len(view.mesh_instances) {
+				bmodel_view_destroy(&view)
+				return {}, false
+			}
+			for instance in view.mesh_instances[int(range.offset) : int(range.offset) + int(range.count)] {
+				if instance.mesh_index >= model.mesh_count {
+					bmodel_view_destroy(&view)
+					return {}, false
+				}
+			}
+		}
+	} else if len(view.mesh_instances) > 0 {
+		bmodel_view_destroy(&view)
+		return {}, false
 	}
 	return view, true
 }
@@ -280,6 +389,9 @@ bmodel_view_destroy :: proc(view: ^Bmodel_View) {
 	if view.meshes != nil do delete(view.meshes, view.allocator)
 	if view.skeletons != nil do delete(view.skeletons, view.allocator)
 	if view.nodes != nil do delete(view.nodes, view.allocator)
+	if view.mesh_instances != nil do delete(view.mesh_instances, view.allocator)
+	if view.mesh_instance_ranges != nil do delete(view.mesh_instance_ranges, view.allocator)
+	if view.mesh_material_names != nil do delete(view.mesh_material_names, view.allocator)
 	container_destroy(&view.container, view.allocator)
 	view^ = {}
 }
@@ -364,4 +476,28 @@ bmodel_wind_material_enabled :: #force_inline proc(wind: BMODEL_Wind_Input) -> b
 
 bmodel_wind_skeletal_enabled :: #force_inline proc(wind: BMODEL_Wind_Input) -> bool {
 	return (wind.flags & BMODEL_WIND_FLAG_SKELETAL) != 0
+}
+
+// bmodel_model_mesh_instances returns the model's explicit mesh instance slice,
+// or nil when the file predates the MESH_INSTANCE sections (every BMODEL_Mesh
+// is then one identity draw slot).
+bmodel_model_mesh_instances :: proc(
+	view: ^Bmodel_View,
+	model_index: int,
+) -> []BMODEL_Mesh_Instance {
+	if view == nil || model_index < 0 || model_index >= len(view.mesh_instance_ranges) do return nil
+	range := view.mesh_instance_ranges[model_index]
+	start := int(range.offset)
+	end := start + int(range.count)
+	if start < 0 || end > len(view.mesh_instances) do return nil
+	return view.mesh_instances[start:end]
+}
+
+// bmodel_mesh_material_name returns the optional per-mesh material name
+// override; empty means the loader uses the .bmesh submesh name.
+bmodel_mesh_material_name :: proc(view: ^Bmodel_View, mesh_index: int) -> string {
+	if view == nil || mesh_index < 0 || mesh_index >= len(view.mesh_material_names) do return ""
+	offset := view.mesh_material_names[mesh_index]
+	if offset == 0 do return ""
+	return string_at(view.strings, offset)
 }

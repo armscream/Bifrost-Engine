@@ -28,6 +28,9 @@ Cook_Model_Group :: struct {
 	bounds_min: [3]f32,
 	bounds_max: [3]f32,
 	meshes:     []Cook_Model_Mesh,
+	// Optional explicit mesh instances. Empty keeps the legacy layout where
+	// every mesh entry is one identity draw slot.
+	instances:  []Cook_Model_Mesh_Instance,
 }
 
 // cook_write_bmodel serializes one single-model manifest.
@@ -41,12 +44,14 @@ cook_write_bmodel :: proc(
 	nodes: []Cook_Model_Node = nil,
 	provenance: ^Cook_Model_Provenance = nil,
 	wind: ^Cook_Model_Wind = nil,
+	instances: []Cook_Model_Mesh_Instance = nil,
 ) -> (ok: bool, message: string) {
 	group := Cook_Model_Group {
 		name       = model_name,
 		bounds_min = model_bounds_min,
 		bounds_max = model_bounds_max,
 		meshes     = meshes,
+		instances  = instances,
 	}
 	return cook_write_bmodel_groups(path, {group}, skeleton_source, import_source, nodes, provenance, wind)
 }
@@ -78,6 +83,14 @@ cook_write_bmodel_groups :: proc(
 
 	mesh_cursor := 0
 	any_skin := false
+	mesh_material_names := make([]u32, mesh_total, context.allocator)
+	defer delete(mesh_material_names)
+	any_material_name := false
+	instance_records := make([dynamic]formats.BMODEL_Mesh_Instance, 0, 16, context.allocator)
+	defer delete(instance_records)
+	instance_ranges := make([]formats.BMODEL_Mesh_Instance_Range, len(groups), context.allocator)
+	defer delete(instance_ranges)
+	any_instances := false
 	for group, gi in groups {
 		group_skinned := false
 		for mesh, mi in group.meshes {
@@ -85,6 +98,10 @@ cook_write_bmodel_groups :: proc(
 			mat_off: u32
 			if len(mesh.material_source) > 0 {
 				mat_off = string_table_add(&strings, mesh.material_source)
+			}
+			if len(mesh.material_name) > 0 {
+				mesh_material_names[mesh_cursor + mi] = string_table_add(&strings, mesh.material_name)
+				any_material_name = true
 			}
 			mesh_records[mesh_cursor + mi] = formats.BMODEL_Mesh {
 				bmesh_source_offset    = bmesh_off,
@@ -97,6 +114,27 @@ cook_write_bmodel_groups :: proc(
 				material_index         = mesh.material_index,
 			}
 			if mesh.skin do group_skinned = true
+		}
+		if len(group.instances) > 0 {
+			any_instances = true
+			instance_ranges[gi] = formats.BMODEL_Mesh_Instance_Range {
+				offset = u32(len(instance_records)),
+				count  = u32(len(group.instances)),
+			}
+			for instance in group.instances {
+				if int(instance.mesh_index) >= len(group.meshes) {
+					return false, fmt.tprintf("mesh instance references out-of-range mesh %d", instance.mesh_index)
+				}
+				append(&instance_records, formats.BMODEL_Mesh_Instance {
+					mesh_index  = instance.mesh_index,
+					flags       = instance.flags,
+					position    = instance.position,
+					rotation    = instance.rotation,
+					scale       = instance.scale,
+					wind_pivot  = instance.wind_pivot,
+					wind_packed = instance.wind_packed,
+				})
+			}
 		}
 		model_flags := formats.BMODEL_FLAG_LITTLE_ENDIAN
 		if group_skinned {
@@ -226,6 +264,24 @@ cook_write_bmodel_groups :: proc(
 			id = formats.BMODEL_SECTION_WIND,
 			data = mem.ptr_to_bytes(&wind_record),
 		})
+	}
+	if any_material_name {
+		append(&sections, formats.Container_Section_Data{
+			id = formats.BMODEL_SECTION_MESH_MATERIAL_NAMES,
+			data = mem.slice_to_bytes(mesh_material_names),
+		})
+	}
+	if any_instances {
+		append(&sections,
+			formats.Container_Section_Data{
+				id = formats.BMODEL_SECTION_MESH_INSTANCES,
+				data = mem.slice_to_bytes(instance_records[:]),
+			},
+			formats.Container_Section_Data{
+				id = formats.BMODEL_SECTION_MESH_INSTANCE_RANGES,
+				data = mem.slice_to_bytes(instance_ranges),
+			},
+		)
 	}
 
 	if !formats.container_write_file(

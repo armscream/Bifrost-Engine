@@ -41,6 +41,26 @@ Cook_Model_Mesh :: struct {
 	bounds_max:      [3]f32,
 	skin:            bool,
 	material_index:  u32,
+	// material_name optionally overrides the .bmesh submesh's material name
+	// (empty inherits it). Modular foliage modules use it to bind the species
+	// material slots without rewriting the shared source mesh.
+	material_name:   string,
+}
+
+// Cook_Model_Mesh_Instance places one model-local base mesh (index into the
+// model's mesh list) with a TRS transform and optional per-instance wind.
+// A manifest with instances makes its meshes shared base geometry instead of
+// one draw slot per mesh.
+Cook_Model_Mesh_Instance :: struct {
+	mesh_index:  u32,
+	// flags uses BMODEL_INSTANCE_* bits: bit 0 wind payload, bits 8..11 the LOD
+	// bit mask (zero = all LODs).
+	flags:       u32,
+	position:    [3]f32,
+	rotation:    [4]f32,
+	scale:       [3]f32,
+	wind_pivot:  [3]f32,
+	wind_packed: u32,
 }
 
 // Cook_Model_Wind is optional model-level wind metadata written into the
