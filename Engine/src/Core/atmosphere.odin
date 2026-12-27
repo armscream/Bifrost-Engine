@@ -196,9 +196,20 @@ atmosphere_wind_at :: proc(settings: Atmosphere_Settings, position: [3]f32) -> [
 	return {math.cos(angle) * speed, 0.0, math.sin(angle) * speed}
 }
 
+// Precip_Type is the dominant precipitation a sampled day carries. Dust is
+// wind-lifted sand/dust rather than precipitation but shares the driver.
+Precip_Type :: enum u8 {
+	None,
+	Rain,
+	Snow,
+	Sleet,
+	Dust,
+}
+
 // Day_Weather is the deterministic daily weather sample derived from
-// Atmosphere_Settings.day_seed. The scalar fields are normalised [0,1] weather
-// drivers; the scale fields are multipliers applied to the authored look.
+// Atmosphere_Settings.day_seed inside the authored climate envelope. The scalar
+// fields are normalised [0,1] weather drivers; the scale fields are multipliers
+// applied to the authored look.
 Day_Weather :: struct {
 	overcast:                f32,
 	humidity:                f32,
@@ -229,6 +240,16 @@ Day_Weather :: struct {
 	cloud_speed:             [3]f32,
 	cloud_scale:             [3]f32,
 	cloud_layer_time:        [3]f32,
+	// Climate-conditioned state (weather_day_sample). Seed 0 or a climate with
+	// weather disabled leaves precipitation and storm at zero and the
+	// temperatures at the climate mean.
+	ambient_temp_c:          f32,
+	wind_temp_c:             f32,
+	wind_chill_c:            f32,
+	snow_line_m:             f32,
+	storm_intensity:         f32,
+	precip_type:             Precip_Type,
+	precip_intensity:        f32,
 }
 
 @(private = "file")
@@ -252,10 +273,174 @@ weather_smoothstep :: proc(edge0, edge1, x: f32) -> f32 {
 	return t * t * (3.0 - 2.0 * t)
 }
 
-// atmosphere_day_weather derives a reproducible day's weather from the seed.
-// Seed 0 is neutral: every derived value equals the authored settings so maps
-// created before the seed existed render unchanged.
-atmosphere_day_weather :: proc(settings: Atmosphere_Settings) -> Day_Weather {
+// Climate model. The authored Climate_Settings become day-independent normals;
+// the seeded day sample then draws inside those bounds so the seed can only
+// choose a day the climate allows (no snow in a hot desert, dust only in arid
+// windy weather). Streams 1..9 keep the original uniform roll layout and the
+// default Temperate climate at 45 degrees reproduces it exactly.
+
+CLIMATE_TEMPERATURE_LAPSE_C_PER_M :: f32(0.0065)
+
+@(private = "file")
+WEATHER_STREAM_PRECIP :: u64(10)
+@(private = "file")
+WEATHER_STREAM_PRECIP_INTENSITY :: u64(11)
+@(private = "file")
+WEATHER_STREAM_STORM :: u64(12)
+@(private = "file")
+WEATHER_STREAM_DUST :: u64(13)
+@(private = "file")
+WEATHER_STREAM_DUST_INTENSITY :: u64(14)
+@(private = "file")
+WEATHER_STREAM_TEMP_A :: u64(15)
+@(private = "file")
+WEATHER_STREAM_TEMP_B :: u64(16)
+@(private = "file")
+WEATHER_STREAM_TEMP_C :: u64(17)
+@(private = "file")
+WEATHER_STREAM_WIND_FRONT :: u64(18)
+
+@(private = "file")
+Climate_Biome_Profile :: struct {
+	temp_mean_c:       f32, // annual mean at 45 deg latitude, sea level, mid-season
+	temp_season_amp_c: f32, // +/- swing at the solstices
+	temp_sigma_c:      f32, // day-to-day temperature spread
+	precip_prob:       f32, // chance of any precipitation on a given day
+	storm_prob:        f32, // convective storm propensity
+	dust_prob:         f32, // dust / sandstorm propensity
+	humidity:          f32, // 0..1 humidity roll mean (0.5 = full span)
+	cloud_cover:       f32, // 0..1 overcast roll mean (0.5 = full span)
+	fog_mean:          f32, // 0..1 fog roll mean (0.5 = full span)
+	haze_mean:         f32, // 0..1 haze roll mean (0.5 = full span)
+	wind_mean:         f32, // 0..1 wind gust roll mean (0.5 = full span)
+	wind_scale:        f32, // multiplier on the authored wind speed
+	wind_temp_swing_c: f32, // how far the advected air mass can stray from ambient
+}
+
+@(private = "file")
+CLIMATE_BIOME_PROFILES := [CLIMATE_BIOME_COUNT]Climate_Biome_Profile{
+	// Temperate
+	{12.0, 10.0, 6.0, 0.35, 0.15, 0.00, 0.50, 0.50, 0.50, 0.50, 0.50, 1.00, 8.0},
+	// Boreal
+	{1.0, 16.0, 7.0, 0.32, 0.10, 0.00, 0.55, 0.56, 0.60, 0.50, 0.52, 1.00, 12.0},
+	// Tundra
+	{-9.0, 15.0, 7.0, 0.22, 0.04, 0.00, 0.50, 0.56, 0.65, 0.55, 0.58, 1.20, 14.0},
+	// Hot_Desert
+	{28.0, 8.0, 6.0, 0.03, 0.01, 0.18, 0.15, 0.12, 0.05, 0.32, 0.55, 1.10, 10.0},
+	// Cold_Desert
+	{10.0, 14.0, 7.0, 0.06, 0.02, 0.15, 0.16, 0.16, 0.06, 0.30, 0.58, 1.20, 12.0},
+	// Steppe
+	{11.0, 13.0, 6.0, 0.16, 0.07, 0.08, 0.35, 0.36, 0.20, 0.42, 0.58, 1.20, 10.0},
+	// Mediterranean
+	{17.0, 8.0, 4.0, 0.22, 0.08, 0.02, 0.50, 0.40, 0.30, 0.45, 0.45, 0.90, 7.0},
+	// Tropical
+	{27.0, 2.0, 3.0, 0.55, 0.30, 0.00, 0.85, 0.66, 0.45, 0.50, 0.40, 0.80, 4.0},
+	// Savanna
+	{26.0, 4.0, 4.0, 0.27, 0.20, 0.06, 0.55, 0.45, 0.30, 0.48, 0.45, 0.90, 6.0},
+	// Coastal
+	{15.0, 7.0, 4.0, 0.36, 0.10, 0.00, 0.76, 0.55, 0.72, 0.55, 0.52, 1.10, 5.0},
+	// Alpine
+	{2.0, 14.0, 7.0, 0.35, 0.12, 0.00, 0.60, 0.52, 0.62, 0.50, 0.60, 1.30, 10.0},
+	// Wetland
+	{15.0, 10.0, 5.0, 0.42, 0.12, 0.00, 0.85, 0.55, 0.80, 0.55, 0.42, 0.80, 8.0},
+}
+
+// Climate_Normals is the day-independent envelope a map's climate allows.
+Climate_Normals :: struct {
+	temp_mean_c:       f32,
+	temp_sigma_c:      f32,
+	precip_prob:       f32,
+	storm_prob:        f32,
+	dust_prob:         f32,
+	humidity:          f32,
+	cloud_cover:       f32,
+	fog_mean:          f32,
+	haze_mean:         f32,
+	wind_mean:         f32,
+	wind_scale:        f32,
+	wind_temp_swing_c: f32,
+	snow_line_m:       f32,
+}
+
+// climate_season_factor maps the season axis to a temperature multiplier:
+// Spring ramps 0..1, Summer 1..0, Autumn 0..-1, Winter -1..0 as phase advances.
+@(private = "file")
+climate_season_factor :: proc(season: Climate_Season, phase: f32) -> f32 {
+	cur, next: f32
+	switch season {
+	case .Spring: cur, next = 0.0, 1.0
+	case .Summer: cur, next = 1.0, 0.0
+	case .Autumn: cur, next = 0.0, -1.0
+	case .Winter: cur, next = -1.0, 0.0
+	case: return 0.0
+	}
+	return cur + (next - cur) * clamp(phase, 0.0, 1.0)
+}
+
+// climate_normals resolves the per-map climate to the envelope the seeded day
+// sample draws from. Latitude lowers the mean and widens the seasonal swing;
+// elevation applies the 6.5 C per km lapse; overrides bias the defaults.
+climate_normals :: proc(climate: Climate_Settings) -> Climate_Normals {
+	biome := int(climate.biome)
+	if biome < 0 || biome >= CLIMATE_BIOME_COUNT do biome = int(Climate_Biome.Temperate)
+	profile := CLIMATE_BIOME_PROFILES[biome]
+
+	lat_norm := clamp(abs(climate.latitude_deg) / 90.0, 0.0, 1.0)
+	elevation := max(climate.elevation_m, 0.0)
+	season_amp := profile.temp_season_amp_c * (0.30 + 1.40 * lat_norm)
+	temp_mean := profile.temp_mean_c +
+		season_amp * climate_season_factor(climate.season, climate.season_phase) +
+		(0.5 - lat_norm) * 30.0 -
+		elevation * CLIMATE_TEMPERATURE_LAPSE_C_PER_M +
+		climate.temp_offset_c
+
+	snow_line := climate.snow_line_m
+	if snow_line <= 0.0 {
+		// Altitude where the mean temperature reaches freezing.
+		snow_line = max(elevation + temp_mean / CLIMATE_TEMPERATURE_LAPSE_C_PER_M, 0.0)
+	}
+
+	return Climate_Normals {
+		temp_mean_c       = temp_mean,
+		temp_sigma_c      = profile.temp_sigma_c,
+		precip_prob       = clamp(profile.precip_prob + climate.precip_bias, 0.0, 1.0),
+		storm_prob        = clamp(profile.storm_prob, 0.0, 1.0),
+		dust_prob         = clamp(profile.dust_prob + climate.dust_bias, 0.0, 1.0),
+		humidity          = clamp(profile.humidity + climate.humidity_bias, 0.0, 1.0),
+		cloud_cover       = clamp(profile.cloud_cover, 0.0, 1.0),
+		fog_mean          = clamp(profile.fog_mean, 0.0, 1.0),
+		haze_mean         = clamp(profile.haze_mean, 0.0, 1.0),
+		wind_mean         = clamp(profile.wind_mean, 0.0, 1.0),
+		wind_scale        = max(profile.wind_scale + climate.wind_bias, 0.0),
+		wind_temp_swing_c = profile.wind_temp_swing_c,
+		snow_line_m       = snow_line,
+	}
+}
+
+// climate_roll shifts a uniform draw so its mean lands on `mean`. The 0.5
+// neutral mean leaves the draw untouched, which keeps the default profile
+// identical to the original uniform weather rolls.
+@(private = "file")
+climate_roll :: proc(u, mean: f32) -> f32 {
+	return clamp(u + (mean - 0.5), 0.0, 1.0)
+}
+
+// weather_wind_chill_c is the standard wind-chill apparent temperature (valid
+// at or below 10 C and at or above 4.8 km/h); elsewhere it returns the air
+// temperature unchanged.
+weather_wind_chill_c :: proc(ambient_temp_c, wind_speed_ms: f32) -> f32 {
+	kmh := max(wind_speed_ms, 0.0) * 3.6
+	if ambient_temp_c > 10.0 || kmh < 4.8 do return ambient_temp_c
+	v := math.pow(kmh, 0.16)
+	return 13.12 + 0.6215 * ambient_temp_c - 11.37 * v + 0.3965 * ambient_temp_c * v
+}
+
+// weather_day_sample derives a reproducible day's weather from the map's
+// atmosphere seed inside the authored climate envelope. Seed 0 or a climate
+// with weather disabled keeps the authored look exact and only reports the
+// climate mean temperature and snow line.
+weather_day_sample :: proc(settings: Atmosphere_Settings, climate: Climate_Settings) -> Day_Weather {
+	normals := climate_normals(climate)
 	out := Day_Weather {
 		visibility             = 1.0,
 		sun_scale              = 1.0,
@@ -272,6 +457,10 @@ atmosphere_day_weather :: proc(settings: Atmosphere_Settings) -> Day_Weather {
 		wind_speed             = settings.wind_speed,
 		moon_intensity         = 1.0,
 		moon_phase             = 0.5,
+		ambient_temp_c         = normals.temp_mean_c,
+		wind_temp_c            = normals.temp_mean_c,
+		wind_chill_c           = normals.temp_mean_c,
+		snow_line_m            = normals.snow_line_m,
 	}
 	for i in 0 ..< 3 {
 		layer := settings.cloud_layers[i]
@@ -281,21 +470,24 @@ atmosphere_day_weather :: proc(settings: Atmosphere_Settings) -> Day_Weather {
 		out.cloud_speed[i] = layer.speed
 		out.cloud_scale[i] = layer.scale
 	}
-	if settings.day_seed == 0 do return out
+	if settings.day_seed == 0 || !climate.weather_enabled do return out
 
 	seed := settings.day_seed
-	overcast := weather_smoothstep(0.15, 0.92, weather_unit(seed, 1))
+	if climate.world_seed != 0 {
+		seed = weather_hash64(seed ~ weather_hash64(climate.world_seed + 0x434C494D41544500))
+	}
+	overcast := weather_smoothstep(0.15, 0.92, climate_roll(weather_unit(seed, 1), normals.cloud_cover))
 	humidity := clamp(
-		0.55 * weather_unit(seed, 2) + 0.45 * overcast, 0.0, 1.0,
+		0.55 * climate_roll(weather_unit(seed, 2), normals.humidity) + 0.45 * overcast, 0.0, 1.0,
 	)
-	fog_roll := weather_smoothstep(0.30, 0.85, weather_unit(seed, 3))
+	fog_roll := weather_smoothstep(0.30, 0.85, climate_roll(weather_unit(seed, 3), normals.fog_mean))
 	ground_fog := clamp((humidity - 0.30) / 0.55, 0.0, 1.0) * fog_roll
 	froxel_fog := clamp(
 		0.45 * weather_unit(seed, 4) + 0.40 * overcast + 0.30 * humidity - 0.10,
 		0.0, 1.0,
 	)
 	haze := clamp(
-		0.35 * humidity + 0.55 * weather_unit(seed, 5), 0.0, 1.0,
+		0.35 * humidity + 0.55 * climate_roll(weather_unit(seed, 5), normals.haze_mean), 0.0, 1.0,
 	)
 	murky := clamp(0.50 * haze + 0.30 * overcast + 0.20 * ground_fog, 0.0, 1.0)
 	visibility := clamp(1.0 - 0.85 * murky, 0.10, 1.0)
@@ -325,10 +517,59 @@ atmosphere_day_weather :: proc(settings: Atmosphere_Settings) -> Day_Weather {
 	out.height_fog_blend_scale = 1.0 - 0.60 * froxel_fog
 
 	wind_angle := settings.wind_direction + (weather_unit(seed, 6) - 0.5) * 1.6
-	wind_gust := weather_smoothstep(0.10, 0.92, weather_unit(seed, 7))
-	wind_factor := 0.25 + 1.35 * wind_gust + 0.30 * overcast
+	wind_gust := weather_smoothstep(0.10, 0.92, climate_roll(weather_unit(seed, 7), normals.wind_mean))
+	wind_factor := (0.25 + 1.35 * wind_gust + 0.30 * overcast) * normals.wind_scale
 	out.wind_direction = wind_angle
 	out.wind_speed = clamp(settings.wind_speed * wind_factor, 0.0, 120.0)
+
+	// Temperature: a three-uniform sum approximates a normal draw so most days
+	// sit near the climate mean with occasional warm/cold extremes.
+	temperature_z := weather_unit(seed, WEATHER_STREAM_TEMP_A) +
+		weather_unit(seed, WEATHER_STREAM_TEMP_B) +
+		weather_unit(seed, WEATHER_STREAM_TEMP_C) - 1.5
+	ambient_temp_c := normals.temp_mean_c + normals.temp_sigma_c * temperature_z * 2.0
+	out.ambient_temp_c = ambient_temp_c
+	front_swing := (weather_unit(seed, WEATHER_STREAM_WIND_FRONT) - 0.5) * 2.0 * normals.wind_temp_swing_c
+	wind_influence := clamp(out.wind_speed / 18.0, 0.10, 1.0)
+	out.wind_temp_c = ambient_temp_c + front_swing * wind_influence
+	out.wind_chill_c = weather_wind_chill_c(ambient_temp_c, out.wind_speed)
+
+	storm_roll := weather_unit(seed, WEATHER_STREAM_STORM)
+	out.storm_intensity = clamp(
+		weather_smoothstep(0.55, 1.0, overcast) * normals.storm_prob * 2.5 * (0.45 + 0.55 * storm_roll),
+		0.0, 1.0,
+	)
+
+	precip := Precip_Type.None
+	precip_intensity := f32(0)
+	if weather_unit(seed, WEATHER_STREAM_PRECIP) < normals.precip_prob {
+		precip_intensity = clamp(
+			0.20 + 0.80 * weather_smoothstep(
+				0.20, 0.85, weather_unit(seed, WEATHER_STREAM_PRECIP_INTENSITY),
+			) + 0.30 * out.storm_intensity + 0.15 * overcast,
+			0.0, 1.0,
+		)
+		// Phase by surface temperature: snow can never form on a warm day.
+		if ambient_temp_c <= -1.0 {
+			precip = .Snow
+		} else if ambient_temp_c >= 1.5 {
+			precip = .Rain
+		} else {
+			precip = .Sleet
+		}
+	}
+	if precip == .None && weather_unit(seed, WEATHER_STREAM_DUST) < normals.dust_prob {
+		dust_gate := weather_smoothstep(0.45, 0.85, wind_gust)
+		if dust_gate > 0.0 {
+			precip = .Dust
+			precip_intensity = clamp(
+				dust_gate * (0.4 + 0.6 * weather_unit(seed, WEATHER_STREAM_DUST_INTENSITY)),
+				0.0, 1.0,
+			)
+		}
+	}
+	out.precip_type = precip
+	out.precip_intensity = precip_intensity
 
 	moon_phase := weather_unit(seed, 8)
 	moon_lit := 0.5 - 0.5 * math.cos(moon_phase * 2.0 * f32(math.PI))
@@ -362,6 +603,12 @@ atmosphere_day_weather :: proc(settings: Atmosphere_Settings) -> Day_Weather {
 		out.cloud_layer_time[i] = (r_time - 0.5) * 900.0
 	}
 	return out
+}
+
+// atmosphere_day_weather is the default-climate day sample used when no
+// authored climate is supplied (and the legacy weather entry point).
+atmosphere_day_weather :: proc(settings: Atmosphere_Settings) -> Day_Weather {
+	return weather_day_sample(settings, climate_settings_default())
 }
 
 // atmosphere_apply_weather maps a weather sample back onto the authored

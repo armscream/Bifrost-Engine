@@ -608,13 +608,16 @@ Map_DB_Service_ABI :: struct {
 	terrain_material:     proc(out: ^Map_DB_Terrain_Material) -> bool,
 	set_terrain_material: proc(material: ^Map_DB_Terrain_Material) -> bool,
 
-	// Per-map atmosphere (section 20) and volumetric fog (section 21).
-	// getters return false when the map has no authored override; setters store
-	// one (nil clears) and apply it to the renderer.
+	// Per-map atmosphere (section 20), volumetric fog (section 21) and climate
+	// (section 22). Getters return false when the map has no authored override;
+	// setters store one (nil clears). Atmosphere and volumetric fog also apply
+	// to the renderer.
 	atmosphere_settings:        proc(out: ^Atmosphere_Settings) -> bool,
 	set_atmosphere_settings:    proc(settings: ^Atmosphere_Settings) -> bool,
 	volumetric_fog_settings:    proc(out: ^Volumetric_Fog_Settings) -> bool,
 	set_volumetric_fog_settings: proc(settings: ^Volumetric_Fog_Settings) -> bool,
+	climate_settings:           proc(out: ^Climate_Settings) -> bool,
+	set_climate_settings:       proc(settings: ^Climate_Settings) -> bool,
 }
 
 // map_db_service resolves the BF_MapDB.Service handle from the
@@ -941,6 +944,22 @@ engine_mapdb_set_volumetric_fog_settings :: proc(settings: ^Volumetric_Fog_Setti
 	svc := map_db_service()
 	if svc == nil || svc.set_volumetric_fog_settings == nil do return false
 	return svc.set_volumetric_fog_settings(settings)
+}
+
+// engine_mapdb_climate_settings reads the loaded document's per-map climate
+// override. False means the map uses the default Temperate climate.
+engine_mapdb_climate_settings :: proc(out: ^Climate_Settings) -> bool {
+	svc := map_db_service()
+	if svc == nil || svc.climate_settings == nil do return false
+	return svc.climate_settings(out)
+}
+
+// engine_mapdb_set_climate_settings stores the map climate. Passing nil clears
+// the override so the map falls back to the default climate.
+engine_mapdb_set_climate_settings :: proc(settings: ^Climate_Settings) -> bool {
+	svc := map_db_service()
+	if svc == nil || svc.set_climate_settings == nil do return false
+	return svc.set_climate_settings(settings)
 }
 
 //* DOCUMENT MUTATION (DP1)

@@ -531,6 +531,71 @@ volumetric_fog_settings_default :: proc() -> Volumetric_Fog_Settings {
 	}
 }
 
+// Climate_Biome selects the base climate profile a map inherits (see
+// Core.climate_normals). Latitude, season and elevation adjust the profile.
+Climate_Biome :: enum u8 {
+	Temperate,
+	Boreal,
+	Tundra,
+	Hot_Desert,
+	Cold_Desert,
+	Steppe,
+	Mediterranean,
+	Tropical,
+	Savanna,
+	Coastal,
+	Alpine,
+	Wetland,
+}
+CLIMATE_BIOME_COUNT :: 12
+
+Climate_Season :: enum u8 {
+	Spring,
+	Summer,
+	Autumn,
+	Winter,
+}
+CLIMATE_SEASON_COUNT :: 4
+
+// Climate_Settings is the per-map geography and season that conditions the
+// procedural weather seed. The seed only picks a day inside this envelope: a
+// hot desert summer never rolls snow, an arid windy day can roll dust.
+Climate_Settings :: struct {
+	biome:           Climate_Biome,
+	season:          Climate_Season,
+	// Progress through the season, 0..1; shifts temperature toward the next one.
+	season_phase:    f32,
+	// -90..90, positive north.
+	latitude_deg:    f32,
+	// Base map elevation in metres; temperature lapses 6.5 C per km.
+	elevation_m:     f32,
+	// Stable climate stream mixed with Atmosphere_Settings.day_seed.
+	world_seed:      u64,
+	// Artistic overrides (0 = untouched).
+	temp_offset_c:   f32,
+	precip_bias:     f32,
+	humidity_bias:   f32,
+	wind_bias:       f32,
+	dust_bias:       f32,
+	snow_line_m:     f32,
+	weather_enabled: bool,
+}
+
+// climate_settings_default keeps the legacy uniform weather distribution: the
+// Temperate profile at 45 degrees is the neutral roll every driver was tuned
+// against.
+climate_settings_default :: proc() -> Climate_Settings {
+	return Climate_Settings {
+		biome           = .Temperate,
+		season          = .Summer,
+		season_phase    = 0.0,
+		latitude_deg    = 45.0,
+		elevation_m     = 0.0,
+		world_seed      = 0,
+		weather_enabled = true,
+	}
+}
+
 // Fixed little-endian records for the additive per-map sections.
 // Atmosphere grew from 48 bytes (legacy cloud_coverage/density/altitude/speed)
 // to 112 bytes with time-of-day/macro wind/three cloud layers, then 120 bytes
@@ -539,6 +604,7 @@ ATMOSPHERE_SETTINGS_SERIALIZED_SIZE :: 120
 ATMOSPHERE_SETTINGS_V2_SIZE :: 112
 ATMOSPHERE_SETTINGS_LEGACY_SIZE :: 48
 VOLUMETRIC_FOG_SETTINGS_SERIALIZED_SIZE :: 20
+CLIMATE_SETTINGS_SERIALIZED_SIZE :: 48
 
 // LEVEL_POST_SETTINGS_SERIALIZED_SIZE is the fixed little-endian record used by
 // the .bmap POST section and the .blevel sidecar. Encoding is explicit so the
@@ -773,6 +839,48 @@ volumetric_fog_settings_decode :: proc(data: []u8) -> (settings: Volumetric_Fog_
 	settings.sun_scatter_scale = post_codec_r_f32(data, &pos)
 	settings.filter_strength = post_codec_r_f32(data, &pos)
 	settings.height_fog_blend = post_codec_r_f32(data, &pos)
+	return settings, true
+}
+
+climate_settings_encode :: proc(settings: Climate_Settings) -> [CLIMATE_SETTINGS_SERIALIZED_SIZE]u8 {
+	out: [CLIMATE_SETTINGS_SERIALIZED_SIZE]u8
+	pos := 0
+	post_codec_w_u8(out[:], &pos, u8(settings.biome))
+	post_codec_w_u8(out[:], &pos, u8(settings.season))
+	post_codec_w_u8(out[:], &pos, settings.weather_enabled ? 1 : 0)
+	post_codec_w_u8(out[:], &pos, 0)
+	post_codec_w_f32(out[:], &pos, settings.latitude_deg)
+	post_codec_w_f32(out[:], &pos, settings.elevation_m)
+	post_codec_w_f32(out[:], &pos, settings.season_phase)
+	post_codec_w_f32(out[:], &pos, settings.temp_offset_c)
+	post_codec_w_f32(out[:], &pos, settings.precip_bias)
+	post_codec_w_f32(out[:], &pos, settings.humidity_bias)
+	post_codec_w_f32(out[:], &pos, settings.wind_bias)
+	post_codec_w_f32(out[:], &pos, settings.dust_bias)
+	post_codec_w_f32(out[:], &pos, settings.snow_line_m)
+	post_codec_w_u64(out[:], &pos, settings.world_seed)
+	return out
+}
+
+climate_settings_decode :: proc(data: []u8) -> (settings: Climate_Settings, ok: bool) {
+	if len(data) < CLIMATE_SETTINGS_SERIALIZED_SIZE do return {}, false
+	pos := 0
+	settings.biome = Climate_Biome(post_codec_r_u8(data, &pos))
+	settings.season = Climate_Season(post_codec_r_u8(data, &pos))
+	settings.weather_enabled = post_codec_r_u8(data, &pos) != 0
+	pos += 1 // reserved
+	settings.latitude_deg = post_codec_r_f32(data, &pos)
+	settings.elevation_m = post_codec_r_f32(data, &pos)
+	settings.season_phase = post_codec_r_f32(data, &pos)
+	settings.temp_offset_c = post_codec_r_f32(data, &pos)
+	settings.precip_bias = post_codec_r_f32(data, &pos)
+	settings.humidity_bias = post_codec_r_f32(data, &pos)
+	settings.wind_bias = post_codec_r_f32(data, &pos)
+	settings.dust_bias = post_codec_r_f32(data, &pos)
+	settings.snow_line_m = post_codec_r_f32(data, &pos)
+	settings.world_seed = post_codec_r_u64(data, &pos)
+	if int(settings.biome) >= CLIMATE_BIOME_COUNT do settings.biome = .Temperate
+	if int(settings.season) >= CLIMATE_SEASON_COUNT do settings.season = .Summer
 	return settings, true
 }
 
