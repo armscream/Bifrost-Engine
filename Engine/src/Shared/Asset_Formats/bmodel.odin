@@ -114,9 +114,10 @@ BMODEL_Provenance :: struct #packed {
 }
 
 // BMODEL_Wind_Input is the model-level wind descriptor consumed by the
-// runtime chunk wind system. `direction` is the world-space breeze vector
-// (unit length), `amplitude` the authored sway scale and `phase` a stable
-// per-species offset. Flags select whether material and/or skeletal wind
+// runtime chunk wind system. `direction` is the authored fallback breeze
+// vector (runtime wind comes from the chunk wind field), `amplitude` the
+// authored sway scale, `phase` a stable per-species offset and `droop` the
+// gravity-sag response. Flags select whether material/GPU and/or skeletal wind
 // should consume this input.
 BMODEL_Wind_Input :: struct #packed {
 	direction: [3]f32,
@@ -126,7 +127,7 @@ BMODEL_Wind_Input :: struct #packed {
 	amplitude: f32,
 	phase:     f32,
 	flags:     u32,
-	reserved:  u32,
+	droop:     f32,
 }
 
 // BMODEL_Node is one named transform of a static model. `parent` indexes the

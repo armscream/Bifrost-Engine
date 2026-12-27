@@ -98,6 +98,9 @@ BMESH_SECTION_SOCKETS             :: u32(22)
 // MATERIAL_SOURCE is additive: the cooked .bmat container a standalone mesh
 // (one without a referencing .bmodel) binds for its material lookups.
 BMESH_SECTION_MATERIAL_SOURCE     :: u32(23)
+// VERTEX_WIND is additive: per-vertex GPU wind data (pivot + packed
+// branch/trunk/droop weights and phase). Only foliage-authored meshes carry it.
+BMESH_SECTION_VERTEX_WIND         :: u32(24)
 
 BMESH_File_Header            :: File_Header
 BMESH_Section_Header         :: Section_Header
@@ -168,6 +171,37 @@ Gpu_Vertex_Position :: struct {
 // The tangent octahedral Y byte carries the handedness in bit 0.
 Gpu_Vertex_Attributes :: struct {
 	packed: [2]u32,
+}
+
+// Gpu_Vertex_Wind is the optional per-vertex foliage wind payload. `pivot` is
+// the model-space branch attachment point the vertex rotates around; `packed`
+// holds four unorm8 values: branch weight, trunk sway weight, droop weight and
+// phase. Meshes without the VERTEX_WIND section carry no wind payload.
+Gpu_Vertex_Wind :: struct {
+	pivot:  Vec3,
+	packed: u32,
+}
+
+gpu_vertex_wind_pack :: #force_inline proc(
+	pivot: [3]f32,
+	branch, trunk, droop, phase: f32,
+) -> Gpu_Vertex_Wind {
+	quant :: proc(v: f32) -> u32 {
+		return u32(clamp(v, 0, 1) * 255.0 + 0.5)
+	}
+	return Gpu_Vertex_Wind {
+		pivot = Vec3{pivot[0], pivot[1], pivot[2]},
+		packed = quant(branch) | (quant(trunk) << 8) | (quant(droop) << 16) | (quant(phase) << 24),
+	}
+}
+
+gpu_vertex_wind_unpack :: proc(w: Gpu_Vertex_Wind) -> (pivot: [3]f32, branch, trunk, droop, phase: f32) {
+	pivot = {w.pivot.x, w.pivot.y, w.pivot.z}
+	branch = f32(w.packed & 0xFF) / 255.0
+	trunk = f32((w.packed >> 8) & 0xFF) / 255.0
+	droop = f32((w.packed >> 16) & 0xFF) / 255.0
+	phase = f32((w.packed >> 24) & 0xFF) / 255.0
+	return
 }
 
 // Gpu_Mesh_Dequant carries the per-mesh scale / bias that turns the
@@ -322,6 +356,7 @@ Bmesh_View :: struct {
 	indices:        []u8,
 	gpu_positions:  []u8,
 	gpu_attributes: []u8,
+	vertex_wind:    []u8,
 	mesh_collider:  []u8,
 	gpu_lods:       []u8,
 	// Borrowed skin sections (empty unless BMESH_FLAG_HAS_SKIN is set).
@@ -404,6 +439,7 @@ bmesh_view_parse :: proc(
 	view.indices = container_section(&container, BMESH_SECTION_INDICES)
 	view.gpu_positions = container_section(&container, BMESH_SECTION_GPU_POSITIONS)
 	view.gpu_attributes = container_section(&container, BMESH_SECTION_GPU_ATTRIBUTES)
+	view.vertex_wind = container_section(&container, BMESH_SECTION_VERTEX_WIND)
 	view.mesh_collider = container_section(&container, BMESH_SECTION_MESH_COLLIDER)
 	view.gpu_lods = container_section(&container, BMESH_SECTION_LOD_DESCRIPTORS)
 	view.joint_indices = container_section(&container, BMESH_SECTION_JOINT_INDICES)

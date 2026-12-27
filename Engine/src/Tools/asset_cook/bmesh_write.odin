@@ -91,6 +91,9 @@ cook_write_bmesh :: proc(
 	defer delete(gpu_positions)
 	gpu_attributes := make([dynamic]formats.Gpu_Vertex_Attributes, 0, total_vertices, context.allocator)
 	defer delete(gpu_attributes)
+	gpu_wind := make([dynamic]formats.Gpu_Vertex_Wind, 0, total_vertices, context.allocator)
+	defer delete(gpu_wind)
+	has_wind := false
 	skin_indices := make([dynamic]formats.Skin_Joint_Indices, 0, total_vertices, context.allocator)
 	defer delete(skin_indices)
 	skin_weights := make([dynamic]formats.Skin_Weights, 0, total_vertices, context.allocator)
@@ -141,6 +144,12 @@ cook_write_bmesh :: proc(
 
 		// -- compact GPU vertex arrays --
 		for rec in s.records {
+			if rec.wind_branch != 0 || rec.wind_trunk != 0 || rec.wind_droop != 0 {
+				has_wind = true
+			}
+			append(&gpu_wind, formats.gpu_vertex_wind_pack(
+				rec.wind_pivot, rec.wind_branch, rec.wind_trunk, rec.wind_droop, rec.wind_phase,
+			))
 			px := encode_unorm_u16(normalized(rec.position[0], s.bounds.pos_min[0], s.bounds.pos_max[0]), gpu_quant.position_bits)
 			py := encode_unorm_u16(normalized(rec.position[1], s.bounds.pos_min[1], s.bounds.pos_max[1]), gpu_quant.position_bits)
 			pz := encode_unorm_u16(normalized(rec.position[2], s.bounds.pos_min[2], s.bounds.pos_max[2]), gpu_quant.position_bits)
@@ -359,6 +368,12 @@ cook_write_bmesh :: proc(
 		append(&sections, formats.Container_Section_Data{
 			id = formats.BMESH_SECTION_IMPORT_SOURCE,
 			data = mem.ptr_to_bytes(&import_record),
+		})
+	}
+	if has_wind {
+		append(&sections, formats.Container_Section_Data{
+			id = formats.BMESH_SECTION_VERTEX_WIND,
+			data = mem.slice_to_bytes(gpu_wind[:]),
 		})
 	}
 	if emit_skin {

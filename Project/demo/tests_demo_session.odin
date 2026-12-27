@@ -62,6 +62,10 @@ Demo_Session_Test_State :: struct {
 	renderer_world:         rawptr,
 	renderer_set_calls:     int,
 	renderer_set_world:     rawptr,
+	atmosphere_available:   bool,
+	atmosphere:             Core.Atmosphere_Settings,
+	atmosphere_set_calls:   int,
+	atmosphere_set_value:   Core.Atmosphere_Settings,
 	connect_client_result:  bool,
 	connect_client_calls:   int,
 	stop_calls:             int,
@@ -441,6 +445,19 @@ demo_session_test_renderer_active_world :: proc() -> rawptr {
 }
 
 @(private = "file")
+demo_session_test_atmosphere_settings :: proc(out: ^Core.Atmosphere_Settings) {
+	if out != nil && DEMO_SESSION_TEST.atmosphere_available do out^ = DEMO_SESSION_TEST.atmosphere
+}
+
+@(private = "file")
+demo_session_test_set_atmosphere_settings :: proc(settings: ^Core.Atmosphere_Settings) {
+	if settings == nil do return
+	DEMO_SESSION_TEST.atmosphere_set_calls += 1
+	DEMO_SESSION_TEST.atmosphere_set_value = settings^
+	if DEMO_SESSION_TEST.atmosphere_available do DEMO_SESSION_TEST.atmosphere = settings^
+}
+
+@(private = "file")
 demo_session_test_active_map_name :: proc() -> string {
 	return ""
 }
@@ -496,8 +513,10 @@ demo_session_test_services_begin :: proc(svc: ^Demo_Session_Test_Services) -> bo
 		active_world             = demo_session_test_active_world,
 	}
 	svc.renderer_abi = Core.Renderer_Service_ABI{
-		set_world    = demo_session_test_renderer_set_world,
-		active_world = demo_session_test_renderer_active_world,
+		set_world                = demo_session_test_renderer_set_world,
+		active_world             = demo_session_test_renderer_active_world,
+		atmosphere_settings      = demo_session_test_atmosphere_settings,
+		set_atmosphere_settings  = demo_session_test_set_atmosphere_settings,
 	}
 	svc.map_abi = Core.Map_DB_Service_ABI{
 		active_map_name = demo_session_test_active_map_name,
@@ -579,9 +598,9 @@ demo_session_init_installs_hooks_and_registers_rpcs :: proc(t: ^testing.T) {
 	testing.expect_value(t, DEMO_SESSION_TEST.spawn_hook_user_data, rawptr(nil))
 	testing.expect_value(t, DEMO_SESSION_TEST.rpc_user_data_calls, 1)
 
-	ids := [4]u32{
+	ids := [5]u32{
 		DEMO_RPC_JOIN, DEMO_RPC_PLAYER_SPAWNED, DEMO_RPC_PLAYER_INPUT,
-		DEMO_RPC_TOGGLE_ORIENTATION,
+		DEMO_RPC_TOGGLE_ORIENTATION, DEMO_RPC_DAY_SEED,
 	}
 	for id in ids {
 		handler := demo_session_test_rpc_handler(id)
@@ -690,7 +709,8 @@ demo_session_join_rpc_spawns_owned_player_with_network_id :: proc(t: ^testing.T)
 	for entry in DEMO_SESSION_TEST.entry_adds {
 		testing.expect_value(t, entry.ownership, Core.Replication_Ownership.Skip_Owner)
 	}
-	testing.expect_value(t, DEMO_SESSION_TEST.sent_rpc_calls, 1)
+	// The join response sends the day seed before the spawn response.
+	testing.expect_value(t, DEMO_SESSION_TEST.sent_rpc_calls, 2)
 	testing.expect_value(t, DEMO_SESSION_TEST.sent_rpc_id, DEMO_RPC_PLAYER_SPAWNED)
 	testing.expect_value(t, DEMO_SESSION_TEST.sent_rpc_target, Core.Replication_RPC_Target.Client)
 	testing.expect_value(t, DEMO_SESSION_TEST.sent_rpc_client, u32(7))
@@ -712,8 +732,55 @@ demo_session_join_rpc_spawns_owned_player_with_network_id :: proc(t: ^testing.T)
 	testing.expect_value(t, DEMO_SESSION_TEST.spawn_player_calls, 1)
 	testing.expect_value(t, DEMO_SESSION_TEST.owner_calls, 1)
 	testing.expect_value(t, DEMO_SESSION_TEST.network_id_calls, 2)
-	testing.expect_value(t, DEMO_SESSION_TEST.sent_rpc_calls, 2)
+	testing.expect_value(t, DEMO_SESSION_TEST.sent_rpc_calls, 4)
 	testing.expect_value(t, PROJECT_DEMO_SESSION.server_players[7], player)
+}
+
+@(test)
+demo_session_day_seed_rpc_replicates_seed_to_renderer :: proc(t: ^testing.T) {
+	svc: Demo_Session_Test_Services
+	if !demo_session_test_services_begin(&svc) {
+		testing.fail(t)
+		return
+	}
+	defer demo_session_test_services_end(&svc)
+
+	project_demo_session_init()
+	defer demo_session_test_shutdown()
+
+	handler := demo_session_test_rpc_handler(DEMO_RPC_DAY_SEED)
+	if handler == nil {
+		testing.fail(t)
+		return
+	}
+	PROJECT_DEMO_SESSION.role = .Client
+	DEMO_SESSION_TEST.atmosphere_available = true
+	DEMO_SESSION_TEST.atmosphere = Core.atmosphere_settings_default()
+	DEMO_SESSION_TEST.atmosphere.day_seed = 7
+	DEMO_SESSION_TEST.atmosphere.wind_direction = 2.5
+
+	payload: [8]u8
+	seed := u64(0x1122334455667788)
+	demo_session_test_put_u64_le(payload[:], seed)
+	message := Core.Replication_RPC_Message{
+		id      = DEMO_RPC_DAY_SEED,
+		target  = .Client,
+		sender  = 0,
+		payload = payload[:],
+	}
+	testing.expect(t, handler(&message, nil))
+	testing.expect_value(t, PROJECT_DEMO_SESSION.day_seed, seed)
+	testing.expect_value(t, PROJECT_DEMO_SESSION.day_seed_known, true)
+	testing.expect_value(t, DEMO_SESSION_TEST.atmosphere_set_calls, 1)
+	testing.expect_value(t, DEMO_SESSION_TEST.atmosphere_set_value.day_seed, seed)
+	testing.expect_value(t, DEMO_SESSION_TEST.atmosphere_set_value.wind_direction, f32(2.5))
+
+	// Malformed payloads and non-client roles are rejected.
+	testing.expect(t, !handler(&Core.Replication_RPC_Message{
+		id = DEMO_RPC_DAY_SEED, target = .Client, payload = payload[:7],
+	}, nil))
+	PROJECT_DEMO_SESSION.role = .Hosting
+	testing.expect(t, !handler(&message, nil))
 }
 
 @(test)

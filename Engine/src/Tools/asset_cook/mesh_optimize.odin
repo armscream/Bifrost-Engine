@@ -58,6 +58,12 @@ Vertex_Record :: struct #packed {
 	// each vertex's joints and weights attached. Zero for static meshes.
 	joints:   [4]u8,
 	weights:  [4]f32,
+	// Foliage GPU wind payload. Zero for non-wind meshes.
+	wind_pivot:  [3]f32,
+	wind_branch: f32,
+	wind_trunk:  f32,
+	wind_droop:  f32,
+	wind_phase:  f32,
 }
 
 VERTEX_RECORD_STRIDE :: int(size_of(Vertex_Record))

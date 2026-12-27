@@ -32,6 +32,7 @@ DEMO_RPC_JOIN :: u32(1)
 DEMO_RPC_PLAYER_SPAWNED :: u32(2)
 DEMO_RPC_PLAYER_INPUT :: u32(3)
 DEMO_RPC_TOGGLE_ORIENTATION :: u32(4)
+DEMO_RPC_DAY_SEED :: u32(5)
 
 Demo_Session_Role :: enum u8 {
 	None,
@@ -73,6 +74,8 @@ Demo_Session_State :: struct {
 	server_players:       map[u32]Core.Entity_Handle,
 	server_inputs:        map[u32]Demo_Player_Input,
 	server_frame:         u64,
+	day_seed:             u64,
+	day_seed_known:       bool,
 	server_spawn_slot:    u32,
 	client_player:        Core.Entity_Handle,
 	remote_network_id:    u64,
@@ -160,6 +163,8 @@ project_demo_session_clear_runtime_state :: proc() {
 	st.last_input_jump = false
 	st.server_frame = 0
 	st.server_spawn_slot = 0
+	st.day_seed = 0
+	st.day_seed_known = false
 	st.remote_spawn_position = {}
 	st.has_remote_spawn_position = false
 	if st.server_players != nil do clear(&st.server_players)
@@ -245,6 +250,49 @@ project_demo_get_f32_le :: proc(buf: []u8) -> f32 {
 	raw: u32
 	for i in 0 ..< 4 do raw |= u32(buf[i]) << (u32(i) * 8)
 	return transmute(f32)raw
+}
+
+@(private = "file")
+project_demo_session_read_day_seed :: proc() -> (seed: u64, ok: bool) {
+	atmo: Core.Atmosphere_Settings
+	if Core.engine_renderer_atmosphere_settings(&atmo) do return atmo.day_seed, true
+	if Core.engine_mapdb_atmosphere_settings(&atmo) do return atmo.day_seed, true
+	return 0, false
+}
+
+@(private = "file")
+project_demo_session_apply_day_seed :: proc(seed: u64) {
+	atmo: Core.Atmosphere_Settings
+	if !Core.engine_renderer_atmosphere_settings(&atmo) do return
+	if atmo.day_seed == seed do return
+	atmo.day_seed = seed
+	_ = Core.engine_renderer_set_atmosphere_settings(&atmo)
+}
+
+@(private = "file")
+project_demo_session_send_day_seed :: proc(client: u32) -> bool {
+	st := &PROJECT_DEMO_SESSION
+	payload: [8]u8
+	project_demo_put_u64_le(payload[:], st.day_seed)
+	return Core.engine_replication_rpc_send_to_client(DEMO_RPC_DAY_SEED, client, payload[:])
+}
+
+@(private = "file")
+project_demo_session_host_sync_day_seed :: proc() {
+	st := &PROJECT_DEMO_SESSION
+	if st.role != .Hosting do return
+	seed, ok := project_demo_session_read_day_seed()
+	if !ok do return
+	if !st.day_seed_known {
+		st.day_seed = seed
+		st.day_seed_known = true
+		return
+	}
+	if seed == st.day_seed do return
+	st.day_seed = seed
+	payload: [8]u8
+	project_demo_put_u64_le(payload[:], seed)
+	_ = Core.engine_replication_rpc_send_multicast(DEMO_RPC_DAY_SEED, payload[:])
 }
 
 @(private = "file")
@@ -394,6 +442,13 @@ project_demo_session_rpc_join :: proc(message: ^Core.Replication_RPC_Message) ->
 
 	entity, exists := st.server_players[client]
 	if exists && Core.engine_ecs_entity_is_alive(entity) {
+		if !st.day_seed_known {
+			if seed, ok := project_demo_session_read_day_seed(); ok {
+				st.day_seed = seed
+				st.day_seed_known = true
+			}
+		}
+		if st.day_seed_known do _ = project_demo_session_send_day_seed(client)
 		if net_id, ok := Core.engine_replication_ensure_entity_network_id(entity); ok {
 			position: [3]f32
 			transform: Core.Map_DB_Transform
@@ -416,6 +471,13 @@ project_demo_session_rpc_join :: proc(message: ^Core.Replication_RPC_Message) ->
 	position: [3]f32
 	transform: Core.Map_DB_Transform
 	if Core.engine_ecs_get_transform(entity, &transform) do position = transform.position
+	if !st.day_seed_known {
+		if seed, ok := project_demo_session_read_day_seed(); ok {
+			st.day_seed = seed
+			st.day_seed_known = true
+		}
+	}
+	if st.day_seed_known do _ = project_demo_session_send_day_seed(client)
 	_ = project_demo_session_send_spawn_response(client, net_id, position)
 	return true
 }
@@ -506,6 +568,17 @@ project_demo_session_rpc_player_spawned :: proc(message: ^Core.Replication_RPC_M
 }
 
 @(private = "file")
+project_demo_session_rpc_day_seed :: proc(message: ^Core.Replication_RPC_Message) -> bool {
+	st := &PROJECT_DEMO_SESSION
+	if st.role != .Client || len(message.payload) != 8 do return false
+	seed := project_demo_get_u64_le(message.payload)
+	st.day_seed = seed
+	st.day_seed_known = true
+	project_demo_session_apply_day_seed(seed)
+	return true
+}
+
+@(private = "file")
 project_demo_session_rpc :: proc(
 	message: ^Core.Replication_RPC_Message,
 	user_data: rawptr,
@@ -517,6 +590,7 @@ project_demo_session_rpc :: proc(
 	case DEMO_RPC_PLAYER_SPAWNED:     return project_demo_session_rpc_player_spawned(message)
 	case DEMO_RPC_PLAYER_INPUT:       return project_demo_session_rpc_player_input(message)
 	case DEMO_RPC_TOGGLE_ORIENTATION: return project_demo_session_rpc_toggle_orientation(message)
+	case DEMO_RPC_DAY_SEED:           return project_demo_session_rpc_day_seed(message)
 	}
 	return false
 }
@@ -543,6 +617,10 @@ project_demo_session_install_hooks :: proc() -> bool {
 		) && ok
 		ok = Core.engine_replication_rpc_register(
 			DEMO_RPC_TOGGLE_ORIENTATION, "demo_toggle_orientation",
+			rawptr(project_demo_session_rpc),
+		) && ok
+		ok = Core.engine_replication_rpc_register(
+			DEMO_RPC_DAY_SEED, "demo_day_seed",
 			rawptr(project_demo_session_rpc),
 		) && ok
 		if ok do st.rpc_registered = true
@@ -821,6 +899,10 @@ project_demo_session_start_host :: proc() {
 		return
 	}
 	st.role = .Hosting
+	if seed, ok := project_demo_session_read_day_seed(); ok {
+		st.day_seed = seed
+		st.day_seed_known = true
+	}
 	project_demo_session_host_clear_static_replication()
 	project_demo_session_host_view_sync()
 	log.infof("[Demo] hosting %s on %s:%d", DEMO_MAP_NAME, config.host, int(config.port))
@@ -1063,6 +1145,7 @@ project_demo_session_tick :: proc() {
 		project_demo_session_start_client()
 	}
 	if st.role == .Hosting {
+		project_demo_session_host_sync_day_seed()
 		project_demo_session_host_view_sync()
 	}
 	if st.role == .Client {

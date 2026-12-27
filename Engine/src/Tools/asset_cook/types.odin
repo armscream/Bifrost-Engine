@@ -54,6 +54,7 @@ Cook_Model_Wind :: struct {
 	amplitude: f32,
 	phase:     f32,
 	flags:     u32,
+	droop:     f32,
 }
 
 // Cook_Model_Provenance is optional generator metadata written into a

@@ -220,6 +220,7 @@ cook_write_bmodel_groups :: proc(
 			amplitude = wind.amplitude,
 			phase     = wind.phase,
 			flags     = wind.flags,
+			droop     = wind.droop,
 		}
 		append(&sections, formats.Container_Section_Data{
 			id = formats.BMODEL_SECTION_WIND,

@@ -481,6 +481,9 @@ Atmosphere_Settings :: struct {
 	// / animation wind field.
 	wind_direction:    f32,
 	wind_speed:        f32,
+	// Deterministic daily weather seed. 0 keeps the authored sliders exact;
+	// non-zero derives overcast, visibility, fog, clouds, moon and wind.
+	day_seed:          u64,
 }
 
 atmosphere_settings_default :: proc() -> Atmosphere_Settings {
@@ -504,6 +507,7 @@ atmosphere_settings_default :: proc() -> Atmosphere_Settings {
 		},
 		wind_direction    = 0.6,
 		wind_speed        = 12.0,
+		day_seed          = 0,
 	}
 }
 
@@ -529,8 +533,10 @@ volumetric_fog_settings_default :: proc() -> Volumetric_Fog_Settings {
 
 // Fixed little-endian records for the additive per-map sections.
 // Atmosphere grew from 48 bytes (legacy cloud_coverage/density/altitude/speed)
-// to 112 bytes with time-of-day, macro wind and three cloud layers.
-ATMOSPHERE_SETTINGS_SERIALIZED_SIZE :: 112
+// to 112 bytes with time-of-day/macro wind/three cloud layers, then 120 bytes
+// with the day seed. Decoding accepts both older sizes.
+ATMOSPHERE_SETTINGS_SERIALIZED_SIZE :: 120
+ATMOSPHERE_SETTINGS_V2_SIZE :: 112
 ATMOSPHERE_SETTINGS_LEGACY_SIZE :: 48
 VOLUMETRIC_FOG_SETTINGS_SERIALIZED_SIZE :: 20
 
@@ -584,6 +590,19 @@ post_codec_r_u32 :: proc(data: []u8, pos: ^int) -> u32 {
 @(private)
 post_codec_r_f32 :: proc(data: []u8, pos: ^int) -> f32 {
 	return transmute(f32)post_codec_r_u32(data, pos)
+}
+
+@(private)
+post_codec_w_u64 :: proc(out: []u8, pos: ^int, v: u64) {
+	post_codec_w_u32(out, pos, u32(v & 0xFFFF_FFFF))
+	post_codec_w_u32(out, pos, u32(v >> 32))
+}
+
+@(private)
+post_codec_r_u64 :: proc(data: []u8, pos: ^int) -> u64 {
+	lo := u64(post_codec_r_u32(data, pos))
+	hi := u64(post_codec_r_u32(data, pos))
+	return lo | (hi << 32)
 }
 
 level_post_settings_encode :: proc(settings: Level_Post_Settings) -> [LEVEL_POST_SETTINGS_SERIALIZED_SIZE]u8 {
@@ -675,34 +694,46 @@ atmosphere_settings_encode :: proc(settings: Atmosphere_Settings) -> [ATMOSPHERE
 		post_codec_w_f32(out[:], &pos, layer.speed)
 		post_codec_w_f32(out[:], &pos, layer.scale)
 	}
+	post_codec_w_u64(out[:], &pos, settings.day_seed)
 	return out
+}
+
+@(private)
+atmosphere_settings_read_v2 :: proc(data: []u8) -> (settings: Atmosphere_Settings, pos: int) {
+	pos = 0
+	settings.mode = Atmosphere_Mode(post_codec_r_u8(data, &pos))
+	settings.rayleigh = post_codec_r_f32(data, &pos)
+	settings.mie = post_codec_r_f32(data, &pos)
+	settings.ozone = post_codec_r_f32(data, &pos)
+	settings.haze = post_codec_r_f32(data, &pos)
+	settings.sun_intensity = post_codec_r_f32(data, &pos)
+	settings.time_of_day = post_codec_r_f32(data, &pos)
+	settings.sun_azimuth = post_codec_r_f32(data, &pos)
+	settings.ground_albedo = post_codec_r_f32(data, &pos)
+	settings.cloud_time_offset = post_codec_r_f32(data, &pos)
+	settings.wind_direction = post_codec_r_f32(data, &pos)
+	settings.wind_speed = post_codec_r_f32(data, &pos)
+	for i in 0 ..< 3 {
+		layer := &settings.cloud_layers[i]
+		layer.kind = Cloud_Type(post_codec_r_u8(data, &pos))
+		layer.coverage = post_codec_r_f32(data, &pos)
+		layer.density = post_codec_r_f32(data, &pos)
+		layer.altitude = post_codec_r_f32(data, &pos)
+		layer.speed = post_codec_r_f32(data, &pos)
+		layer.scale = post_codec_r_f32(data, &pos)
+	}
+	return
 }
 
 atmosphere_settings_decode :: proc(data: []u8) -> (settings: Atmosphere_Settings, ok: bool) {
 	if len(data) >= ATMOSPHERE_SETTINGS_SERIALIZED_SIZE {
-		pos := 0
-		settings.mode = Atmosphere_Mode(post_codec_r_u8(data, &pos))
-		settings.rayleigh = post_codec_r_f32(data, &pos)
-		settings.mie = post_codec_r_f32(data, &pos)
-		settings.ozone = post_codec_r_f32(data, &pos)
-		settings.haze = post_codec_r_f32(data, &pos)
-		settings.sun_intensity = post_codec_r_f32(data, &pos)
-		settings.time_of_day = post_codec_r_f32(data, &pos)
-		settings.sun_azimuth = post_codec_r_f32(data, &pos)
-		settings.ground_albedo = post_codec_r_f32(data, &pos)
-		settings.cloud_time_offset = post_codec_r_f32(data, &pos)
-		settings.wind_direction = post_codec_r_f32(data, &pos)
-		settings.wind_speed = post_codec_r_f32(data, &pos)
-		for i in 0 ..< 3 {
-			layer := &settings.cloud_layers[i]
-			layer.kind = Cloud_Type(post_codec_r_u8(data, &pos))
-			layer.coverage = post_codec_r_f32(data, &pos)
-			layer.density = post_codec_r_f32(data, &pos)
-			layer.altitude = post_codec_r_f32(data, &pos)
-			layer.speed = post_codec_r_f32(data, &pos)
-			layer.scale = post_codec_r_f32(data, &pos)
-		}
-		return settings, true
+		decoded, pos := atmosphere_settings_read_v2(data)
+		decoded.day_seed = post_codec_r_u64(data, &pos)
+		return decoded, true
+	}
+	if len(data) == ATMOSPHERE_SETTINGS_V2_SIZE {
+		decoded, _ := atmosphere_settings_read_v2(data)
+		return decoded, true
 	}
 	if len(data) != ATMOSPHERE_SETTINGS_LEGACY_SIZE do return {}, false
 	// Legacy 48-byte record: single cloud deck maps onto the low layer.
