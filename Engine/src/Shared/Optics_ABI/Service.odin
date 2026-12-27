@@ -54,6 +54,10 @@ Optics_Post_Settings :: struct {
 
 	thermal_mode:              Thermal_Overlay_Mode,
 	thermal_polarity:          Thermal_Polarity,
+	thermal_sensor:            Thermal_Sensor_Preset,
+	// Crops the thermal field of view relative to the host view (1 keeps the
+	// host FOV; smaller values zoom the sensor toward its optical axis).
+	thermal_fov_scale:         f32,
 	thermal_rect_enabled:      bool,
 	thermal_rect:              [4]f32,
 	thermal_color:             [3]f32,
@@ -70,6 +74,12 @@ Optics_Post_Settings :: struct {
 	thermal_dead_pixels:       f32,
 	thermal_nuc_interval:      f32,
 	thermal_nuc_flash:         f32,
+	// Microbolometer temporal integration time constant (seconds) and hysteresis
+	// deadband (normalized temperature). 0 disables each stage.
+	thermal_integration:       f32,
+	thermal_hysteresis:        f32,
+	// World-space plane masks that clip the NVG/thermal/scope output.
+	masks:                     [OPTICS_MAX_PLANES]Optics_Plane_Mask,
 }
 
 Optics_Service_ABI :: struct {

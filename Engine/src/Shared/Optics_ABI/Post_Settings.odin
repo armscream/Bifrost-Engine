@@ -48,6 +48,8 @@ NVG_AFTERIMAGE_STRENGTH_DEFAULT :: f32(1.0)
 
 THERMAL_MODE_DEFAULT :: Thermal_Overlay_Mode.Off
 THERMAL_POLARITY_DEFAULT :: Thermal_Polarity.White_Hot
+THERMAL_SENSOR_DEFAULT :: Thermal_Sensor_Preset.COTI
+THERMAL_FOV_SCALE_DEFAULT :: f32(1.0)
 // Centered inset covering 40% of the screen area (0.75 * 0.5333 = 0.40).
 THERMAL_RECT_DEFAULT :: [4]f32{0.125, 0.2333333, 0.75, 0.5333333}
 THERMAL_COLOR_DEFAULT :: [3]f32{1.0, 0.6, 0.0}
@@ -64,6 +66,8 @@ THERMAL_COLUMN_NOISE_DEFAULT :: f32(0.02)
 THERMAL_DEAD_PIXELS_DEFAULT :: f32(0.0005)
 THERMAL_NUC_INTERVAL_DEFAULT :: f32(8.0)
 THERMAL_NUC_FLASH_DEFAULT :: f32(0.35)
+THERMAL_INTEGRATION_DEFAULT :: f32(0.12)
+THERMAL_HYSTERESIS_DEFAULT :: f32(0.02)
 
 optics_post_settings_default :: #force_inline proc() -> Optics_Post_Settings {
 	return Optics_Post_Settings {
@@ -108,6 +112,8 @@ optics_post_settings_default :: #force_inline proc() -> Optics_Post_Settings {
 		nvg_afterimage_strength = NVG_AFTERIMAGE_STRENGTH_DEFAULT,
 		thermal_mode = THERMAL_MODE_DEFAULT,
 		thermal_polarity = THERMAL_POLARITY_DEFAULT,
+		thermal_sensor = THERMAL_SENSOR_DEFAULT,
+		thermal_fov_scale = THERMAL_FOV_SCALE_DEFAULT,
 		thermal_rect_enabled = false,
 		thermal_rect = THERMAL_RECT_DEFAULT,
 		thermal_color = THERMAL_COLOR_DEFAULT,
@@ -124,6 +130,8 @@ optics_post_settings_default :: #force_inline proc() -> Optics_Post_Settings {
 		thermal_dead_pixels = THERMAL_DEAD_PIXELS_DEFAULT,
 		thermal_nuc_interval = THERMAL_NUC_INTERVAL_DEFAULT,
 		thermal_nuc_flash = THERMAL_NUC_FLASH_DEFAULT,
+		thermal_integration = THERMAL_INTEGRATION_DEFAULT,
+		thermal_hysteresis = THERMAL_HYSTERESIS_DEFAULT,
 	}
 }
 
@@ -191,6 +199,13 @@ optics_post_settings_sanitize :: proc(settings: Optics_Post_Settings) -> Optics_
 	if !(out.thermal_dead_pixels >= 0.0 && out.thermal_dead_pixels <= 0.1) do out.thermal_dead_pixels = THERMAL_DEAD_PIXELS_DEFAULT
 	if !(out.thermal_nuc_interval >= 0.0 && out.thermal_nuc_interval <= 120.0) do out.thermal_nuc_interval = THERMAL_NUC_INTERVAL_DEFAULT
 	if !(out.thermal_nuc_flash >= 0.0 && out.thermal_nuc_flash <= 1.0) do out.thermal_nuc_flash = THERMAL_NUC_FLASH_DEFAULT
+	if !(out.thermal_integration >= 0.0 && out.thermal_integration <= 2.0) do out.thermal_integration = THERMAL_INTEGRATION_DEFAULT
+	out.thermal_integration = clamp(out.thermal_integration, 0.0, 2.0)
+	if !(out.thermal_hysteresis >= 0.0 && out.thermal_hysteresis <= 0.5) do out.thermal_hysteresis = THERMAL_HYSTERESIS_DEFAULT
+	out.thermal_hysteresis = clamp(out.thermal_hysteresis, 0.0, 0.5)
+	for i in 0 ..< OPTICS_MAX_PLANES {
+		out.masks[i] = optics_plane_mask_sanitize(out.masks[i])
+	}
 	switch out.thermal_mode {
 	case .Off, .Full_Thermal, .Patrol, .Outline:
 	case:
@@ -201,6 +216,13 @@ optics_post_settings_sanitize :: proc(settings: Optics_Post_Settings) -> Optics_
 	case:
 		out.thermal_polarity = THERMAL_POLARITY_DEFAULT
 	}
+	switch out.thermal_sensor {
+	case .COTI, .ECOTI, .ENVG_B, .PSQ_42:
+	case:
+		out.thermal_sensor = THERMAL_SENSOR_DEFAULT
+	}
+	if !(out.thermal_fov_scale >= 0.1 && out.thermal_fov_scale <= 4.0) do out.thermal_fov_scale = THERMAL_FOV_SCALE_DEFAULT
+	out.thermal_fov_scale = clamp(out.thermal_fov_scale, 0.1, 4.0)
 	default_rect := THERMAL_RECT_DEFAULT
 	for i in 0 ..< len(out.thermal_rect) {
 		v := out.thermal_rect[i]

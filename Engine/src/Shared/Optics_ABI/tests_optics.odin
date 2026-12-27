@@ -78,6 +78,104 @@ optics_presets_and_thermal_settings_sanitize :: proc(t: ^testing.T) {
 }
 
 @(test)
+optics_thermal_sensor_and_fov_sanitize :: proc(t: ^testing.T) {
+	def := optics_post_settings_default()
+	testing.expect_value(t, def.thermal_sensor, THERMAL_SENSOR_DEFAULT)
+	testing.expect_value(t, def.thermal_fov_scale, THERMAL_FOV_SCALE_DEFAULT)
+
+	bad := optics_post_settings_sanitize(Optics_Post_Settings {
+		thermal_sensor  = Thermal_Sensor_Preset(9),
+		thermal_fov_scale = 0.0,
+	})
+	testing.expect_value(t, bad.thermal_sensor, THERMAL_SENSOR_DEFAULT)
+	testing.expect_value(t, bad.thermal_fov_scale, THERMAL_FOV_SCALE_DEFAULT)
+
+	zoomed := optics_post_settings_sanitize(Optics_Post_Settings {thermal_fov_scale = 2.5})
+	testing.expect_value(t, zoomed.thermal_fov_scale, f32(2.5))
+}
+
+@(test)
+optics_scope_screen_mapping_uses_lens_center_and_zoom :: proc(t: ^testing.T) {
+	settings := renderer_scope_settings_default()
+	settings.lens_center = {0.3, 0.6}
+	settings.lens_radius = 0.4
+	settings.magnification = 2.0
+
+	center := scope_screen_source_uv(settings, 1.6, {0.5, 0.5})
+	testing.expect(t, abs(center[0] - 0.3) < 1e-5 && abs(center[1] - 0.6) < 1e-5)
+
+	corner := scope_screen_source_uv(settings, 1.6, {1.0, 1.0})
+	// Full display delta 0.5 spans r / magn = 0.2 height units; x is aspect-scaled.
+	testing.expect(t, abs((corner[0] - 0.3) - 0.125) < 1e-4)
+	testing.expect(t, abs((corner[1] - 0.6) - 0.2) < 1e-4)
+}
+
+@(test)
+optics_scope_source_px_per_display_matches_mode :: proc(t: ^testing.T) {
+	settings := renderer_scope_settings_default()
+	settings.lens_radius = 0.4
+	settings.magnification = 2.0
+
+	aux := scope_source_px_per_display_px(settings, 1024, 450, 600, true)
+	testing.expect(t, abs(aux - 1024.0 / 480.0) < 1e-4)
+
+	screen := scope_source_px_per_display_px(settings, 1024, 450, 600, false)
+	testing.expect(t, abs(screen - 0.375) < 1e-5)
+}
+
+@(test)
+optics_thermal_temporal_settings_sanitize :: proc(t: ^testing.T) {
+	def := optics_post_settings_default()
+	testing.expect_value(t, def.thermal_integration, THERMAL_INTEGRATION_DEFAULT)
+	testing.expect_value(t, def.thermal_hysteresis, THERMAL_HYSTERESIS_DEFAULT)
+	out := optics_post_settings_sanitize(Optics_Post_Settings {
+		thermal_integration = -1.0,
+		thermal_hysteresis  = 5.0,
+	})
+	testing.expect_value(t, out.thermal_integration, THERMAL_INTEGRATION_DEFAULT)
+	testing.expect_value(t, out.thermal_hysteresis, THERMAL_HYSTERESIS_DEFAULT)
+	clamped := optics_post_settings_sanitize(Optics_Post_Settings {
+		thermal_integration = 0.5,
+		thermal_hysteresis  = 0.25,
+	})
+	testing.expect_value(t, clamped.thermal_integration, f32(0.5))
+	testing.expect_value(t, clamped.thermal_hysteresis, f32(0.25))
+}
+
+@(test)
+optics_plane_mask_sanitize_normalizes_and_defaults_roles :: proc(t: ^testing.T) {
+	def := optics_plane_mask_default()
+	testing.expect_value(t, def.shape, Optics_Plane_Shape.Circle)
+
+	bad := optics_plane_mask_sanitize(Optics_Plane_Mask {
+		enabled     = true,
+		shape       = Optics_Plane_Shape(9),
+		center      = {1, 2, 3},
+		right       = {2, 0, 0},
+		up          = {1, 1, 0},
+		half_width  = -1.0,
+		half_height = 0.0,
+		softness    = 9.0,
+	})
+	testing.expect_value(t, bad.shape, Optics_Plane_Shape.Circle)
+	testing.expect(t, abs(bad.right[0] - 1.0) < 1e-5)
+	testing.expect(t, abs(bad.right[1]) < 1e-5 && abs(bad.right[2]) < 1e-5)
+	testing.expect(t, abs(bad.up[1] - 1.0) < 1e-5)
+	testing.expect(t, abs(bad.up[0]) < 1e-5)
+	testing.expect_value(t, bad.half_width, f32(0.5))
+	testing.expect_value(t, bad.half_height, f32(0.5))
+	testing.expect_value(t, bad.softness, f32(0.5))
+	testing.expect(t, bad.nvg && bad.thermal && bad.scope)
+
+	quad := optics_plane_mask_sanitize(Optics_Plane_Mask {
+		enabled = true,
+		shape   = .Quad,
+		thermal = true,
+	})
+	testing.expect(t, !quad.nvg && quad.thermal && !quad.scope)
+}
+
+@(test)
 optics_anti_gamma_sanitize_guards_range :: proc(t: ^testing.T) {
 	out := optics_post_settings_sanitize(Optics_Post_Settings {
 		anti_gamma_black_floor = -1.0,

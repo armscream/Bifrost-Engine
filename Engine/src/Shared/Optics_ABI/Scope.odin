@@ -74,6 +74,41 @@ renderer_scope_settings_default :: proc() -> Renderer_Scope_Settings {
 	}
 }
 
+// scope_screen_source_uv maps a screen-space scope display UV to the main target
+// UV it represents. The scope display spans 2 * lens_radius height units magnified
+// by the optical zoom, so a display UV delta of d spans d * 2r / magn in height
+// units, divided by the screen aspect in x.
+scope_screen_source_uv :: proc(
+	settings: Renderer_Scope_Settings,
+	aspect: f32,
+	uv: [2]f32,
+) -> [2]f32 {
+	r := max(settings.lens_radius, 0.01)
+	mag := settings.magnification * (1.0 / max(2.0 * r, 0.01))
+	inv_mag := 1.0 / max(mag, 1.0e-4)
+	a := max(aspect, 1.0e-4)
+	return {
+		settings.lens_center[0] + (uv[0] - 0.5) * inv_mag / a,
+		settings.lens_center[1] + (uv[1] - 0.5) * inv_mag,
+	}
+}
+
+// scope_source_px_per_display_px converts display pixels to source target pixels
+// for one scope pass. Auxiliary targets are already magnified and lens-centred;
+// screen-space targets are the main scene magnified by the optical zoom.
+scope_source_px_per_display_px :: proc(
+	settings: Renderer_Scope_Settings,
+	resolution: u32,
+	render_h, swap_h: f32,
+	aux: bool,
+) -> f32 {
+	r := max(settings.lens_radius, 0.01)
+	if aux {
+		return f32(max(resolution, 1)) / (2.0 * r * max(swap_h, 1.0))
+	}
+	return max(render_h, 1.0) / (max(settings.magnification, 1.0) * max(swap_h, 1.0))
+}
+
 // renderer_scope_settings_sanitize clamps hand-edited or UI-authored scope
 // parameters and resolves resolution 0 to the magnification default.
 renderer_scope_settings_sanitize :: proc(settings: Renderer_Scope_Settings) -> Renderer_Scope_Settings {

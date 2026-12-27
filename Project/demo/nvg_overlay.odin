@@ -102,6 +102,11 @@ Demo_Nvg_Overlay_State :: struct {
 	tube_preset:         Optics.NVG_Tube_Preset,
 	thermal_mode:        Optics.Thermal_Overlay_Mode,
 	thermal_polarity:    Optics.Thermal_Polarity,
+	thermal_sensor:      Optics.Thermal_Sensor_Preset,
+	thermal_fov_scale:   f32,
+	thermal_integration: f32,
+	thermal_hysteresis:  f32,
+	plane_mask_enabled:  bool,
 	model_entity:        Core.Entity_Handle,
 	lens_center:         [2]f32,
 	lens_radius:         f32,
@@ -117,6 +122,11 @@ PROJECT_NVG_OVERLAY := Demo_Nvg_Overlay_State{
 	tube_preset       = .Gen3_White,
 	thermal_mode      = .Off,
 	thermal_polarity  = .White_Hot,
+	thermal_sensor    = Optics.THERMAL_SENSOR_DEFAULT,
+	thermal_fov_scale = Optics.THERMAL_FOV_SCALE_DEFAULT,
+	thermal_integration = Optics.THERMAL_INTEGRATION_DEFAULT,
+	thermal_hysteresis  = Optics.THERMAL_HYSTERESIS_DEFAULT,
+	plane_mask_enabled  = true,
 	model_entity      = Core.ENTITY_HANDLE_INVALID,
 	lens_center       = SCOPE_LENS_FALLBACK_CENTER,
 	lens_radius       = SCOPE_LENS_RADIUS,
@@ -160,6 +170,8 @@ NVG_AUTO_OFF_FRAME: int = -1
 @(private = "file")
 PVS_SWAY_ENABLED: bool
 @(private = "file")
+SCOPE_FORCE_SCREEN_SPACE: bool
+@(private = "file")
 PVS_SWAY_PHASE: f32
 @(private = "file")
 NVG_GAIN_REPEAT_TIMER: f32
@@ -191,6 +203,43 @@ NVG_PRESET_CYCLE := [?]Demo_Nvg_Preset {
 	{"PVS-504 Gen 3 upgrade", .PVS_504_Gen3_Upgrade, .Off, .White_Hot},
 }
 
+// Builds a camera-facing synthetic plane that projects to the requested
+// screen-space lens circle so the demo exercises the plane-attached mask path.
+@(private = "file")
+project_nvg_plane_mask :: proc(center: [2]f32, radius: f32, softness: f32) -> (mask: Optics.Optics_Plane_Mask, ok: bool) {
+	if !CAMERA_FRAME.valid do return {}, false
+	aspect := project_nvg_render_aspect()
+	dist := f32(0.5)
+	tan_half := f32(1.0) / max(abs(CAMERA_FRAME.view_proj[5]), 1.0e-4)
+	x_ndc := 2.0 * center[0] - 1.0
+	y_ndc := 1.0 - 2.0 * center[1]
+	off_r := x_ndc * dist * tan_half * aspect
+	off_u := y_ndc * dist * tan_half
+	pos := CAMERA_FRAME.position
+	fwd := CAMERA_FRAME.forward
+	rgt := CAMERA_FRAME.right
+	upv := CAMERA_FRAME.up
+	world_center := [3]f32{
+		pos[0] + fwd[0] * dist + rgt[0] * off_r + upv[0] * off_u,
+		pos[1] + fwd[1] * dist + rgt[1] * off_r + upv[1] * off_u,
+		pos[2] + fwd[2] * dist + rgt[2] * off_r + upv[2] * off_u,
+	}
+	half := radius * 2.0 * dist * tan_half
+	mask = Optics.optics_plane_mask_default()
+	mask.enabled = true
+	mask.nvg = true
+	mask.thermal = true
+	mask.scope = true
+	mask.shape = .Circle
+	mask.center = world_center
+	mask.right = rgt
+	mask.up = upv
+	mask.half_width = max(half, 1.0e-3)
+	mask.half_height = max(half, 1.0e-3)
+	mask.softness = clamp(softness / max(radius, 1.0e-4), 0.001, 0.5)
+	return mask, true
+}
+
 @(private = "file")
 project_nvg_overlay_apply :: proc(force_off := false) {
 	optics := Optics.optics_service_from_registry(Core.engine_service_registry())
@@ -207,6 +256,12 @@ project_nvg_overlay_apply :: proc(force_off := false) {
 		noise_strength = 0.015
 	}
 	spec := Optics.nvg_tube_spec(st.tube_preset)
+	desired_masks: [Optics.OPTICS_MAX_PLANES]Optics.Optics_Plane_Mask
+	if st.plane_mask_enabled && (nvg_active || (st.scope_enabled && !force_off)) {
+		if mask, mask_ok := project_nvg_plane_mask(st.lens_center, st.lens_radius, st.lens_softness); mask_ok {
+			desired_masks[0] = mask
+		}
+	}
 	demo_rect := [4]f32{0.125, 0.2333333, 0.75, 0.5333333}
 	// The fused thermal modes belong to the NVG presets; without the tube the
 	// normal view must not carry any NVG/thermal post overlay.
@@ -229,9 +284,14 @@ project_nvg_overlay_apply :: proc(force_off := false) {
 	    settings.nvg_eye_adapt_seconds == 1.5 &&
 	    settings.nvg_outside_darken == 0.90 &&
 	    settings.nvg_afterimage_strength == 0.75 &&
-	    settings.thermal_mode == effective_thermal &&
-	    settings.thermal_polarity == st.thermal_polarity &&
-	    settings.thermal_rect_enabled == desired_thermal_rect_enabled &&
+	settings.thermal_mode == effective_thermal &&
+	settings.thermal_polarity == st.thermal_polarity &&
+	settings.thermal_sensor == st.thermal_sensor &&
+	settings.thermal_fov_scale == st.thermal_fov_scale &&
+	settings.thermal_integration == st.thermal_integration &&
+	settings.thermal_hysteresis == st.thermal_hysteresis &&
+	settings.masks == desired_masks &&
+	settings.thermal_rect_enabled == desired_thermal_rect_enabled &&
 	    settings.thermal_rect == demo_rect &&
 	    settings.thermal_fusion_blend == 0.65 &&
 	    settings.thermal_misalignment == DEMO_THERMAL_MISALIGNMENT &&
@@ -267,6 +327,11 @@ project_nvg_overlay_apply :: proc(force_off := false) {
 
 	settings.thermal_mode = effective_thermal
 	settings.thermal_polarity = st.thermal_polarity
+	settings.thermal_sensor = st.thermal_sensor
+	settings.thermal_fov_scale = st.thermal_fov_scale
+	settings.thermal_integration = st.thermal_integration
+	settings.thermal_hysteresis = st.thermal_hysteresis
+	settings.masks = desired_masks
 	settings.thermal_rect_enabled = desired_thermal_rect_enabled
 	// Centered inset with 40% of the screen area: 0.75 * 0.5333333 = 0.40.
 	settings.thermal_rect = demo_rect
@@ -312,15 +377,18 @@ project_scope_apply :: proc(force_off := false) {
 	thermal_active := nvg_on && st.thermal_mode != .Off
 	zoom := clamp(PROJECT_DEMO_OPTIONS.scope_zoom, SCOPE_ZOOM_MIN, SCOPE_ZOOM_MAX)
 	aux_res := project_scope_aux_resolution()
+	// An attached mask plane makes the optic true PiP from the main HDR, so it
+	// does not need the auxiliary camera. BF_NVG_NO_PLANE restores the aux path.
+	use_screen_space := SCOPE_FORCE_SCREEN_SPACE || PROJECT_NVG_OVERLAY.plane_mask_enabled
 	switch {
 	case scope_on:
-		// Always use the true auxiliary scene render for the scope PiP instead
-		// of cropping/upscaling the main view in screen space.
-		scope.mode = .Auxiliary
+		// Auxiliary renders a dedicated scene view; screen-space samples the
+		// main target around the attached mask plane (PiP without a second camera).
+		scope.mode = use_screen_space ? .Screen_Space : .Auxiliary
 		scope.magnification = zoom
 		scope.resolution = aux_res
 	case nvg_on:
-		scope.mode = .Auxiliary
+		scope.mode = use_screen_space ? .Screen_Space : .Auxiliary
 		// The NVG-only glass uses the same optical zoom as the scope, with
 		// the engine's circular-mask magnification compensation.
 		scope.magnification = zoom
@@ -396,9 +464,31 @@ project_nvg_overlay_init :: proc() {
 		}
 	}
 	if project_nvg_env_enabled("BF_NVG_GAMMA_GUARD") do st.gamma_guard_enabled = true
+	if project_nvg_env_enabled("BF_NVG_NO_PLANE") do st.plane_mask_enabled = false
+	SCOPE_FORCE_SCREEN_SPACE = project_nvg_env_enabled("BF_NVG_SCREEN_SPACE")
+	if v, ok := os.lookup_env_alloc("BF_NVG_THERMAL_INTEGRATION", context.temp_allocator); ok {
+		if f, parsed := strconv.parse_f32(v); parsed && f >= 0 {
+			st.thermal_integration = clamp(f, 0.0, 2.0)
+		}
+	}
+	if v, ok := os.lookup_env_alloc("BF_NVG_THERMAL_HYSTERESIS", context.temp_allocator); ok {
+		if f, parsed := strconv.parse_f32(v); parsed && f >= 0 {
+			st.thermal_hysteresis = clamp(f, 0.0, 0.5)
+		}
+	}
 	if v, ok := os.lookup_env_alloc("BF_NVG_THERMAL", context.temp_allocator); ok {
 		if n, parsed := strconv.parse_int(v); parsed {
 			st.thermal_mode = Optics.Thermal_Overlay_Mode(clamp(n, 0, 3))
+		}
+	}
+	if v, ok := os.lookup_env_alloc("BF_NVG_THERMAL_SENSOR", context.temp_allocator); ok {
+		if n, parsed := strconv.parse_int(v); parsed {
+			st.thermal_sensor = Optics.Thermal_Sensor_Preset(clamp(n, 0, 3))
+		}
+	}
+	if v, ok := os.lookup_env_alloc("BF_NVG_THERMAL_FOV", context.temp_allocator); ok {
+		if f, parsed := strconv.parse_f32(v); parsed {
+			st.thermal_fov_scale = clamp(f, 0.1, 4.0)
 		}
 	}
 	// The PVS-14 test mesh is disabled for now; BF_NVG_MODEL opts back in for captures.
