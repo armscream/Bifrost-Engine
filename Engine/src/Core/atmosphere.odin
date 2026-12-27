@@ -81,8 +81,18 @@ atmosphere_sun_direction :: proc(settings: Atmosphere_Settings, climate: Climate
 	return {0, 1, 0}
 }
 
+// AEROSOL_TINT_NEUTRAL leaves the haze extinction and scattering neutral.
+// Values above 1 extinguish more of that channel and scatter less of it: dust
+// has stronger blue extinction (yellow-orange sun, brown horizon), haze stays
+// near neutral-to-blue.
+AEROSOL_TINT_NEUTRAL :: [3]f32{1.0, 1.0, 1.0}
+
 @(private = "file")
-atmo_extinction :: proc(altitude: f32, settings: Atmosphere_Settings) -> [3]f32 {
+atmo_extinction :: proc(
+	altitude: f32,
+	settings: Atmosphere_Settings,
+	aerosol_tint: [3]f32,
+) -> [3]f32 {
 	alt := max(altitude, 0.0)
 	density_ray := math.exp(-alt / ATMO_RAYLEIGH_HEIGHT)
 	density_mie := math.exp(-alt / ATMO_MIE_HEIGHT)
@@ -93,10 +103,15 @@ atmo_extinction :: proc(altitude: f32, settings: Atmosphere_Settings) -> [3]f32 
 	mie := settings.mie * density_mie * 1.11
 	haze := settings.haze * density_haze * 1.11
 	ozo := settings.ozone * density_ozo
+	tint := [3]f32{
+		max(aerosol_tint[0], 0.2),
+		max(aerosol_tint[1], 0.2),
+		max(aerosol_tint[2], 0.2),
+	}
 	return {
-		ATMO_BETA_RAYLEIGH[0] * ray + ATMO_BETA_MIE[0] * mie + ATMO_BETA_HAZE[0] * haze + ATMO_BETA_OZONE[0] * ozo,
-		ATMO_BETA_RAYLEIGH[1] * ray + ATMO_BETA_MIE[1] * mie + ATMO_BETA_HAZE[1] * haze + ATMO_BETA_OZONE[1] * ozo,
-		ATMO_BETA_RAYLEIGH[2] * ray + ATMO_BETA_MIE[2] * mie + ATMO_BETA_HAZE[2] * haze + ATMO_BETA_OZONE[2] * ozo,
+		ATMO_BETA_RAYLEIGH[0] * ray + ATMO_BETA_MIE[0] * mie + ATMO_BETA_HAZE[0] * haze * tint[0] + ATMO_BETA_OZONE[0] * ozo,
+		ATMO_BETA_RAYLEIGH[1] * ray + ATMO_BETA_MIE[1] * mie + ATMO_BETA_HAZE[1] * haze * tint[1] + ATMO_BETA_OZONE[1] * ozo,
+		ATMO_BETA_RAYLEIGH[2] * ray + ATMO_BETA_MIE[2] * mie + ATMO_BETA_HAZE[2] * haze * tint[2] + ATMO_BETA_OZONE[2] * ozo,
 	}
 }
 
@@ -104,7 +119,11 @@ atmo_extinction :: proc(altitude: f32, settings: Atmosphere_Settings) -> [3]f32 
 // sun direction to the top of the atmosphere. Returns the RGB transmittance
 // (1 = full white sun above the atmosphere). Zero when the sun is below the
 // horizon (the planet occludes it).
-atmosphere_sun_transmittance :: proc(dir: [3]f32, settings: Atmosphere_Settings) -> [3]f32 {
+atmosphere_sun_transmittance :: proc(
+	dir: [3]f32,
+	settings: Atmosphere_Settings,
+	aerosol_tint: [3]f32,
+) -> [3]f32 {
 	l := math.sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2])
 	if !(l > 1e-5) do return {0, 0, 0}
 	d := [3]f32{dir[0] / l, dir[1] / l, dir[2] / l}
@@ -124,7 +143,7 @@ atmosphere_sun_transmittance :: proc(dir: [3]f32, settings: Atmosphere_Settings)
 		t := (f32(i) + 0.5) * dt
 		p := [3]f32{d[0] * t, ATMO_PLANET_RADIUS + d[1] * t, d[2] * t}
 		radius := math.sqrt(p[0] * p[0] + p[1] * p[1] + p[2] * p[2])
-		ext := atmo_extinction(radius - ATMO_PLANET_RADIUS, settings)
+		ext := atmo_extinction(radius - ATMO_PLANET_RADIUS, settings, aerosol_tint)
 		od[0] += ext[0] * dt
 		od[1] += ext[1] * dt
 		od[2] += ext[2] * dt
@@ -142,12 +161,13 @@ atmosphere_resolve_sun :: proc(
 	sky_mode: Atmosphere_Mode,
 	env_dir, env_radiance: [3]f32,
 	ambient: f32,
+	aerosol_tint: [3]f32,
 ) -> (dir: [3]f32, radiance: [3]f32) {
 	dir = env_dir
 	radiance = env_radiance
 	if sky_mode == .Procedural {
 		dir = atmosphere_sun_direction(settings, climate)
-		tr := atmosphere_sun_transmittance(dir, settings)
+		tr := atmosphere_sun_transmittance(dir, settings, aerosol_tint)
 		scale := ATMOSPHERE_SUN_KEY_LUMINANCE * max(settings.sun_intensity, 0.0)
 		radiance = {tr[0] * scale, tr[1] * scale, tr[2] * scale}
 	}
@@ -158,7 +178,11 @@ atmosphere_resolve_sun :: proc(
 // atmosphere_sky_ambient approximates the sky's diffuse irradiance for the
 // procedural sky so terrain and props do not read the (often night) HDRI cube
 // as their only ambient. Fades through twilight and tints warm near the horizon.
-atmosphere_sky_ambient :: proc(sun_dir: [3]f32, settings: Atmosphere_Settings) -> [3]f32 {
+atmosphere_sky_ambient :: proc(
+	sun_dir: [3]f32,
+	settings: Atmosphere_Settings,
+	aerosol_tint: [3]f32,
+) -> [3]f32 {
 	elev := sun_dir[1]
 	day := clamp((elev + 0.12) / 0.35, 0.0, 1.0)
 	day = day * day * (3.0 - 2.0 * day)
@@ -183,23 +207,53 @@ atmosphere_sky_ambient :: proc(sun_dir: [3]f32, settings: Atmosphere_Settings) -
 	col[0] *= math.exp(-0.020 * oz)
 	col[1] *= math.exp(-0.050 * oz)
 	col[2] *= math.exp(-0.006 * oz)
+	// Aerosol tint shifts the diffuse sky toward the dust/haze colour (weaker
+	// blue under dust, neutral-to-blue haze).
+	col[0] /= max(aerosol_tint[0], 0.2)
+	col[1] /= max(aerosol_tint[1], 0.2)
+	col[2] /= max(aerosol_tint[2], 0.2)
+	// Solid overcast reads as a flat grey dome instead of a blue sky.
+	if overcast := atmosphere_cloud_overcast(settings); overcast > 0.0 {
+		grey := [3]f32{0.62, 0.65, 0.70}
+		w := clamp(0.82 * overcast, 0.0, 1.0)
+		col[0] = col[0] * (1.0 - w) + grey[0] * w
+		col[1] = col[1] * (1.0 - w) + grey[1] * w
+		col[2] = col[2] * (1.0 - w) + grey[2] * w
+	}
 	k := ATMOSPHERE_SUN_KEY_LUMINANCE * 0.24 * max(settings.sun_intensity, 0.0) * day *
 		(1.0 + 0.25 * veil)
 	return {col[0] * k, col[1] * k, col[2] * k}
 }
 
-// atmosphere_cloud_attenuation is the fraction of direct sunlight and sky
-// ambient that survives the procedural cloud deck. Clear skies stay near 1;
-// dense overcast coverage reduces both so the ground stops reading as sunlit.
-atmosphere_cloud_attenuation :: proc(settings: Atmosphere_Settings) -> f32 {
+// atmosphere_cloud_overcast derives the cloud deck overcast driver in 0..1.
+// Cirrus ice is thin and does not close the sky like a water cloud deck.
+atmosphere_cloud_overcast :: proc(settings: Atmosphere_Settings) -> f32 {
 	total := f32(0)
 	for i in 0 ..< 3 {
 		layer := settings.cloud_layers[i]
-		total += clamp(layer.coverage, 0.0, 1.0) * clamp(layer.density, 0.0, 2.0) * (1.0 - 0.18 * f32(i))
+		kind_weight := f32(1.0)
+		switch layer.kind {
+		case .Cirrus:      kind_weight = 0.15
+		case .Altocumulus: kind_weight = 0.85
+		case .Stratus, .Cumulus:
+		}
+		total += clamp(layer.coverage, 0.0, 1.0) * clamp(layer.density, 0.0, 2.0) *
+			kind_weight * (1.0 - 0.18 * f32(i))
 	}
 	t := clamp((total - 0.25) / 0.75, 0.0, 1.0)
-	overcast := t * t * (3.0 - 2.0 * t)
-	return 1.0 - 0.65 * overcast
+	return t * t * (3.0 - 2.0 * t)
+}
+
+// atmosphere_cloud_attenuation is the fraction of direct sunlight that reaches
+// the ground through the procedural cloud deck (0.18 at full overcast).
+atmosphere_cloud_attenuation :: proc(settings: Atmosphere_Settings) -> f32 {
+	return 1.0 - 0.82 * atmosphere_cloud_overcast(settings)
+}
+
+// atmosphere_cloud_diffuse_scale lifts the diffuse sky ambient as overcast
+// rises so the ground stays lit by the grey dome instead of going dark.
+atmosphere_cloud_diffuse_scale :: proc(settings: Atmosphere_Settings) -> f32 {
+	return 1.0 + 0.15 * atmosphere_cloud_overcast(settings)
 }
 
 // atmosphere_wind_vector is the map's macro wind vector (world XZ, no Y),
@@ -357,6 +411,8 @@ Day_Weather :: struct {
 	storm_intensity:         f32,
 	precip_type:             Precip_Type,
 	precip_intensity:        f32,
+	dust_intensity:          f32,
+	aerosol_tint:            [3]f32,
 }
 
 @(private = "file")
@@ -467,6 +523,23 @@ Climate_Normals :: struct {
 	wind_scale:        f32,
 	wind_temp_swing_c: f32,
 	snow_line_m:       f32,
+	aerosol_tint:      [3]f32,
+}
+
+@(private = "file")
+CLIMATE_BIOME_AEROSOL_TINT := [CLIMATE_BIOME_COUNT][3]f32{
+	{1.00, 1.00, 1.02}, // Temperate
+	{1.00, 1.00, 1.03}, // Boreal
+	{0.99, 1.00, 1.04}, // Tundra
+	{0.82, 0.96, 1.34}, // Hot_Desert
+	{0.84, 0.97, 1.30}, // Cold_Desert
+	{0.88, 0.98, 1.22}, // Steppe
+	{0.97, 0.99, 1.06}, // Mediterranean
+	{0.98, 1.00, 1.02}, // Tropical
+	{0.90, 0.98, 1.18}, // Savanna
+	{0.97, 0.99, 1.06}, // Coastal
+	{0.99, 1.00, 1.04}, // Alpine
+	{0.98, 1.00, 1.02}, // Wetland
 }
 
 // climate_season_factor maps the season axis to a temperature multiplier:
@@ -521,6 +594,7 @@ climate_normals :: proc(climate: Climate_Settings) -> Climate_Normals {
 		wind_scale        = max(profile.wind_scale + climate.wind_bias, 0.0),
 		wind_temp_swing_c = profile.wind_temp_swing_c,
 		snow_line_m       = snow_line,
+		aerosol_tint      = CLIMATE_BIOME_AEROSOL_TINT[biome],
 	}
 }
 
@@ -568,6 +642,7 @@ weather_day_sample :: proc(settings: Atmosphere_Settings, climate: Climate_Setti
 		wind_temp_c            = normals.temp_mean_c,
 		wind_chill_c           = normals.temp_mean_c,
 		snow_line_m            = normals.snow_line_m,
+		aerosol_tint           = AEROSOL_TINT_NEUTRAL,
 	}
 	for i in 0 ..< 3 {
 		layer := settings.cloud_layers[i]
@@ -605,22 +680,6 @@ weather_day_sample :: proc(settings: Atmosphere_Settings, climate: Climate_Setti
 	out.visibility = visibility
 	out.ground_fog = ground_fog
 	out.froxel_fog = froxel_fog
-	out.rayleigh_scale = 0.92 + 0.16 * (1.0 - murky)
-	out.mie_scale = 0.80 + 1.30 * murky
-	out.ozone_scale = 0.85 + 0.30 * (1.0 - murky)
-	out.haze_add = 0.80 * haze + 0.20 * murky
-	out.sun_scale = clamp(0.80 + 0.22 * (1.0 - overcast) + 0.10 * (1.0 - murky), 0.75, 1.20)
-	out.fog_density_scale = 0.40 + 0.75 * overcast + 1.00 * ground_fog + 0.25 * haze
-	// Additive floor so maps with negligible authored fog still get visible
-	// ground mist / froxel fog on seeded foggy days.
-	out.fog_density_add = 0.040 * ground_fog + 0.012 * froxel_fog
-	out.fog_falloff_scale = 1.0 + 1.8 * ground_fog
-	out.fog_base_height_add = 5.0 * ground_fog
-	out.froxel_density_scale = 0.45 + 0.85 * froxel_fog + 0.35 * ground_fog
-	// Damp, humid and foggy days scatter the key light more strongly and more
-	// forward toward the viewer (stronger Tyndall halo / shafts).
-	out.fog_sun_scatter_scale = clamp(0.75 + 0.65 * humidity + 0.45 * ground_fog + 0.25 * haze, 0.60, 2.20)
-	out.fog_anisotropy_add = clamp(0.08 * humidity + 0.13 * ground_fog + 0.05 * haze, 0.0, 0.30)
 	out.height_fog_blend_scale = 1.0 - 0.60 * froxel_fog
 
 	wind_angle := settings.wind_direction + (weather_unit(seed, 6) - 0.5) * 1.6
@@ -677,6 +736,42 @@ weather_day_sample :: proc(settings: Atmosphere_Settings, climate: Climate_Setti
 	}
 	out.precip_type = precip
 	out.precip_intensity = precip_intensity
+	if precip == .Dust do out.dust_intensity = precip_intensity
+
+	// Haze and dust blend the biome's aerosol hue into the spectral extinction;
+	// the neutral seed keeps the tint white. Dust also thickens the aerosol veil
+	// so sandstorms tint the sun and horizon.
+	aerosol_strength := clamp(0.55 * haze + 0.90 * out.dust_intensity, 0.0, 1.0)
+	for c in 0 ..< 3 {
+		out.aerosol_tint[c] = 1.0 + (normals.aerosol_tint[c] - 1.0) * aerosol_strength
+	}
+
+	out.rayleigh_scale = 0.92 + 0.16 * (1.0 - murky)
+	out.mie_scale = 0.80 + 1.30 * murky + 0.60 * out.dust_intensity
+	out.ozone_scale = 0.85 + 0.30 * (1.0 - murky)
+	out.haze_add = clamp(0.80 * haze + 0.20 * murky + 1.10 * out.dust_intensity, 0.0, 4.0)
+	out.sun_scale = clamp(
+		0.80 + 0.22 * (1.0 - overcast) + 0.10 * (1.0 - murky) - 0.10 * out.dust_intensity,
+		0.65, 1.20,
+	)
+	out.fog_density_scale = 0.40 + 0.75 * overcast + 1.00 * ground_fog + 0.25 * haze
+	// Additive floor so maps with negligible authored fog still get visible
+	// ground mist / froxel fog on seeded foggy days.
+	out.fog_density_add = 0.040 * ground_fog + 0.012 * froxel_fog
+	out.fog_falloff_scale = 1.0 + 1.8 * ground_fog
+	out.fog_base_height_add = 5.0 * ground_fog
+	out.froxel_density_scale = 0.45 + 0.85 * froxel_fog + 0.35 * ground_fog + 0.20 * overcast
+	// Damp, humid, foggy and overcast days scatter the key light more strongly
+	// and more forward toward the viewer (stronger Tyndall halo / shafts).
+	out.fog_sun_scatter_scale = clamp(
+		0.75 + 0.65 * humidity + 0.45 * ground_fog + 0.25 * haze +
+		0.20 * overcast + 0.25 * out.dust_intensity,
+		0.60, 2.20,
+	)
+	out.fog_anisotropy_add = clamp(
+		0.08 * humidity + 0.13 * ground_fog + 0.05 * haze + 0.04 * out.dust_intensity,
+		0.0, 0.30,
+	)
 
 	moon_phase := weather_unit(seed, 8)
 	moon_lit := 0.5 - 0.5 * math.cos(moon_phase * 2.0 * f32(math.PI))

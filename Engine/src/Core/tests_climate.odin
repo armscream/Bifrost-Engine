@@ -273,6 +273,118 @@ weather_thermal_norm_maps_physical_range :: proc(t: ^testing.T) {
 }
 
 @(test)
+climate_dust_and_aerosol_tint_follow_biome_weather :: proc(t: ^testing.T) {
+	settings := atmosphere_settings_default()
+	hot := Climate_Settings {
+		biome           = .Hot_Desert,
+		season          = .Summer,
+		latitude_deg    = 24.0,
+		elevation_m     = 300.0,
+		weather_enabled = true,
+	}
+	dust_days := 0
+	for i in 1 ..= 1024 {
+		settings.day_seed = u64(i) * 0x9E3779B97F4A7C15
+		w := weather_day_sample(settings, hot)
+		testing.expect(t, w.dust_intensity >= 0.0 && w.dust_intensity <= 1.0)
+		for c in 0 ..< 3 {
+			testing.expect(t, w.aerosol_tint[c] > 0.5 && w.aerosol_tint[c] < 1.6)
+		}
+		if w.precip_type == .Dust {
+			dust_days += 1
+			testing.expect(t, w.dust_intensity > 0.0)
+			testing.expect(t, w.aerosol_tint[2] > w.aerosol_tint[0], "dust extinction is strongest in blue")
+		} else {
+			testing.expect(t, w.dust_intensity == 0.0)
+		}
+	}
+	testing.expect(t, dust_days > 0, "windy arid days lift dust")
+
+	settings.day_seed = 0
+	w0 := weather_day_sample(settings, hot)
+	testing.expect_value(t, w0.dust_intensity, f32(0))
+	testing.expect_value(t, w0.aerosol_tint, AEROSOL_TINT_NEUTRAL)
+
+	settings.day_seed = 0xCAFE
+	trop := Climate_Settings {
+		biome           = .Tropical,
+		season          = .Summer,
+		latitude_deg    = 5.0,
+		weather_enabled = true,
+	}
+	wt := weather_day_sample(settings, trop)
+	testing.expect(t, wt.aerosol_tint[2] >= wt.aerosol_tint[0], "tropical air stays neutral-to-blue")
+}
+
+@(test)
+climate_spectral_aerosol_extinction_tints_sun :: proc(t: ^testing.T) {
+	settings := atmosphere_settings_default()
+	settings.haze = 1.0
+	settings.time_of_day = 12.0
+	climate := climate_settings_default()
+	dir := atmosphere_sun_direction(settings, climate)
+	neutral := atmosphere_sun_transmittance(dir, settings, AEROSOL_TINT_NEUTRAL)
+	dusty := atmosphere_sun_transmittance(dir, settings, {0.82, 0.96, 1.34})
+	testing.expect(t, dusty[2] < neutral[2], "dust extinguishes blue strongly")
+	testing.expect(t, dusty[0] > neutral[0], "dust leaves red warmer")
+	testing.expect(
+		t,
+		dusty[2] / max(dusty[0], 1e-6) < neutral[2] / max(neutral[0], 1e-6),
+		"dusty sun shifts warm",
+	)
+}
+
+@(test)
+climate_overcast_dims_sun_and_lifts_grey_ambient :: proc(t: ^testing.T) {
+	clear := atmosphere_settings_default()
+	testing.expect(t, atmosphere_cloud_overcast(clear) < 0.05)
+	testing.expect(t, atmosphere_cloud_attenuation(clear) > 0.95)
+
+	overcast := clear
+	overcast.cloud_layers = {
+		{coverage = 1.0, density = 2.0, altitude = 2000.0, speed = 1.0, scale = 1.0, kind = .Stratus},
+		{coverage = 1.0, density = 2.0, altitude = 4000.0, speed = 1.0, scale = 1.0, kind = .Stratus},
+		{coverage = 1.0, density = 2.0, altitude = 8000.0, speed = 1.0, scale = 1.0, kind = .Stratus},
+	}
+	testing.expect(t, atmosphere_cloud_overcast(overcast) > 0.99)
+	atten := atmosphere_cloud_attenuation(overcast)
+	testing.expect(t, atten <= 0.25 && atten >= 0.05, "full overcast leaves only a sliver of direct sun")
+	testing.expect(t, atmosphere_cloud_diffuse_scale(overcast) > 1.0, "diffuse ambient lifts under overcast")
+
+	cirrus := clear
+	cirrus.cloud_layers[0] = Cloud_Layer_Settings {
+		coverage = 1.0,
+		density  = 2.0,
+		altitude = 8000.0,
+		speed    = 1.0,
+		scale    = 1.0,
+		kind     = .Cirrus,
+	}
+	cirrus.cloud_layers[1].coverage = 0.0
+	cirrus.cloud_layers[2].coverage = 0.0
+	stratus := cirrus
+	stratus.cloud_layers[0].kind = .Stratus
+	testing.expect(
+		t,
+		atmosphere_cloud_overcast(cirrus) < atmosphere_cloud_overcast(stratus),
+		"cirrus does not close the sky like stratus",
+	)
+
+	clear.time_of_day = 12.0
+	overcast.time_of_day = 12.0
+	climate := climate_settings_default()
+	dir := atmosphere_sun_direction(clear, climate)
+	clear_amb := atmosphere_sky_ambient(dir, clear, AEROSOL_TINT_NEUTRAL)
+	over_amb := atmosphere_sky_ambient(dir, overcast, AEROSOL_TINT_NEUTRAL)
+	clear_lum := clear_amb[0] * 0.2126 + clear_amb[1] * 0.7152 + clear_amb[2] * 0.0722
+	over_lum := over_amb[0] * 0.2126 + over_amb[1] * 0.7152 + over_amb[2] * 0.0722
+	testing.expect(t, over_lum > clear_lum, "overcast keeps the sky ambient bright")
+	clear_sat := (max(clear_amb[0], max(clear_amb[1], clear_amb[2])) - min(clear_amb[0], min(clear_amb[1], clear_amb[2]))) / max(clear_lum, 1e-5)
+	over_sat := (max(over_amb[0], max(over_amb[1], over_amb[2])) - min(over_amb[0], min(over_amb[1], over_amb[2]))) / max(over_lum, 1e-5)
+	testing.expect(t, over_sat < clear_sat, "overcast ambient reads as a grey dome")
+}
+
+@(test)
 weather_wind_at_shares_stateless_gust :: proc(t: ^testing.T) {
 	settings := atmosphere_settings_default()
 	pos := [3]f32{120.0, 0.0, -60.0}
