@@ -400,3 +400,79 @@ weather_wind_at_shares_stateless_gust :: proc(t: ^testing.T) {
 	testing.expect(t, mean_len > 0.0 && gust_len > 0.0)
 	testing.expect(t, gust_len > mean_len * 0.2 && gust_len < mean_len * 4.0)
 }
+
+@(test)
+weather_precipitation_drivers_match_phase :: proc(t: ^testing.T) {
+	settings := atmosphere_settings_default()
+	climates := []Climate_Settings{
+		{biome = .Tropical, season = .Summer, latitude_deg = 5.0, weather_enabled = true},
+		{biome = .Boreal, season = .Winter, latitude_deg = 65.0, weather_enabled = true},
+		{biome = .Temperate, season = .Autumn, latitude_deg = 50.0, weather_enabled = true},
+	}
+	for climate in climates {
+		for i in 1 ..= 256 {
+			settings.day_seed = u64(i) * 0x9E3779B97F4A7C15
+			w := weather_day_sample(settings, climate)
+			_ = w
+			switch w.precip_type {
+			case .Rain:
+				testing.expect_value(t, w.rain_intensity, w.precip_intensity)
+				testing.expect_value(t, w.snow_intensity, f32(0))
+			case .Snow:
+				testing.expect_value(t, w.snow_intensity, w.precip_intensity)
+				testing.expect_value(t, w.rain_intensity, f32(0))
+			case .Sleet:
+				testing.expect(t, w.rain_intensity > 0.0 && w.rain_intensity == w.snow_intensity)
+			case .None, .Dust:
+				testing.expect_value(t, w.rain_intensity, f32(0))
+				testing.expect_value(t, w.snow_intensity, f32(0))
+			}
+			testing.expect(t, w.wetness_rate >= 0.0 && w.wetness_rate <= WEATHER_WETNESS_RISE_RATE)
+			testing.expect(t, w.precip_accum_rate >= 0.0 && w.precip_accum_rate <= 1.0)
+			testing.expect(t, w.snow_cover_equilibrium >= 0.0 && w.snow_cover_equilibrium <= 1.0)
+			if w.snow_cover_equilibrium > 0.0 do testing.expect(t, w.ambient_temp_c < 3.0)
+		}
+	}
+	settings.day_seed = 0
+	w0 := weather_day_sample(settings, climates[0])
+	testing.expect_value(t, w0.rain_intensity, f32(0))
+	testing.expect_value(t, w0.snow_intensity, f32(0))
+	testing.expect_value(t, w0.wetness_rate, f32(0))
+	testing.expect_value(t, w0.snow_cover_equilibrium, f32(0))
+}
+
+@(test)
+weather_surface_step_wets_accumulates_and_clears :: proc(t: ^testing.T) {
+	surface: Weather_Surface_State
+	rain := Day_Weather {
+		rain_intensity = 1.0,
+		wetness_rate = WEATHER_WETNESS_RISE_RATE,
+		ambient_temp_c = 10.0,
+	}
+	for _ in 0 ..< 120 {
+		surface = weather_surface_step(surface, rain, 1.0 / 60.0, 0.0)
+	}
+	testing.expect(t, surface.wetness > 0.25)
+	testing.expect_value(t, surface.snow_cover, f32(0))
+
+	dry := Day_Weather {ambient_temp_c = 28.0}
+	wetted := surface.wetness
+	for _ in 0 ..< 120 {
+		surface = weather_surface_step(surface, dry, 1.0 / 60.0, 1.0)
+	}
+	testing.expect(t, surface.wetness < wetted - 0.05, "warm sun dries surfaces")
+
+	snow := Day_Weather {
+		snow_intensity = 1.0,
+		snow_cover_equilibrium = 0.9,
+		ambient_temp_c = -8.0,
+	}
+	snow_state: Weather_Surface_State
+	for _ in 0 ..< 300 {
+		snow_state = weather_surface_step(snow_state, snow, 1.0 / 60.0, 0.0)
+	}
+	testing.expect(t, snow_state.snow_cover > 0.25)
+	cover := snow_state.snow_cover
+	snow_state = weather_surface_step(snow_state, dry, 3.0, 1.0)
+	testing.expect(t, snow_state.snow_cover < cover, "warm sun melts snow cover")
+}

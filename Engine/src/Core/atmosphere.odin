@@ -360,6 +360,13 @@ WEATHER_FLAG_OVERCAST :: u32(8)
 WEATHER_THERMAL_MIN_C :: f32(-40.0)
 WEATHER_THERMAL_MAX_C :: f32(55.0)
 
+// Surface cover accumulation rates (normalised units per second). Rain wets
+// exposed surfaces; snow builds a cover that melts with warmth and sunlight.
+WEATHER_WETNESS_RISE_RATE :: f32(0.16)
+WEATHER_WETNESS_DRY_RATE :: f32(0.045)
+WEATHER_SNOW_ACCUM_RATE :: f32(0.060)
+WEATHER_SNOW_MELT_RATE :: f32(0.035)
+
 weather_temperature_c_to_norm :: proc(temp_c: f32) -> f32 {
 	return clamp(
 		(temp_c - WEATHER_THERMAL_MIN_C) / (WEATHER_THERMAL_MAX_C - WEATHER_THERMAL_MIN_C),
@@ -411,6 +418,13 @@ Day_Weather :: struct {
 	storm_intensity:         f32,
 	precip_type:             Precip_Type,
 	precip_intensity:        f32,
+	// Phase-split precipitation drivers and the surface accumulation targets
+	// consumed by Common/Weather.glsl and the renderer's cover state.
+	rain_intensity:          f32,
+	snow_intensity:          f32,
+	precip_accum_rate:       f32,
+	wetness_rate:            f32,
+	snow_cover_equilibrium:  f32,
 	dust_intensity:          f32,
 	aerosol_tint:            [3]f32,
 }
@@ -737,6 +751,24 @@ weather_day_sample :: proc(settings: Atmosphere_Settings, climate: Climate_Setti
 	out.precip_type = precip
 	out.precip_intensity = precip_intensity
 	if precip == .Dust do out.dust_intensity = precip_intensity
+	switch precip {
+	case .Rain:
+		out.rain_intensity = precip_intensity
+	case .Snow:
+		out.snow_intensity = precip_intensity
+	case .Sleet:
+		out.rain_intensity = 0.50 * precip_intensity
+		out.snow_intensity = 0.50 * precip_intensity
+	case .None, .Dust:
+	}
+	out.precip_accum_rate = clamp(
+		0.65 * out.rain_intensity + 0.35 * out.snow_intensity, 0.0, 1.0,
+	)
+	out.wetness_rate = WEATHER_WETNESS_RISE_RATE * out.precip_accum_rate
+	// Snow settles when the surface is near or below freezing and melts away
+	// once the day warms past it.
+	snow_settle := 1.0 - weather_smoothstep(-1.0, 3.0, ambient_temp_c)
+	out.snow_cover_equilibrium = clamp(out.snow_intensity * 1.25 * snow_settle, 0.0, 1.0)
 
 	// Haze and dust blend the biome's aerosol hue into the spectral extinction;
 	// the neutral seed keeps the tint white. Dust also thickens the aerosol veil
@@ -803,6 +835,51 @@ weather_day_sample :: proc(settings: Atmosphere_Settings, climate: Climate_Setti
 		out.cloud_speed[i] = clamp(base.speed * (0.80 + 0.45 * r_speed), 0.0, 16.0)
 		out.cloud_altitude[i] = clamp(base.altitude * (0.92 + 0.16 * r_alt), 10.0, 60000.0)
 		out.cloud_layer_time[i] = (r_time - 0.5) * 900.0
+	}
+	return out
+}
+
+// Weather_Surface_State is the accumulated wetness and snow cover on exposed
+// surfaces. The renderer steps it each frame; the fields are uploaded to the
+// frame context for material, terrain and thermal response.
+Weather_Surface_State :: struct {
+	wetness:    f32,
+	snow_cover: f32,
+}
+
+// weather_surface_step advances the cover state toward the day's precipitation
+// targets and dries/melts it under warmth and solar exposure. Pure and
+// deterministic for a given state, weather sample, dt and sun factor.
+weather_surface_step :: proc(
+	state: Weather_Surface_State,
+	weather: Day_Weather,
+	dt: f32,
+	sun_factor: f32,
+) -> Weather_Surface_State {
+	out := state
+	out.wetness = clamp(out.wetness, 0.0, 1.0)
+	out.snow_cover = clamp(out.snow_cover, 0.0, 1.0)
+	delta := clamp(dt, 0.0, 1.0)
+	if delta <= 0.0 do return out
+
+	warm := clamp((weather.ambient_temp_c + 5.0) / 35.0, 0.0, 1.0)
+	sun := clamp(sun_factor, 0.0, 1.0)
+	wet_target := clamp(weather.rain_intensity + 0.35 * weather.snow_intensity, 0.0, 1.0)
+	if wet_target > out.wetness {
+		gain := max(weather.wetness_rate, WEATHER_WETNESS_RISE_RATE * 0.15 * wet_target)
+		out.wetness = min(wet_target, out.wetness + gain * delta)
+	} else if wet_target < out.wetness {
+		dry := WEATHER_WETNESS_DRY_RATE * (0.35 + 0.65 * warm + 0.90 * sun)
+		out.wetness = max(wet_target, out.wetness - dry * delta)
+	}
+
+	snow_target := clamp(weather.snow_cover_equilibrium, 0.0, 1.0)
+	if snow_target > out.snow_cover {
+		gain := WEATHER_SNOW_ACCUM_RATE * (0.35 + 0.65 * snow_target)
+		out.snow_cover = min(snow_target, out.snow_cover + gain * delta)
+	} else if snow_target < out.snow_cover {
+		melt := WEATHER_SNOW_MELT_RATE * (0.35 + 0.65 * warm + 0.90 * sun)
+		out.snow_cover = max(snow_target, out.snow_cover - melt * delta)
 	}
 	return out
 }
