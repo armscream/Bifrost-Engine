@@ -195,7 +195,7 @@ component_schema_register_builtins :: proc(registry: ^Component_Schema_Registry)
 			Core.component_field_f32("range", "Range", 10.0, 0, 1000000, 0.1),
 			Core.component_field_f32("inner_cone", "Inner Cone", 0.5235988, 0, 3.1415927, 0.01),
 			Core.component_field_f32("outer_cone", "Outer Cone", 0.7853982, 0, 3.1415927, 0.01),
-			Core.component_field_bool("casts_shadow", "Casts Shadow", false),
+			Core.component_field_bool("casts_shadow", "Casts Shadow", true),
 		},
 	})
 
