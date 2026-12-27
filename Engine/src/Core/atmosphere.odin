@@ -355,6 +355,10 @@ WEATHER_FLAG_PRECIP_ACTIVE :: u32(1)
 WEATHER_FLAG_DUST_ACTIVE :: u32(2)
 WEATHER_FLAG_STORM :: u32(4)
 WEATHER_FLAG_OVERCAST :: u32(8)
+WEATHER_FLAG_DRIFT_ACTIVE :: u32(16)
+WEATHER_FLAG_SNOW_DRIFT :: u32(32)
+WEATHER_FLAG_SANDSTORM :: u32(64)
+WEATHER_FLAG_SQUALL :: u32(128)
 
 // Normalised thermal G-buffer domain shared with Common/Weather.glsl.
 WEATHER_THERMAL_MIN_C :: f32(-40.0)
@@ -719,6 +723,10 @@ weather_day_sample :: proc(settings: Atmosphere_Settings, climate: Climate_Setti
 		weather_smoothstep(0.55, 1.0, overcast) * normals.storm_prob * 2.5 * (0.45 + 0.55 * storm_roll),
 		0.0, 1.0,
 	)
+	// Storms ramp gusts and close visibility beyond the calm-day rolls.
+	out.wind_speed = clamp(out.wind_speed * (1.0 + 0.30 * out.storm_intensity), 0.0, 120.0)
+	out.wind_chill_c = weather_wind_chill_c(out.ambient_temp_c, out.wind_speed)
+	out.visibility = clamp(visibility * (1.0 - 0.30 * out.storm_intensity), 0.08, 1.0)
 
 	precip := Precip_Type.None
 	precip_intensity := f32(0)
@@ -786,13 +794,16 @@ weather_day_sample :: proc(settings: Atmosphere_Settings, climate: Climate_Setti
 		0.80 + 0.22 * (1.0 - overcast) + 0.10 * (1.0 - murky) - 0.10 * out.dust_intensity,
 		0.65, 1.20,
 	)
-	out.fog_density_scale = 0.40 + 0.75 * overcast + 1.00 * ground_fog + 0.25 * haze
+	out.fog_density_scale = 0.40 + 0.75 * overcast + 1.00 * ground_fog + 0.25 * haze +
+		0.35 * out.storm_intensity
 	// Additive floor so maps with negligible authored fog still get visible
 	// ground mist / froxel fog on seeded foggy days.
-	out.fog_density_add = 0.040 * ground_fog + 0.012 * froxel_fog
+	out.fog_density_add = 0.040 * ground_fog + 0.012 * froxel_fog +
+		0.030 * out.storm_intensity
 	out.fog_falloff_scale = 1.0 + 1.8 * ground_fog
 	out.fog_base_height_add = 5.0 * ground_fog
-	out.froxel_density_scale = 0.45 + 0.85 * froxel_fog + 0.35 * ground_fog + 0.20 * overcast
+	out.froxel_density_scale = 0.45 + 0.85 * froxel_fog + 0.35 * ground_fog + 0.20 * overcast +
+		0.25 * out.storm_intensity
 	// Damp, humid, foggy and overcast days scatter the key light more strongly
 	// and more forward toward the viewer (stronger Tyndall halo / shafts).
 	out.fog_sun_scatter_scale = clamp(
@@ -837,6 +848,215 @@ weather_day_sample :: proc(settings: Atmosphere_Settings, climate: Climate_Setti
 		out.cloud_layer_time[i] = (r_time - 0.5) * 900.0
 	}
 	return out
+}
+
+// Phase 5 ground drift / storm medium. Mirrors Common/Weather.glsl.
+WEATHER_DRIFT_WIND_MIN :: f32(4.0)
+WEATHER_DRIFT_WIND_FULL :: f32(16.0)
+WEATHER_DRIFT_SNOW_HEIGHT_MIN :: f32(0.3)
+WEATHER_DRIFT_SNOW_HEIGHT_MAX :: f32(3.0)
+WEATHER_DRIFT_DUST_HEIGHT_MIN :: f32(10.0)
+WEATHER_DRIFT_DUST_HEIGHT_MAX :: f32(30.0)
+WEATHER_DRIFT_FALLOFF_RATIO :: f32(2.5)
+WEATHER_DRIFT_DUST_DENSITY :: f32(0.085)
+WEATHER_DRIFT_SNOW_DENSITY :: f32(0.030)
+WEATHER_SQUALL_DENSITY :: f32(0.050)
+WEATHER_SQUALL_HEIGHT :: f32(90.0)
+
+Weather_Drift_Kind :: enum u8 {
+	None,
+	Snow,
+	Dust,
+}
+
+// Weather_Drift is the per-frame near-ground weather medium: blowing snow or
+// a sandstorm layer plus the amount of moving squall front. The renderer
+// derives it from the day sample and the accumulated snow cover, then uploads
+// the scalars to Gpu_Frame_Global_Context.
+Weather_Drift :: struct {
+	kind:      Weather_Drift_Kind,
+	intensity: f32,
+	height:    f32,
+	falloff:   f32,
+	squall:    f32,
+}
+
+@(private = "file")
+weather_wind_vec2 :: proc(weather: Day_Weather) -> [2]f32 {
+	speed := max(weather.wind_speed, 0.0)
+	return {math.cos(weather.wind_direction) * speed, math.sin(weather.wind_direction) * speed}
+}
+
+// weather_drift_at derives the drift layer and squall intensity from the day
+// weather and the live surface snow cover. Blowing snow needs cover (or fresh
+// snow) plus wind above WEATHER_DRIFT_WIND_MIN; dust needs a dust day, dry air
+// and the same wind gate. Snow and dust cannot co-occur in one sample, so the
+// stronger driver wins.
+weather_drift_at :: proc(weather: Day_Weather, snow_cover: f32) -> Weather_Drift {
+	out: Weather_Drift
+	wind_energy := clamp(
+		(weather.wind_speed - WEATHER_DRIFT_WIND_MIN) /
+		(max(WEATHER_DRIFT_WIND_FULL - WEATHER_DRIFT_WIND_MIN, 0.01)),
+		0.0, 1.0,
+	)
+
+	if wind_energy > 0.0 {
+		cover := clamp(snow_cover, 0.0, 1.0)
+		snow_source := max(
+			cover,
+			clamp(0.65 * weather.snow_intensity + 0.45 * weather.snow_cover_equilibrium, 0.0, 1.0),
+		)
+		snow_intensity := snow_source * (0.20 + 0.80 * wind_energy)
+		dust_intensity := clamp(
+			weather.dust_intensity * (0.25 + 0.75 * wind_energy) *
+			clamp(1.15 - 0.60 * weather.humidity, 0.25, 1.0),
+			0.0, 1.0,
+		)
+		if dust_intensity >= snow_intensity && dust_intensity > 0.001 {
+			out.kind = .Dust
+			out.intensity = dust_intensity
+			out.height = WEATHER_DRIFT_DUST_HEIGHT_MIN +
+				(WEATHER_DRIFT_DUST_HEIGHT_MAX - WEATHER_DRIFT_DUST_HEIGHT_MIN) *
+				clamp(0.55 * dust_intensity + 0.45 * weather.dust_intensity, 0.0, 1.0)
+		} else if snow_intensity > 0.001 {
+			out.kind = .Snow
+			out.intensity = snow_intensity
+			out.height = WEATHER_DRIFT_SNOW_HEIGHT_MIN +
+				(WEATHER_DRIFT_SNOW_HEIGHT_MAX - WEATHER_DRIFT_SNOW_HEIGHT_MIN) *
+				clamp(0.55 * snow_intensity + 0.45 * weather.snow_intensity, 0.0, 1.0)
+		}
+		if out.kind != .None {
+			out.falloff = clamp(WEATHER_DRIFT_FALLOFF_RATIO / max(out.height, 0.1), 0.02, 12.0)
+		}
+	}
+
+	wind_scale := clamp(weather.wind_speed / 14.0, 0.0, 1.0)
+	out.squall = clamp(
+		(0.65 * weather.storm_intensity + 0.35 * weather.rain_intensity +
+		 0.25 * weather.snow_intensity) * wind_scale,
+		0.0, 1.0,
+	)
+	return out
+}
+
+// weather_drift_visibility scales visibility down as the drift medium thickens.
+weather_drift_visibility :: proc(drift: Weather_Drift) -> f32 {
+	return clamp(1.0 - 0.50 * drift.intensity - 0.20 * drift.squall, 0.20, 1.0)
+}
+
+// weather_effective_visibility folds the live drift into the day visibility.
+weather_effective_visibility :: proc(weather: Day_Weather, snow_cover: f32) -> f32 {
+	drift := weather_drift_at(weather, snow_cover)
+	return clamp(weather.visibility * weather_drift_visibility(drift), 0.05, 1.0)
+}
+
+// Stateless sub-day noise shared with Common/Weather.glsl. All of these are pure
+// functions of wind, position and deterministic time.
+@(private = "file")
+weather_hash2 :: proc(px, py, seed: i32) -> f32 {
+	x := u32(px) * 1597334677
+	x ~= u32(py) * 3812015801
+	x ~= u32(seed) * 2798796415
+	x ~= x >> 16
+	x *= 0x7feb352d
+	x ~= x >> 15
+	x *= 0x846ca68b
+	x ~= x >> 16
+	return f32(x & 0xFFFF) / 65535.0
+}
+
+@(private = "file")
+weather_value_noise2 :: proc(x, y: f32, seed: i32) -> f32 {
+	flx := math.floor(x)
+	fly := math.floor(y)
+	fx := x - flx
+	fy := y - fly
+	ux := fx * fx * fx * (fx * (fx * 6.0 - 15.0) + 10.0)
+	uy := fy * fy * fy * (fy * (fy * 6.0 - 15.0) + 10.0)
+	ix := i32(flx)
+	iy := i32(fly)
+	a := weather_hash2(ix, iy, seed)
+	b := weather_hash2(ix + 1, iy, seed)
+	c := weather_hash2(ix, iy + 1, seed)
+	d := weather_hash2(ix + 1, iy + 1, seed)
+	top := a + (b - a) * ux
+	bottom := c + (d - c) * ux
+	return top + (bottom - top) * uy
+}
+
+@(private = "file")
+weather_front_from_wind :: proc(wind: [2]f32, x, z, time: f32) -> f32 {
+	speed := math.sqrt(wind[0] * wind[0] + wind[1] * wind[1])
+	dirx, dirz := f32(1.0), f32(0.0)
+	if speed > 1e-4 {
+		dirx = wind[0] / speed
+		dirz = wind[1] / speed
+	}
+	along := x * dirx + z * dirz
+	across := -x * dirz + z * dirx
+	front_speed := max(speed * 0.65, 1.5)
+	adv := along - time * front_speed
+	slow := weather_value_noise2(adv / 260.0, across / 520.0, 17)
+	fast := weather_value_noise2(adv / 90.0 + time * 0.03, across / 160.0, 43)
+	return clamp(0.65 * slow + 0.35 * fast, 0.0, 1.0)
+}
+
+@(private = "file")
+weather_storm_cell_from_wind :: proc(wind: [2]f32, x, z, time: f32) -> f32 {
+	px := (x - wind[0] * time * 0.45) / 512.0
+	pz := (z - wind[1] * time * 0.45) / 512.0
+	cx := i32(math.floor(px))
+	cz := i32(math.floor(pz))
+	h := weather_hash2(cx, cz, 91)
+	return weather_smoothstep(0.55, 0.85, h)
+}
+
+// weather_front_at is the 0..1 advecting front envelope at a world position.
+// Mirrors bf_weather_front in Common/Weather.glsl.
+weather_front_at :: proc(weather: Day_Weather, position: [3]f32, time: f32) -> f32 {
+	return weather_front_from_wind(weather_wind_vec2(weather), position[0], position[2], time)
+}
+
+// weather_storm_cell_at is the 0..1 storm-cell mask drifting with the wind.
+weather_storm_cell_at :: proc(weather: Day_Weather, position: [3]f32, time: f32) -> f32 {
+	return weather_storm_cell_from_wind(weather_wind_vec2(weather), position[0], position[2], time)
+}
+
+// weather_precip_modulation scales precipitation intensity for passing fronts
+// and storm cells. Mirrors bf_weather_precip_modulation.
+weather_precip_modulation :: proc(weather: Day_Weather, position: [3]f32, time: f32) -> f32 {
+	wind := weather_wind_vec2(weather)
+	front := weather_front_from_wind(wind, position[0], position[2], time)
+	cell := weather_storm_cell_from_wind(wind, position[0], position[2], time)
+	return clamp(
+		0.65 + 0.55 * front + 0.45 * cell * clamp(weather.storm_intensity, 0.0, 1.0),
+		0.25, 1.35,
+	)
+}
+
+// weather_drift_noise_at is the advected drift density noise. Mirrors
+// bf_weather_drift_noise.
+weather_drift_noise_at :: proc(
+	weather: Day_Weather,
+	position: [3]f32,
+	time: f32,
+	height: f32,
+) -> f32 {
+	wind := weather_wind_vec2(weather)
+	speed := math.sqrt(wind[0] * wind[0] + wind[1] * wind[1])
+	dirx, dirz := f32(1.0), f32(0.0)
+	if speed > 1e-4 {
+		dirx = wind[0] / speed
+		dirz = wind[1] / speed
+	}
+	adv_speed := max(speed * 0.55, 0.8)
+	px := position[0] - dirx * time * adv_speed
+	pz := position[2] - dirz * time * adv_speed
+	f1 := 1.0 / max(height * 1.5, 2.0)
+	f2 := 1.0 / max(height * 0.55, 0.8)
+	n1 := weather_value_noise2(px * f1 + 7.3, pz * f1 + 1.7, 101)
+	n2 := weather_value_noise2(px * f2 + 19.1, pz * f2 + 5.3, 211)
+	return clamp(0.35 + 1.05 * (0.62 * n1 + 0.38 * n2), 0.0, 1.8)
 }
 
 // Weather_Surface_State is the accumulated wetness and snow cover on exposed

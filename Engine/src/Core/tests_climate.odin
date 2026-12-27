@@ -476,3 +476,111 @@ weather_surface_step_wets_accumulates_and_clears :: proc(t: ^testing.T) {
 	snow_state = weather_surface_step(snow_state, dry, 3.0, 1.0)
 	testing.expect(t, snow_state.snow_cover < cover, "warm sun melts snow cover")
 }
+
+@(test)
+weather_drift_gates_snow_and_sand_on_wind_and_cover :: proc(t: ^testing.T) {
+	calm := weather_drift_at(Day_Weather{wind_speed = 2.0}, 1.0)
+	testing.expect_value(t, calm.kind, Weather_Drift_Kind.None)
+	testing.expect_value(t, calm.intensity, f32(0))
+
+	no_cover := weather_drift_at(Day_Weather{wind_speed = 16.0}, 0.0)
+	testing.expect_value(t, no_cover.kind, Weather_Drift_Kind.None)
+
+	snow := weather_drift_at(
+		Day_Weather{wind_speed = 16.0, snow_intensity = 0.8, snow_cover_equilibrium = 0.9},
+		0.8,
+	)
+	testing.expect_value(t, snow.kind, Weather_Drift_Kind.Snow)
+	testing.expect(t, snow.intensity > 0.25 && snow.intensity <= 1.0)
+	testing.expect(
+		t,
+		snow.height >= WEATHER_DRIFT_SNOW_HEIGHT_MIN && snow.height <= WEATHER_DRIFT_SNOW_HEIGHT_MAX,
+	)
+	testing.expect(t, snow.falloff > 0.0)
+
+	cover_only := weather_drift_at(Day_Weather{wind_speed = 14.0}, 1.0)
+	testing.expect_value(t, cover_only.kind, Weather_Drift_Kind.Snow)
+	testing.expect(t, cover_only.intensity > 0.0)
+
+	dry_dust := weather_drift_at(
+		Day_Weather{wind_speed = 16.0, dust_intensity = 0.9, humidity = 0.1},
+		0.0,
+	)
+	testing.expect_value(t, dry_dust.kind, Weather_Drift_Kind.Dust)
+	testing.expect(t, dry_dust.intensity > 0.25 && dry_dust.intensity <= 1.0)
+	testing.expect(
+		t,
+		dry_dust.height >= WEATHER_DRIFT_DUST_HEIGHT_MIN &&
+		dry_dust.height <= WEATHER_DRIFT_DUST_HEIGHT_MAX,
+	)
+
+	humid_dust := weather_drift_at(
+		Day_Weather{wind_speed = 16.0, dust_intensity = 0.9, humidity = 0.95},
+		0.0,
+	)
+	testing.expect(
+		t,
+		humid_dust.intensity < dry_dust.intensity,
+		"dry air lifts more sand than humid air",
+	)
+}
+
+@(test)
+weather_drift_squall_and_visibility_drop :: proc(t: ^testing.T) {
+	storm := Day_Weather {
+		wind_speed     = 14.0,
+		storm_intensity = 0.8,
+		rain_intensity = 0.7,
+		visibility     = 0.8,
+	}
+	drift := weather_drift_at(storm, 0.0)
+	testing.expect(t, drift.squall > 0.20, "storms drive squall fronts")
+	testing.expect(t, weather_drift_visibility(drift) < 1.0)
+	clear_vis := weather_effective_visibility(Day_Weather{visibility = 1.0}, 0.0)
+	storm_vis := weather_effective_visibility(storm, 0.0)
+	testing.expect(t, storm_vis < clear_vis, "squall and storm lower visibility")
+
+	sand := Day_Weather {
+		wind_speed    = 16.0,
+		dust_intensity = 0.9,
+		humidity      = 0.1,
+		visibility    = 1.0,
+	}
+	testing.expect(t, weather_effective_visibility(sand, 0.0) < 0.75, "sandstorm drops visibility")
+	snow_vis := weather_effective_visibility(Day_Weather{wind_speed = 16.0, visibility = 1.0}, 1.0)
+	testing.expect(t, snow_vis < 0.90, "blowing snow drops visibility")
+	calm_vis := weather_effective_visibility(Day_Weather{visibility = 1.0}, 1.0)
+	testing.expect_value(t, calm_vis, f32(1.0))
+}
+
+@(test)
+weather_front_storm_cell_and_drift_noise_are_deterministic :: proc(t: ^testing.T) {
+	weather := Day_Weather {
+		wind_speed      = 20.0,
+		wind_direction  = 0.4,
+		storm_intensity = 1.0,
+	}
+	pos := [3]f32{120.0, 0.0, -60.0}
+	f1 := weather_front_at(weather, pos, 10.0)
+	f2 := weather_front_at(weather, pos, 10.0)
+	testing.expect_value(t, f1, f2)
+	testing.expect(t, f1 >= 0.0 && f1 <= 1.0)
+	testing.expect(t, weather_front_at(weather, pos, 70.0) != f1, "fronts advect with time")
+
+	c1 := weather_storm_cell_at(weather, pos, 10.0)
+	c2 := weather_storm_cell_at(weather, pos, 10.0)
+	testing.expect_value(t, c1, c2)
+	testing.expect(t, c1 >= 0.0 && c1 <= 1.0)
+
+	m1 := weather_precip_modulation(weather, pos, 10.0)
+	m2 := weather_precip_modulation(weather, pos, 10.0)
+	testing.expect_value(t, m1, m2)
+	testing.expect(t, m1 >= 0.25 && m1 <= 1.35)
+	testing.expect(t, weather_precip_modulation(weather, pos, 70.0) != m1)
+
+	n1 := weather_drift_noise_at(weather, pos, 10.0, 3.0)
+	n2 := weather_drift_noise_at(weather, pos, 10.0, 3.0)
+	testing.expect_value(t, n1, n2)
+	testing.expect(t, n1 >= 0.0 && n1 <= 1.8)
+	testing.expect(t, weather_drift_noise_at(weather, pos, 25.0, 3.0) != n1, "drift noise advects")
+}
