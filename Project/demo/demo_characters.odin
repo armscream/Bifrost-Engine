@@ -248,6 +248,7 @@ project_demo_control_tick :: proc() {
 	if PROJECT_DEMO_MAP.map_swapped {
 		PROJECT_DEMO_MAP.map_swapped = false
 		project_demo_release_possession()
+		project_ui_apply_sky_override()
 	}
 
 	if PROJECT_GAME_MENU.active {

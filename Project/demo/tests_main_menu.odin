@@ -97,6 +97,32 @@ demo_graphics_panel_adjusts_exposed_settings :: proc(t: ^testing.T) {
 }
 
 @(test)
+demo_sky_panel_helpers_parse_seed_and_map_slider :: proc(t: ^testing.T) {
+	seed, ok := project_ui_parse_day_seed("18446744073709551615")
+	testing.expect(t, ok)
+	testing.expect_value(t, seed, ~u64(0))
+	_, overflow := project_ui_parse_day_seed("18446744073709551616")
+	testing.expect(t, !overflow)
+	_, empty := project_ui_parse_day_seed("")
+	testing.expect(t, !empty)
+	_, non_digit := project_ui_parse_day_seed("12a")
+	testing.expect(t, !non_digit)
+
+	next := project_ui_next_day_seed(0)
+	testing.expect(t, next != 0)
+	testing.expect(t, project_ui_next_day_seed(next) != next)
+
+	left := project_ui_slider_time_value(150, 150, 450)
+	testing.expect(t, abs(left) < 0.001)
+	mid := project_ui_slider_time_value(300, 150, 450)
+	testing.expect(t, abs(mid - 12.0) < 0.001)
+	edge := project_ui_slider_time_value(450, 150, 450)
+	testing.expect(t, abs(edge - 23.95) < 0.001)
+	testing.expect_value(t, project_ui_wrap_time_of_day(24.0), f32(0))
+	testing.expect_value(t, project_ui_wrap_time_of_day(-1.0), f32(23))
+}
+
+@(test)
 demo_hud_world_projection_maps_center_and_rejects_depth_misses :: proc(t: ^testing.T) {
 	center, ok := project_demo_hud_world_to_screen(mth.MAT4_IDENTITY, {0, 0, 0}, 800, 600)
 	testing.expect(t, ok)

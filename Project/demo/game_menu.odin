@@ -78,7 +78,7 @@ project_game_menu_tick_input :: proc() {
 		Core.engine_ui_set_game_capture(true)
 		return
 	}
-	if len(PROJECT_MENU_UI.rebind_action) > 0 do return
+	if project_menu_ui_capturing_input() do return
 	if PROJECT_FRAME_KEY != u32(Core.Input_Key.Escape) do return
 	if !st.active {
 		project_game_menu_open()
@@ -119,7 +119,7 @@ project_game_menu_tick :: proc() {
 	clicked := down && !st.mouse_down_prev
 	st.mouse_down_prev = down
 
-	if len(PROJECT_MENU_UI.rebind_action) > 0 {
+	if project_menu_ui_capturing_input() {
 		_ = project_menu_ui_handle_key(PROJECT_FRAME_KEY)
 	}
 

@@ -15,11 +15,24 @@ Demo_UI_Panel :: enum u8 {
 	Graphics,
 }
 
+DEMO_SKY_TIME_MIN :: f32(0.0)
+DEMO_SKY_TIME_MAX :: f32(24.0)
+DEMO_SKY_TIME_STEP :: f32(0.05)
+DEMO_SKY_SEED_MAX_DIGITS :: 20
+// SDL scancodes; Core.Input_Key only lists the keys the editor binds.
+DEMO_KEY_RETURN :: u32(40)
+DEMO_KEY_BACKSPACE :: u32(42)
+
 Demo_Menu_UI_State :: struct {
 	rebind_action:          string,
 	graphics_page:          int,
 	graphics_dropdown_open: bool,
 	graphics_dropdown:      int,
+	time_slider_drag:       bool,
+	seed_editing:           bool,
+	seed_edit_replace:      bool,
+	seed_edit_len:          int,
+	seed_edit_text:         [DEMO_SKY_SEED_MAX_DIGITS]u8,
 }
 
 PROJECT_MENU_UI := Demo_Menu_UI_State{
@@ -49,6 +62,16 @@ PROJECT_DEMO_OPTIONS := Demo_Demo_Options{
 	scope_side         = .Left,
 	lens_radius        = 0.40,
 }
+
+// Sky edits made in the Options panel outlive a map swap; the map's authored
+// atmosphere would otherwise reset the slider and seed on load.
+Demo_Sky_State :: struct {
+	override:    bool,
+	time_of_day: f32,
+	day_seed:    u64,
+}
+
+PROJECT_DEMO_SKY: Demo_Sky_State
 
 DEMO_OPTIONS_ZOOM_STEP :: f32(0.5)
 DEMO_OPTIONS_FOV_MIN :: f32(30.0)
@@ -148,22 +171,167 @@ project_ui_draw_button :: proc(
 	project_ui_text(layer, label, rect.x + (rect.w - text_w) * 0.5, center_y, size, text_colour)
 }
 
+project_menu_ui_cancel_seed_edit :: proc() {
+	PROJECT_MENU_UI.seed_editing = false
+	PROJECT_MENU_UI.seed_edit_replace = false
+	PROJECT_MENU_UI.seed_edit_len = 0
+}
+
 project_menu_ui_cancel_rebind :: proc "contextless" () {
 	PROJECT_MENU_UI.rebind_action = ""
 	PROJECT_MENU_UI.graphics_dropdown_open = false
 	PROJECT_MENU_UI.graphics_dropdown = -1
+	PROJECT_MENU_UI.time_slider_drag = false
+	PROJECT_MENU_UI.seed_editing = false
+	PROJECT_MENU_UI.seed_edit_replace = false
+	PROJECT_MENU_UI.seed_edit_len = 0
+}
+
+project_menu_ui_capturing_input :: proc() -> bool {
+	return len(PROJECT_MENU_UI.rebind_action) > 0 || PROJECT_MENU_UI.seed_editing
+}
+
+project_ui_parse_day_seed :: proc(text: string) -> (seed: u64, ok: bool) {
+	if len(text) == 0 do return 0, false
+	value: u64
+	limit := ~u64(0)
+	for c in text {
+		if c < '0' || c > '9' do return 0, false
+		digit := u64(c - '0')
+		if value > (limit - digit) / 10 do return 0, false
+		value = value * 10 + digit
+	}
+	return value, true
+}
+
+project_ui_next_day_seed :: proc(seed: u64) -> u64 {
+	// splitmix64: consecutive seeds land on unrelated days.
+	x := seed + 0x9E3779B97F4A7C15
+	x = (x ~ (x >> 30)) * 0xBF58476D1CE4E5B9
+	x = (x ~ (x >> 27)) * 0x94D049BB133111EB
+	return x ~ (x >> 31)
+}
+
+project_ui_slider_time_value :: proc(x, x0, x1: f32) -> f32 {
+	if x1 <= x0 do return DEMO_SKY_TIME_MIN
+	t := clamp((x - x0) / (x1 - x0), 0, 1)
+	v := DEMO_SKY_TIME_MIN + t * (DEMO_SKY_TIME_MAX - DEMO_SKY_TIME_MIN)
+	v = f32(int(v / DEMO_SKY_TIME_STEP + 0.5)) * DEMO_SKY_TIME_STEP
+	if v >= DEMO_SKY_TIME_MAX do v = DEMO_SKY_TIME_MAX - DEMO_SKY_TIME_STEP
+	return v
+}
+
+project_ui_wrap_time_of_day :: proc(hours: f32) -> f32 {
+	h := hours
+	for h < 0 do h += 24.0
+	for h >= 24 do h -= 24.0
+	return h
+}
+
+project_menu_ui_begin_seed_edit :: proc(seed: u64) {
+	ui := &PROJECT_MENU_UI
+	ui.seed_editing = true
+	ui.seed_edit_replace = true
+	text := fmt.tprintf("%d", seed)
+	n := min(len(text), DEMO_SKY_SEED_MAX_DIGITS)
+	for i in 0 ..< n do ui.seed_edit_text[i] = text[i]
+	ui.seed_edit_len = n
+}
+
+project_ui_seed_edit_append :: proc(digit: u8) {
+	ui := &PROJECT_MENU_UI
+	if ui.seed_edit_replace {
+		ui.seed_edit_len = 0
+		ui.seed_edit_replace = false
+	}
+	if ui.seed_edit_len >= DEMO_SKY_SEED_MAX_DIGITS do return
+	ui.seed_edit_text[ui.seed_edit_len] = digit
+	if _, ok := project_ui_parse_day_seed(string(ui.seed_edit_text[:ui.seed_edit_len + 1])); !ok do return
+	ui.seed_edit_len += 1
+}
+
+project_ui_commit_seed_edit :: proc() {
+	ui := &PROJECT_MENU_UI
+	if !ui.seed_editing do return
+	seed: u64
+	if ui.seed_edit_len > 0 {
+		if parsed, ok := project_ui_parse_day_seed(string(ui.seed_edit_text[:ui.seed_edit_len])); ok {
+			seed = parsed
+		}
+	}
+	project_menu_ui_cancel_seed_edit()
+	project_ui_set_day_seed(seed)
+}
+
+project_ui_apply_sky :: proc(hours: f32, seed: u64) {
+	h := project_ui_wrap_time_of_day(hours)
+	PROJECT_DEMO_SKY = Demo_Sky_State{override = true, time_of_day = h, day_seed = seed}
+	atmo: Core.Atmosphere_Settings
+	if !Core.engine_renderer_atmosphere_settings(&atmo) do return
+	if atmo.time_of_day == h && atmo.day_seed == seed do return
+	atmo.time_of_day = h
+	atmo.day_seed = seed
+	_ = Core.engine_renderer_set_atmosphere_settings(&atmo)
+}
+
+project_ui_set_time_of_day :: proc(hours: f32) {
+	atmo := Core.atmosphere_settings_default()
+	_ = Core.engine_renderer_atmosphere_settings(&atmo)
+	project_ui_apply_sky(hours, atmo.day_seed)
+}
+
+project_ui_set_day_seed :: proc(seed: u64) {
+	atmo := Core.atmosphere_settings_default()
+	_ = Core.engine_renderer_atmosphere_settings(&atmo)
+	project_ui_apply_sky(atmo.time_of_day, seed)
+}
+
+project_ui_apply_sky_override :: proc() {
+	sky := &PROJECT_DEMO_SKY
+	if !sky.override do return
+	atmo: Core.Atmosphere_Settings
+	if !Core.engine_renderer_atmosphere_settings(&atmo) do return
+	if atmo.time_of_day == sky.time_of_day && atmo.day_seed == sky.day_seed do return
+	atmo.time_of_day = sky.time_of_day
+	atmo.day_seed = sky.day_seed
+	_ = Core.engine_renderer_set_atmosphere_settings(&atmo)
 }
 
 project_menu_ui_handle_key :: proc(key: u32) -> bool {
-	if len(PROJECT_MENU_UI.rebind_action) == 0 do return false
-	if key == 0 do return true
-	if key == u32(Core.Input_Key.Escape) {
+	ui := &PROJECT_MENU_UI
+	if len(ui.rebind_action) > 0 {
+		if key == 0 do return true
+		if key == u32(Core.Input_Key.Escape) {
+			project_menu_ui_cancel_rebind()
+			return true
+		}
+		_ = project_demo_input_rebind(ui.rebind_action, key)
 		project_menu_ui_cancel_rebind()
 		return true
 	}
-	_ = project_demo_input_rebind(PROJECT_MENU_UI.rebind_action, key)
-	project_menu_ui_cancel_rebind()
-	return true
+	if ui.seed_editing {
+		if key == 0 do return true
+		if key == u32(Core.Input_Key.Escape) {
+			project_menu_ui_cancel_seed_edit()
+			return true
+		}
+		if key == DEMO_KEY_RETURN {
+			project_ui_commit_seed_edit()
+			return true
+		}
+		if key == DEMO_KEY_BACKSPACE {
+			if ui.seed_edit_len > 0 do ui.seed_edit_len -= 1
+			ui.seed_edit_replace = false
+			return true
+		}
+		if key >= 30 && key <= 39 {
+			digit: u8 = '0'
+			if key != 39 do digit = u8(int('1') + int(key) - 30)
+			project_ui_seed_edit_append(digit)
+		}
+		return true
+	}
+	return false
 }
 
 @(private = "file")
@@ -325,6 +493,106 @@ project_ui_number_row :: proc(
 }
 
 @(private = "file")
+project_ui_time_slider_row :: proc(
+	layer: Core.HUD_Layer_Handle,
+	row: Demo_Menu_Rect,
+	label: string,
+	value: f32,
+	mx, my: f32,
+	clicked: bool,
+	dragging: ^bool,
+) -> (next: f32, changed: bool) {
+	next = value
+	down := Core.engine_input_mouse_button_down(0)
+	hovered := project_main_menu_rect_contains(row, mx, my)
+	project_ui_rect(layer, row, hovered || dragging^ ? [4]f32{0.11, 0.17, 0.27, 1.0} : [4]f32{0.08, 0.12, 0.19, 1.0})
+	project_ui_text(layer, label, row.x + 12, row.y + 7, 15, {0.90, 0.94, 0.98, 1.0})
+
+	track_x0 := row.x + 150
+	track_x1 := row.x + row.w - 96
+	hit := Demo_Menu_Rect{track_x0 - 8, row.y + 2, track_x1 - track_x0 + 16, row.h - 4}
+	interactive := project_main_menu_rect_contains(hit, mx, my)
+	if dragging^ && !down do dragging^ = false
+	if clicked && interactive && down do dragging^ = true
+	if dragging^ && down {
+		next = project_ui_slider_time_value(mx, track_x0, track_x1)
+		changed = next != value
+	}
+
+	track_y := row.y + (row.h - 6) * 0.5
+	project_ui_rect(layer, Demo_Menu_Rect{track_x0, track_y, track_x1 - track_x0, 6}, {0.14, 0.20, 0.30, 1.0})
+	t := clamp((project_ui_wrap_time_of_day(next) - DEMO_SKY_TIME_MIN) / (DEMO_SKY_TIME_MAX - DEMO_SKY_TIME_MIN), 0, 1)
+	knob_x := track_x0 + (track_x1 - track_x0) * t
+	// Always queue the fill rect: HUD widgets are reconciled by index, so a
+	// conditional item would shift the rest of the panel's z-order.
+	project_ui_rect(layer, Demo_Menu_Rect{track_x0, track_y, max(knob_x - track_x0, 0), 6}, {0.28, 0.58, 0.92, 1.0})
+	project_ui_rect(layer, Demo_Menu_Rect{knob_x - 5, row.y + (row.h - 18) * 0.5, 10, 18}, {0.80, 0.90, 1.0, 1.0})
+	value_text := fmt.tprintf("%.2f h", next)
+	value_w := project_ui_text_width(value_text, 14)
+	project_ui_text(layer, value_text, row.x + row.w - 12 - value_w, row.y + 8, 14, {0.56, 0.82, 1.0, 1.0})
+	return next, changed
+}
+
+@(private = "file")
+project_ui_seed_field_row :: proc(
+	layer: Core.HUD_Layer_Handle,
+	row: Demo_Menu_Rect,
+	seed: u64,
+	mx, my: f32,
+	clicked: bool,
+) {
+	ui := &PROJECT_MENU_UI
+	hovered := project_main_menu_rect_contains(row, mx, my)
+	project_ui_rect(layer, row, hovered ? [4]f32{0.11, 0.17, 0.27, 1.0} : [4]f32{0.08, 0.12, 0.19, 1.0})
+	project_ui_text(layer, "Day Seed", row.x + 12, row.y + 7, 15, {0.90, 0.94, 0.98, 1.0})
+
+	reset_rect := Demo_Menu_Rect{row.x + row.w - 12 - 54, row.y + 4, 54, row.h - 8}
+	rand_rect := Demo_Menu_Rect{reset_rect.x - 4 - 50, row.y + 4, 50, row.h - 8}
+	field_rect := Demo_Menu_Rect{row.x + 150, row.y + 4, rand_rect.x - 8 - (row.x + 150), row.h - 8}
+	reset_hover := project_main_menu_rect_contains(reset_rect, mx, my)
+	rand_hover := project_main_menu_rect_contains(rand_rect, mx, my)
+	field_hover := project_main_menu_rect_contains(field_rect, mx, my)
+	project_ui_draw_button(layer, rand_rect, "RAND", rand_hover, true, false, 11)
+	project_ui_draw_button(layer, reset_rect, "RESET", reset_hover, true, false, 11)
+
+	field_colour: [4]f32 = ui.seed_editing ? [4]f32{0.06, 0.10, 0.17, 1.0} : [4]f32{0.03, 0.05, 0.09, 1.0}
+	project_ui_rect(layer, field_rect, field_colour)
+	outline: [4]f32 = {0.20, 0.30, 0.46, 0.75}
+	if ui.seed_editing {
+		outline = {0.42, 0.86, 0.48, 0.9}
+	} else if field_hover {
+		outline = {0.34, 0.50, 0.72, 0.85}
+	}
+	project_ui_outline(layer, field_rect, 1, outline)
+	field_text: string
+	if ui.seed_editing {
+		field_text = fmt.tprintf("%s_", string(ui.seed_edit_text[:ui.seed_edit_len]))
+	} else {
+		field_text = fmt.tprintf("%d", seed)
+	}
+	project_ui_text(layer, field_text, field_rect.x + 8, field_rect.y + 4, 14, ui.seed_editing ? [4]f32{0.98, 0.99, 1.0, 1.0} : [4]f32{0.56, 0.82, 1.0, 1.0})
+
+	if !clicked do return
+	if reset_hover {
+		project_menu_ui_cancel_seed_edit()
+		project_ui_set_day_seed(0)
+		return
+	}
+	if rand_hover {
+		project_menu_ui_cancel_seed_edit()
+		project_ui_set_day_seed(project_ui_next_day_seed(seed))
+		return
+	}
+	if field_hover {
+		if !ui.seed_editing do project_menu_ui_begin_seed_edit(seed)
+		return
+	}
+	if ui.seed_editing {
+		project_ui_commit_seed_edit()
+	}
+}
+
+@(private = "file")
 project_ui_draw_options_panel :: proc(
 	layer: Core.HUD_Layer_Handle,
 	panel: Demo_Menu_Rect,
@@ -363,6 +631,47 @@ project_ui_draw_options_panel :: proc(
 			DEMO_OPTIONS_FOV_MAX,
 		)
 	}
+	y += row_h + 8
+	atmo := Core.atmosphere_settings_default()
+	_ = Core.engine_renderer_atmosphere_settings(&atmo)
+	row = Demo_Menu_Rect{panel.x + 24, y, row_w, row_h}
+	if next, changed := project_ui_time_slider_row(
+		layer, row, "Time of Day", atmo.time_of_day, mx, my, clicked,
+		&PROJECT_MENU_UI.time_slider_drag,
+	); changed {
+		project_ui_set_time_of_day(next)
+	}
+	y += row_h + 8
+	row = Demo_Menu_Rect{panel.x + 24, y, row_w, row_h}
+	project_ui_seed_field_row(layer, row, atmo.day_seed, mx, my, clicked)
+	y += row_h + 14
+	hint_a := "Seed 0 keeps the authored look; non-zero varies the day's weather."
+	hint_b := "Drag the slider for solar time."
+	hint_c := "Click the seed to type digits, Enter applies, Esc cancels."
+	project_ui_text(
+		layer,
+		hint_a,
+		panel.x + (panel.w - project_ui_text_width(hint_a, 12)) * 0.5,
+		y,
+		12,
+		{0.62, 0.68, 0.76, 1.0},
+	)
+	project_ui_text(
+		layer,
+		hint_b,
+		panel.x + (panel.w - project_ui_text_width(hint_b, 12)) * 0.5,
+		y + 18,
+		12,
+		{0.62, 0.68, 0.76, 1.0},
+	)
+	project_ui_text(
+		layer,
+		hint_c,
+		panel.x + (panel.w - project_ui_text_width(hint_c, 12)) * 0.5,
+		y + 36,
+		12,
+		{0.62, 0.68, 0.76, 1.0},
+	)
 }
 
 // -- Graphics settings panel -------------------------------------------------
