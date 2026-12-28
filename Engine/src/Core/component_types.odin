@@ -3,6 +3,10 @@ package Core
 ComponentHandle :: struct {
 	idx: u32,
 	gen: u32,
+	// Each component manager has its own handle namespace, so the kind makes
+	// handles globally unique. Shared registries (services/resources/events)
+	// store handles as owners and must not match another manager's slot index.
+	kind: Component_Kind,
 }
 
 INVALID_COMPONENT_HANDLE :: ComponentHandle{}

@@ -339,6 +339,8 @@ component_load_one :: proc(
 		return Core.INVALID_COMPONENT_HANDLE, false
 	}
 	resident.handle = handle
+	resident.handle.kind = registry.kind
+	handle = resident.handle
 	resident.ctx.handle = handle
 	resident.ctx.registration = &resident.registration
 	resident.lib.state = .Registered

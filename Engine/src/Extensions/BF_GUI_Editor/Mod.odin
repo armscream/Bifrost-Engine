@@ -239,10 +239,12 @@ module_deactivate :: proc(ctx: ^Core.Lib_Context) {
 	gui_editor_remove_dialog(GUI_EDITOR_DIALOG_SAVE, &EXT.dialog_save_registered)
 	gui_editor_clear_cancel_handler()
 	gui_editor_clear_asset_open_handler()
-	if EXT.widgets != nil && EXT.ui_ctx != nil {
-		gui_editor_reset_interaction()
-		gui_editor_preview_release()
-	}
+	// BF_Editor deactivates after this extension and destroys the shared
+	// BF_UI context, so every widget/document release must happen here while
+	// the context is still alive. module_unload runs later and must not
+	// touch it.
+	gui_editor_panel_unload()
+	EXT.ui_ctx = nil
 }
 
 module_unload :: proc(ctx: ^Core.Lib_Context) {
