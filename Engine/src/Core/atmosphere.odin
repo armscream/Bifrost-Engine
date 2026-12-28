@@ -309,7 +309,7 @@ atmosphere_wind_at :: proc(settings: Atmosphere_Settings, position: [3]f32) -> [
 // train shared by foliage and clouds, on top of the 128 m cell mean wind.
 @(private = "file")
 weather_wind_hash1 :: proc(n: i32) -> f32 {
-	x := transmute(u32)n
+	x := u32(n)
 	x *= 1597334677
 	x ~= x >> 16
 	x *= 0x7feb352d
@@ -1837,13 +1837,30 @@ atmosphere_moon_direction :: proc(sun_dir: [3]f32) -> [3]f32 {
 	return {m[0] / l, m[1] / l, m[2] / l}
 }
 
-ATMOSPHERE_MOON_AMBIENT_COLOR :: [3]f32{0.24, 0.34, 0.60}
-ATMOSPHERE_MOON_AMBIENT_SCALE :: f32(0.20)
+ATMOSPHERE_MOON_AMBIENT_COLOR :: [3]f32{0.28, 0.36, 0.58}
+ATMOSPHERE_MOON_AMBIENT_SCALE :: f32(1.55)
+// Mirrors BF_ATMO_MOON_CURVE / BF_ATMO_MOON_FLOOR in Atmosphere.glsl: the
+// compressed moon factor keeps cloud-veiled and gibbous nights readable under
+// a fixed gameplay exposure and keeps CPU ambient, GPU moon key, night sky,
+// fog and precipitation on one illumination curve.
+ATMOSPHERE_MOON_CURVE :: f32(0.45)
+// New-moon / heavily overcast nights still need a low moonlit sky fill so
+// geometry does not collapse to black while precipitation stays visible.
+ATMOSPHERE_MOON_AMBIENT_MIN :: f32(0.30)
+
+// atmosphere_moon_illum is the shared moon illumination factor used by the
+// GPU moon key/ambient/sky/fog/precip paths.
+atmosphere_moon_illum :: proc(weather: Day_Weather) -> f32 {
+	m := max(weather.moon_intensity, 0.0)
+	return max(math.pow(m, ATMOSPHERE_MOON_CURVE), ATMOSPHERE_MOON_AMBIENT_MIN)
+}
 
 // atmosphere_moon_ambient is the cool night fill that keeps procedural moons
-// able to light terrain/props without flattening the night look.
+// able to light terrain/props without flattening the night look. Calibrated
+// against bf_atmo_moon_radiance and bf_atmo_night_sky in Atmosphere.glsl so
+// direct moon, sky ambient, fog and precipitation share one night exposure.
 atmosphere_moon_ambient :: proc(weather: Day_Weather) -> [3]f32 {
-	k := ATMOSPHERE_MOON_AMBIENT_SCALE * max(weather.moon_intensity, 0.0)
+	k := ATMOSPHERE_MOON_AMBIENT_SCALE * atmosphere_moon_illum(weather)
 	return {
 		ATMOSPHERE_MOON_AMBIENT_COLOR[0] * k,
 		ATMOSPHERE_MOON_AMBIENT_COLOR[1] * k,
