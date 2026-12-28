@@ -11,10 +11,11 @@
 // The hash cache (rcp/cache.odin) skips shaders whose content hash
 // has not changed since the last build.
 //
-// glslangValidator is the compiler (Vulkan SDK). When missing the step
-// warns and continues rather than failing the build - the Vulkan
-// backend is still TODO and shader compilation is only needed once
-// the backend lands.
+// Shaders compile in-process through the Vulkan SDK's shaderc_shared library
+// when available, which removes per-shader process startup and is the fast
+// path (set RUNE_DISABLE_SHADERC=1 to force the glslangValidator fallback).
+// When neither compiler is found the step warns and continues rather than
+// failing the build.
 //
 // Windows path encoding note:
 //   os.read_all_directory_by_path on Windows returns garbled UTF-16
@@ -38,14 +39,15 @@ import "core:thread"
 import "../../Engine/src/Tools/rbs"
 import rcp "../../Engine/src/Tools/rbs/rcp"
 
-// SHADER_SEARCH_ROOTS_REL are PROJECT-RELATIVE paths rbs walks for
-// shader sources. Resolved to absolute before read_dir (Windows).
+// SHADER_SEARCH_ROOTS_REL are paths relative to CWD (<repo>/Project/rbs)
+// that rbs walks for shader sources. Resolved to absolute before read_dir
+// (Windows).
 @(private="file")
 SHADER_SEARCH_ROOTS_REL :: []string{
 	"../../Engine/src/Modules",
 	"../../Engine/src/Extensions",
 	"../../Engine/src/Plugins",
-	"Project/Shaders",
+	"../Shaders",
 }
 
 // SHADER_DIR_NAME is the subdirectory inside each component
@@ -376,8 +378,9 @@ glslang_executable :: proc() -> string {
 // The probe is read-only and the cache entry is written after a successful
 // compile, so an interrupted build never poisons the cache.
 //
-// Workers default to the logical core count: glslangValidator is one
-// single-threaded process per shader. Override with RUNE_SHADER_PARALLELISM=N.
+// Workers default to the logical core count. Override with
+// RUNE_SHADER_PARALLELISM=N (values above the core count can help hide I/O and
+// tail latency).
 
 Shader_Job :: struct {
 	profile:  rbs.Profile,
@@ -411,20 +414,27 @@ shader_compile_worker :: proc(ctx: Shader_Job_Context) {
 	}
 }
 
-detect_shader_parallelism :: proc() -> int {
+detect_shader_parallelism :: proc(compiler: string) -> int {
 	// RUNE_SHADER_PARALLELISM wins.
 	if v := os.get_env("RUNE_SHADER_PARALLELISM", context.allocator); len(v) > 0 {
 		defer delete(v)
 		if n, ok := strconv.parse_int(v); ok && n > 0 do return n
 	}
 
-	// glslangValidator is a single-threaded process per shader, so the logical
-	// core count is the natural ceiling. Cap it to bound process/AV/I-O
-	// contention on many-core machines.
-	if _, logical, ok := sysinfo.cpu_core_count(); ok && logical > 0 {
-		return min(logical, 16)
+	logical := 4
+	if _, cores, ok := sysinfo.cpu_core_count(); ok && cores > 0 do logical = cores
+
+	// In-process shaderc units are tiny (no per-shader process startup) and
+	// shader compile costs vary a lot by shader size. Oversubscribing keeps
+	// long shaders from forming a tail behind the short ones; 4x logical cores
+	// measured ~1.5x faster than 1x on a 4-core machine.
+	if rcp.shaderc_likely_available(compiler) {
+		return min(logical * 4, 32)
 	}
-	return 4
+
+	// External glslangValidator spawns one process per shader; cap at the
+	// logical core count to bound process/AV/I-O contention.
+	return min(logical, 16)
 }
 
 run_shaders_parallel :: proc(discovered: ^Discover_Result, profile: rbs.Profile) {
@@ -435,7 +445,7 @@ run_shaders_parallel :: proc(discovered: ^Discover_Result, profile: rbs.Profile)
 		append(&jobs, Shader_Job{profile, discovered.infos[i], compiler})
 	}
 
-	n := detect_shader_parallelism()
+	n := detect_shader_parallelism(compiler)
 	if n < 1 do n = 1
 	if n > len(jobs) do n = len(jobs)
 

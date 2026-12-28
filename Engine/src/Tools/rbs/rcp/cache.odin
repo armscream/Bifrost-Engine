@@ -15,7 +15,7 @@ CACHE_DIR :: ".rcp-cache"
 // compile command line, target format, or digest algorithm changes so entries
 // from a different pipeline are ignored rather than trusted as current.
 @(private="file")
-CACHE_KEY_VERSION :: "2"
+CACHE_KEY_VERSION :: "3"
 
 // shader_cache_check reports whether the compiled output for (path, output) is
 // current and, when it is not, returns the digest of the source + include graph
@@ -68,6 +68,88 @@ shader_cache_store :: proc(path, output: string, digest: []byte) {
 	_ = os.write_entire_file(entry, digest)
 }
 
+// ============================================================================
+// SHARED SPIR-V BLOB CACHE
+// ============================================================================
+//
+// Every profile compiles the same source to the same SPIR-V, but the per-output
+// digest entry above is keyed by the output path so switching Debug <-> Editor
+// normally recompiles all shaders. The blob cache stores the compiled bytes by
+// content digest alone, so a profile whose output directory is missing or stale
+// can restore the artifact instead of invoking the compiler again.
+
+@(private="file")
+CACHE_DIR_MUTEX: sync.Mutex
+
+@(private="file")
+digest_to_hex :: proc(digest: []byte, allocator := context.allocator) -> string {
+	buf := make([]u8, len(digest) * 2, allocator)
+	digits := "0123456789abcdef"
+	for b, i in digest {
+		buf[i * 2] = digits[b >> 4]
+		buf[i * 2 + 1] = digits[b & 0x0f]
+	}
+	return string(buf)
+}
+
+@(private="file")
+cache_blob_path :: proc(digest: []byte) -> (string, bool) {
+	hex := digest_to_hex(digest)
+	defer delete(hex)
+	path, err := filepath.join({CACHE_DIR, "spv", CACHE_KEY_VERSION, hex}, context.allocator)
+	if err != nil do return "", false
+	return path, true
+}
+
+@(private="file")
+ensure_parent_directory :: proc(path: string) -> bool {
+	dir := filepath.dir(path)
+	if len(dir) == 0 || os.exists(dir) do return true
+
+	sync.mutex_lock(&CACHE_DIR_MUTEX)
+	defer sync.mutex_unlock(&CACHE_DIR_MUTEX)
+	if os.exists(dir) do return true
+	return os.make_directory_all(dir) == nil
+}
+
+// shader_cache_store_blob copies an existing .spv into the shared blob cache.
+// Failures are ignored: the blob cache is an optimisation, not correctness.
+shader_cache_store_blob :: proc(output: string, digest: []byte) {
+	if len(digest) == 0 do return
+
+	blob, ok := cache_blob_path(digest)
+	if !ok do return
+	defer delete(blob)
+
+	data, read_err := os.read_entire_file_from_path(output, context.allocator)
+	if read_err != nil do return
+	defer delete(data)
+
+	if !ensure_parent_directory(blob) do return
+	_ = os.write_entire_file(blob, data)
+}
+
+// shader_cache_restore copies a cached SPIR-V blob to `output` when one exists
+// for `digest`. Returns true when the output was restored and the per-output
+// entry was updated.
+shader_cache_restore :: proc(path, output: string, digest: []byte) -> bool {
+	if len(digest) == 0 do return false
+
+	blob, ok := cache_blob_path(digest)
+	if !ok do return false
+	defer delete(blob)
+
+	data, read_err := os.read_entire_file_from_path(blob, context.allocator)
+	if read_err != nil do return false
+	defer delete(data)
+
+	if !ensure_parent_directory(output) do return false
+	if os.write_entire_file(output, data) != nil do return false
+
+	shader_cache_store(path, output, digest)
+	return true
+}
+
 // cache_entry_path maps (source, output) to its cache file.
 @(private="file")
 cache_entry_path :: proc(path, output: string) -> (string, bool) {
@@ -99,6 +181,7 @@ cache_entry_path :: proc(path, output: string) -> (string, bool) {
 @(private)
 Cached_File :: struct {
 	data:   []u8,
+	digest: []u8,
 	exists: bool,
 }
 
@@ -136,12 +219,30 @@ cached_file_content :: proc(path: string) -> (data: []u8, exists: bool) {
 		FILE_MEMO[strings.clone(path)] = Cached_File{exists = false}
 		return nil, false
 	}
-	FILE_MEMO[strings.clone(path)] = Cached_File{data = fresh, exists = true}
+	digest := hash.hash_bytes(.Insecure_MD5, fresh)
+	FILE_MEMO[strings.clone(path)] = Cached_File{data = fresh, digest = digest, exists = true}
 	return fresh, true
+}
+
+@(private="file")
+cached_file_digest :: proc(path: string) -> (digest: []u8, exists: bool) {
+	_, content_exists := cached_file_content(path)
+	if !content_exists do return nil, false
+
+	sync.mutex_lock(&FILE_MEMO_MUTEX)
+	defer sync.mutex_unlock(&FILE_MEMO_MUTEX)
+	entry, found := FILE_MEMO[path]
+	if !found do return nil, false
+	return entry.digest, true
 }
 
 // hash_source_with_includes hashes a shader source together with every
 // file it includes, transitively.
+//
+// Each unique file's content is MD5-hashed once and memoized; the per-shader
+// digest then combines the include-walk order with (path, file digest) pairs.
+// That avoids re-hashing large shared headers (Core.glsl, Atmosphere.glsl, ...)
+// for every shader that includes them while keeping path/order sensitivity.
 //
 // The include search roots are the ones the SPIR-V compiler is invoked
 // with (see process_spirv): the module shader root and the extension
@@ -171,11 +272,12 @@ collect_source_with_includes :: proc(
 
 	content, exists := cached_file_content(path)
 	if !exists do return
+	digest, digest_ok := cached_file_digest(path)
 
 	// The file name is part of the digest so moving an include does not
 	// silently keep a stale entry valid.
 	append(buffer, path[:])
-	append_elems(buffer, ..content[:])
+	if digest_ok do append_elems(buffer, ..digest[:])
 
 	// Hash every included file after the including file's content so
 	// the digest order is deterministic.
@@ -228,7 +330,7 @@ collect_includes :: proc(path: string, content: []u8) -> []string {
 // Existence is checked through cached_file_content rather than os.exists: the
 // winning candidate's content is needed for hashing anyway, so this turns a
 // stat + read into a single memoized read.
-@(private="file")
+@(private="package")
 resolve_include_path :: proc(including_file, include_name: string) -> string {
 	// 1. Relative to the including file's directory.
 	// NOTE: os.dir returns a substring of its input, so it must NOT be deleted.

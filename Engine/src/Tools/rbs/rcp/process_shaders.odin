@@ -153,6 +153,11 @@ process_shader :: proc(
         return .Cached
     }
 
+    if shader_cache_restore(shader.path, output_abs, digest) {
+        delete(digest)
+        return .Cached
+    }
+
     compiled := false
     switch shader.format {
     case .SPIR_V:
@@ -164,6 +169,7 @@ process_shader :: proc(
         return .Failed
     }
 
+    shader_cache_store_blob(output_abs, digest)
     shader_cache_store(shader.path, output_abs, digest)
     delete(digest)
     return .Compiled
@@ -190,11 +196,9 @@ absolute_include_root :: proc(rel: string) -> string {
     return to_forward_slash(abs)
 }
 
-// process_spirv runs glslangValidator on the source. `-V` selects
-// SPIR-V codegen, `-S <stage>` selects the shader stage, `-I<dir>`
-// adds the engine shader roots as include search paths so
-// `#include "Includes/Core.glsl"` resolves identically to the
-// runtime linker.
+// process_spirv compiles one shader to `output_abs`. It prefers the in-process
+// shaderc library and falls back to a glslangValidator subprocess when the
+// shared library is unavailable.
 @(private="file")
 process_spirv :: proc(
     p: rbs.Profile,
@@ -204,7 +208,6 @@ process_spirv :: proc(
 ) -> bool {
     log_processor(.Shader, shader.path, output_abs)
 
-    // Ensure the output subdirectory exists.
     output_dir := filepath.dir(output_abs)
     if !os.exists(output_dir) {
         if mk_err := os.make_directory_all(output_dir); mk_err != nil {
@@ -212,6 +215,29 @@ process_spirv :: proc(
             return false
         }
     }
+
+    os.remove(output_abs)
+
+    if ok, available := shaderc_compile_shader(shader, output_abs, compiler); available {
+        return ok
+    }
+
+    return process_spirv_external(p, shader, output_abs, compiler)
+}
+
+// process_spirv_external runs glslangValidator on the source. `-V` selects
+// SPIR-V codegen, `-S <stage>` selects the shader stage, `-I<dir>`
+// adds the engine shader roots as include search paths so
+// `#include "Includes/Core.glsl"` resolves identically to the
+// runtime linker.
+@(private="file")
+process_spirv_external :: proc(
+    p: rbs.Profile,
+    shader: Shader_Info,
+    output_abs: string,
+    compiler: string,
+) -> bool {
+    _ = p
 
     // Resolve include roots. Engine/src/Modules/BF_GPU/Shaders and
     // Engine/src/Extensions/BF_GPU_Mesh/Shaders and BF_GPU_Optics/Shaders are
@@ -262,11 +288,6 @@ process_spirv :: proc(
 
     script := strings.join(argv, " ", context.allocator)
     defer delete(script)
-
-    // Remove the previous SPIR-V up front. glslang leaves the old file in
-    // place when compilation fails, so deleting first makes a failure
-    // observable (no stale .spv left behind to look up-to-date).
-    os.remove(output_abs)
 
     if err := rbs.run_argv(argv, script); err != nil {
         fmt.eprintfln("Shader compile failed: %s", shader.path)
