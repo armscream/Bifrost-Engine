@@ -1255,8 +1255,8 @@ WEATHER_SQUALL_DENSITY :: f32(0.050)
 WEATHER_RAIN_SPRAY_DENSITY :: f32(0.055)
 WEATHER_SQUALL_HEIGHT :: f32(90.0)
 
-// Curl noise added to the advected drift flow used by froxel temporal
-// reprojection. Bounded sideways speed on top of the mean drift advection.
+// Curl noise added to the advected drift flow. Bounded sideways speed on top
+// of the mean drift advection.
 WEATHER_CURL_SPEED :: f32(1.5)
 WEATHER_CURL_FEATURE_M :: f32(48.0)
 WEATHER_CURL_SEED :: i32(131)
@@ -1458,8 +1458,7 @@ weather_drift_noise_at :: proc(
 }
 
 // weather_flow_at is the advected drift velocity (mean drift plus curl noise)
-// at a world position. Mirrors bf_weather_flow in Common/Weather.glsl and feeds
-// the froxel temporal reprojection so drifting fog history follows the wind.
+// at a world position. Mirrors bf_weather_flow in Common/Weather.glsl.
 weather_flow_at :: proc(weather: Day_Weather, position: [3]f32, time: f32) -> [2]f32 {
 	wind := weather_wind_vec2(weather)
 	speed := math.sqrt(wind[0] * wind[0] + wind[1] * wind[1])
