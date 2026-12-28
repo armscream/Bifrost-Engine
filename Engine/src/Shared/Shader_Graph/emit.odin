@@ -1324,7 +1324,7 @@ emit_terrain_fragment :: proc(m: ^Material, allocator := context.allocator) -> s
 	fmt.sbprintln(&out, "    vec3 bf_V = normalize(vec3(pc.eye_xy.x, pc.eye_xy.y, pc.eye_z) - v_world);")
 	fmt.sbprintln(&out, "    float bf_ndv = max(dot(bf_N, bf_V), 1e-4);")
 	fmt.sbprintln(&out, "    FrameContextBuffer bf_ctx = pc.terrain.frame_global_context_buffer_addr;")
-	fmt.sbprintln(&out, "    bf_weather_surface_response(bf_ctx.data, bf_N, bf_base, bf_roughness, bf_metallic);")
+	fmt.sbprintln(&out, "    bf_weather_surface_response(bf_ctx.data, v_world, bf_N, bf_base, bf_roughness, bf_metallic);")
 	fmt.sbprintln(&out, "    vec3 bf_F0 = mix(vec3(0.04 * max(bf_specular, 0.0) * 2.0), bf_base, bf_metallic);")
 	fmt.sbprintln(&out, "    ShadowCascadeBuffer bf_scb = pc.terrain.shadow_cascade_buffer_addr;")
 	fmt.sbprintln(&out, "    vec3 bf_direct = bf_terrain_direct(bf_ctx, bf_scb, v_world, bf_N, bf_V, bf_ndv, bf_base, bf_F0, bf_metallic, bf_roughness, bf_roughness * bf_roughness, bf_anisotropy, bf_T, bf_B, int(pc.terrain.shadow_pcf_taps), pc.terrain.shadow_enabled != 0u);")
