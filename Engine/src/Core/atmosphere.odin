@@ -175,6 +175,12 @@ atmosphere_resolve_sun :: proc(
 	return
 }
 
+// atmosphere_overcast combines the authored cloud deck with the seeded/forced
+// weather overcast driver, mirroring bf_atmo_overcast in Atmosphere.glsl.
+atmosphere_overcast :: proc(settings: Atmosphere_Settings, weather_overcast: f32) -> f32 {
+	return clamp(max(weather_overcast, atmosphere_cloud_overcast(settings)), 0.0, 1.0)
+}
+
 // atmosphere_sky_ambient approximates the sky's diffuse irradiance for the
 // procedural sky so terrain and props do not read the (often night) HDRI cube
 // as their only ambient. Fades through twilight and tints warm near the horizon.
@@ -182,6 +188,17 @@ atmosphere_sky_ambient :: proc(
 	sun_dir: [3]f32,
 	settings: Atmosphere_Settings,
 	aerosol_tint: [3]f32,
+) -> [3]f32 {
+	return atmosphere_sky_ambient_with_overcast(sun_dir, settings, aerosol_tint, 0.0)
+}
+
+// atmosphere_sky_ambient_with_overcast is the shared ambient path including
+// the weather overcast driver so CPU ambient matches the GPU sky/SH probe.
+atmosphere_sky_ambient_with_overcast :: proc(
+	sun_dir: [3]f32,
+	settings: Atmosphere_Settings,
+	aerosol_tint: [3]f32,
+	weather_overcast: f32,
 ) -> [3]f32 {
 	elev := sun_dir[1]
 	day := clamp((elev + 0.12) / 0.35, 0.0, 1.0)
@@ -213,7 +230,7 @@ atmosphere_sky_ambient :: proc(
 	col[1] /= max(aerosol_tint[1], 0.2)
 	col[2] /= max(aerosol_tint[2], 0.2)
 	// Solid overcast reads as a flat grey dome instead of a blue sky.
-	if overcast := atmosphere_cloud_overcast(settings); overcast > 0.0 {
+	if overcast := atmosphere_overcast(settings, weather_overcast); overcast > 0.0 {
 		grey := [3]f32{0.62, 0.65, 0.70}
 		w := clamp(0.82 * overcast, 0.0, 1.0)
 		col[0] = col[0] * (1.0 - w) + grey[0] * w
@@ -254,6 +271,15 @@ atmosphere_cloud_attenuation :: proc(settings: Atmosphere_Settings) -> f32 {
 // rises so the ground stays lit by the grey dome instead of going dark.
 atmosphere_cloud_diffuse_scale :: proc(settings: Atmosphere_Settings) -> f32 {
 	return 1.0 + 0.15 * atmosphere_cloud_overcast(settings)
+}
+
+// atmosphere_cloud_diffuse_scale_for is the driver-aware mirror of
+// bf_atmo_cloud_diffuse_scale in Atmosphere.glsl.
+atmosphere_cloud_diffuse_scale_for :: proc(
+	settings: Atmosphere_Settings,
+	weather_overcast: f32,
+) -> f32 {
+	return 1.0 + 0.15 * atmosphere_overcast(settings, weather_overcast)
 }
 
 // atmosphere_wind_vector is the map's macro wind vector (world XZ, no Y),
@@ -458,6 +484,9 @@ Day_Weather :: struct {
 	ambient_temp_c:          f32,
 	wind_temp_c:             f32,
 	wind_chill_c:            f32,
+	dew_point_c:             f32,
+	// 0..1 progress through the day used for the diurnal temperature wave.
+	diurnal_phase:           f32,
 	snow_line_m:             f32,
 	cloud_base_m:            f32,
 	storm_intensity:         f32,
@@ -609,6 +638,7 @@ Climate_Normals :: struct {
 	wind_temp_swing_c: f32,
 	snow_line_m:       f32,
 	cloud_base_m:      f32,
+	diurnal_range_c:   f32,
 	aerosol_tint:      [3]f32,
 }
 
@@ -690,6 +720,10 @@ climate_normals :: proc(climate: Climate_Settings) -> Climate_Normals {
 		wind_temp_swing_c = profile.wind_temp_swing_c,
 		snow_line_m       = snow_line,
 		cloud_base_m      = cloud_base,
+		// Dry, clear biomes swing wider between night and afternoon.
+		diurnal_range_c   = clamp(
+			7.0 + 11.0 * (1.0 - humidity) - 3.0 * (profile.cloud_cover - 0.5), 3.0, 18.0,
+		),
 		aerosol_tint      = CLIMATE_BIOME_AEROSOL_TINT[biome],
 	}
 }
@@ -700,6 +734,16 @@ climate_normals :: proc(climate: Climate_Settings) -> Climate_Normals {
 @(private = "file")
 climate_roll :: proc(u, mean: f32) -> f32 {
 	return clamp(u + (mean - 0.5), 0.0, 1.0)
+}
+
+// weather_dew_point_c is the Magnus dew-point approximation for an air
+// temperature and relative humidity in 0..1.
+weather_dew_point_c :: proc(temp_c, humidity: f32) -> f32 {
+	rh := clamp(humidity, 0.01, 1.0)
+	a := f32(17.62)
+	b := f32(243.12)
+	gamma := math.ln(rh) + (a * temp_c) / (b + temp_c)
+	return (b * gamma) / (a - gamma)
 }
 
 // weather_wind_chill_c is the standard wind-chill apparent temperature (valid
@@ -808,16 +852,21 @@ weather_apply_overrides :: proc(weather: ^Day_Weather, ov: Weather_Overrides) {
 		weather.wind_chill_c = weather_wind_chill_c(weather.ambient_temp_c, weather.wind_speed)
 	}
 	if ov.has_wind_direction do weather.wind_direction = ov.wind_direction
-	if ov.has_humidity do weather.humidity = clamp(ov.humidity, 0.0, 1.0)
+	if ov.has_humidity {
+		weather.humidity = clamp(ov.humidity, 0.0, 1.0)
+		weather.dew_point_c = weather_dew_point_c(weather.ambient_temp_c, weather.humidity)
+	}
 
+	dust_override := clamp(ov.dust, 0.0, 1.0)
 	phase_override := false
 	if ov.has_dust {
-		v := clamp(ov.dust, 0.0, 1.0)
-		weather.dust_intensity = v
-		if v > 0.0 {
+		// An explicit dust amount drives the dust layer independently of the
+		// forced precipitation phase. Only pick Dust as the dominant phase when no
+		// explicit non-None phase was requested.
+		if dust_override > 0.0 && (!ov.has_precip_type || ov.precip_type == .None) {
 			weather.precip_type = .Dust
 			phase_override = true
-		} else if weather.precip_type == .Dust {
+		} else if dust_override <= 0.0 && weather.precip_type == .Dust && !ov.has_precip_type {
 			weather.precip_type = .None
 			phase_override = true
 		}
@@ -840,29 +889,41 @@ weather_apply_overrides :: proc(weather: ^Day_Weather, ov: Weather_Overrides) {
 		switch weather.precip_type {
 		case .Rain:
 			weather.rain_intensity = forced_intensity
-			weather.dust_intensity = 0
+			weather.dust_intensity = ov.has_dust ? dust_override : 0
 			weather.precip_intensity = forced_intensity
 		case .Snow:
 			weather.snow_intensity = forced_intensity
-			weather.dust_intensity = 0
+			weather.dust_intensity = ov.has_dust ? dust_override : 0
 			weather.precip_intensity = forced_intensity
 		case .Sleet:
 			weather.rain_intensity = forced_intensity * 0.5
 			weather.snow_intensity = forced_intensity * 0.5
-			weather.dust_intensity = 0
+			weather.dust_intensity = ov.has_dust ? dust_override : 0
 			weather.precip_intensity = forced_intensity
 		case .Hail:
 			weather.hail_intensity = forced_intensity
-			weather.dust_intensity = 0
+			weather.dust_intensity = ov.has_dust ? dust_override : 0
 			weather.precip_intensity = forced_intensity
 		case .Dust:
-			if forced_intensity > 0.0 {
-				weather.dust_intensity = max(weather.dust_intensity, forced_intensity)
+			// Never inherit a stale rain/snow intensity as the dust floor.
+			dust_value := weather.dust_intensity
+			if ov.has_dust {
+				dust_value = dust_override
+			} else if intensity_forced {
+				dust_value = forced_intensity
 			}
-			if weather.dust_intensity <= 0.0 do weather.dust_intensity = 1.0
-			weather.precip_intensity = max(forced_intensity, weather.dust_intensity)
+			if intensity_forced {
+				dust_value = max(dust_value, forced_intensity)
+			}
+			if dust_value <= 0.0 do dust_value = 1.0
+			weather.dust_intensity = clamp(dust_value, 0.0, 1.0)
+			if intensity_forced {
+				weather.precip_intensity = max(weather.dust_intensity, forced_intensity)
+			} else {
+				weather.precip_intensity = weather.dust_intensity
+			}
 		case .None:
-			weather.dust_intensity = 0
+			weather.dust_intensity = ov.has_dust ? dust_override : 0
 			weather.precip_intensity = 0
 		}
 		weather.rain_intensity = clamp(weather.rain_intensity, 0.0, 1.0)
@@ -874,10 +935,13 @@ weather_apply_overrides :: proc(weather: ^Day_Weather, ov: Weather_Overrides) {
 			0.0, 1.0,
 		)
 		weather.wetness_rate = WEATHER_WETNESS_RISE_RATE * weather.precip_accum_rate
-		if type_forced {
+		if type_forced || phase_override {
 			weather.snow_cover_equilibrium =
 				weather.precip_type == .Snow || weather.precip_type == .Sleet ? 1.0 : 0.0
 		}
+	}
+	if ov.has_dust && !(type_forced || intensity_forced || phase_override) {
+		weather.dust_intensity = dust_override
 	}
 }
 
@@ -967,6 +1031,8 @@ weather_next_day_seed :: proc(seed: u64) -> u64 {
 // climate mean temperature and snow line.
 weather_day_sample :: proc(settings: Atmosphere_Settings, climate: Climate_Settings) -> Day_Weather {
 	normals := climate_normals(climate)
+	diurnal_phase := settings.time_of_day / 24.0
+	diurnal_phase = diurnal_phase - math.floor(diurnal_phase)
 	out := Day_Weather {
 		visibility             = 1.0,
 		sun_scale              = 1.0,
@@ -986,6 +1052,8 @@ weather_day_sample :: proc(settings: Atmosphere_Settings, climate: Climate_Setti
 		ambient_temp_c         = normals.temp_mean_c,
 		wind_temp_c            = normals.temp_mean_c,
 		wind_chill_c           = normals.temp_mean_c,
+		dew_point_c            = weather_dew_point_c(normals.temp_mean_c, 0.5),
+		diurnal_phase          = diurnal_phase,
 		snow_line_m            = normals.snow_line_m,
 		cloud_base_m           = normals.cloud_base_m,
 		aerosol_tint           = AEROSOL_TINT_NEUTRAL,
@@ -1044,8 +1112,13 @@ weather_day_sample :: proc(settings: Atmosphere_Settings, climate: Climate_Setti
 	temperature_z := weather_unit(seed, WEATHER_STREAM_TEMP_A) +
 		weather_unit(seed, WEATHER_STREAM_TEMP_B) +
 		weather_unit(seed, WEATHER_STREAM_TEMP_C) - 1.5
-	ambient_temp_c := normals.temp_mean_c + normals.temp_sigma_c * temperature_z * 2.0
+	// Diurnal wave: minimum near 03:00, maximum near 15:00, scaled by the
+	// climate's dry/clear diurnal range.
+	diurnal_wave := math.sin((diurnal_phase - 0.375) * 2.0 * math.PI)
+	ambient_temp_c := normals.temp_mean_c + normals.temp_sigma_c * temperature_z * 2.0 +
+		0.5 * normals.diurnal_range_c * diurnal_wave
 	out.ambient_temp_c = ambient_temp_c
+	out.dew_point_c = weather_dew_point_c(ambient_temp_c, humidity)
 	front_swing := (weather_unit(seed, WEATHER_STREAM_WIND_FRONT) - 0.5) * 2.0 * normals.wind_temp_swing_c
 	wind_influence := clamp(out.wind_speed / 18.0, 0.10, 1.0)
 	out.wind_temp_c = ambient_temp_c + front_swing * wind_influence

@@ -1144,3 +1144,28 @@ weather_runtime_state_helpers_expose_local_weather :: proc(t: ^testing.T) {
 	testing.expect_value(t, weather_local_state_at(nil, pos), Weather_Local_State{})
 	testing.expect_value(t, weather_runtime_lightning_at(nil, pos), Weather_Lightning{})
 }
+
+@(test)
+weather_dew_point_and_diurnal_phase_track_climate :: proc(t: ^testing.T) {
+	settings := atmosphere_settings_default()
+	settings.day_seed = 0x5A17
+	climate := climate_settings_default()
+	settings.time_of_day = 3.0
+	cold := weather_day_sample(settings, climate)
+	settings.time_of_day = 15.0
+	warm := weather_day_sample(settings, climate)
+	testing.expect(t, warm.diurnal_phase > cold.diurnal_phase)
+	testing.expect(t, warm.ambient_temp_c > cold.ambient_temp_c)
+	testing.expect_value(t, weather_day_sample(settings, climate), warm)
+
+	// Dew point tracks humidity and never exceeds air temperature.
+	testing.expect(t, math.abs(weather_dew_point_c(20.0, 1.0) - 20.0) < 1e-3)
+	dew := weather_dew_point_c(20.0, 0.5)
+	testing.expect(t, dew < 20.0 && dew > 0.0)
+	testing.expect(t, weather_dew_point_c(-10.0, 0.8) <= -10.0 + 1e-4)
+
+	// The authored look (seed 0) ignores the diurnal wave.
+	settings.day_seed = 0
+	authored := weather_day_sample(settings, climate)
+	testing.expect_value(t, authored.ambient_temp_c, climate_normals(climate).temp_mean_c)
+}
