@@ -1483,6 +1483,63 @@ weather_surface_step :: proc(
 	return out
 }
 
+// Weather_Runtime_State is the per-frame weather snapshot audio, gameplay and
+// scripts read through the renderer service. It bundles the day sample with
+// the live surface cover, drift, lightning flash, weather clock and resolved
+// sun so consumers never recompute renderer state.
+Weather_Runtime_State :: struct {
+	weather:      Day_Weather,
+	surface:      Weather_Surface_State,
+	drift:        Weather_Drift,
+	lightning:    Weather_Lightning,
+	time:         f32,
+	sun_direction: [3]f32,
+	sun_radiance: [3]f32,
+}
+
+// Weather_Local_State is the sub-day weather at one world position.
+Weather_Local_State :: struct {
+	precip_intensity: f32,
+	rain_intensity:   f32,
+	snow_intensity:   f32,
+	dust_intensity:   f32,
+	front:            f32,
+	storm_cell:       f32,
+	lightning:        Weather_Lightning,
+	visibility:       f32,
+}
+
+// weather_runtime_lightning_at evaluates the deterministic lightning schedule
+// at a world position for the snapshot's weather and clock.
+weather_runtime_lightning_at :: proc(
+	state: ^Weather_Runtime_State,
+	position: [3]f32,
+) -> Weather_Lightning {
+	if state == nil do return {}
+	return weather_lightning_at(state.weather, position, state.time)
+}
+
+// weather_local_state_at evaluates the pure sub-day front/storm/precipitation
+// fields at a world position for audio, scripts and gameplay.
+weather_local_state_at :: proc(
+	state: ^Weather_Runtime_State,
+	position: [3]f32,
+) -> Weather_Local_State {
+	out: Weather_Local_State
+	if state == nil do return out
+	w := state.weather
+	mod := weather_precip_modulation(w, position, state.time)
+	out.precip_intensity = clamp(w.precip_intensity * mod, 0.0, 1.0)
+	out.rain_intensity = clamp(w.rain_intensity * mod, 0.0, 1.0)
+	out.snow_intensity = clamp(w.snow_intensity * mod, 0.0, 1.0)
+	out.dust_intensity = clamp(w.dust_intensity * mod, 0.0, 1.0)
+	out.front = weather_front_at(w, position, state.time)
+	out.storm_cell = weather_storm_cell_at(w, position, state.time)
+	out.lightning = weather_lightning_at(w, position, state.time)
+	out.visibility = weather_effective_visibility(w, state.surface.snow_cover)
+	return out
+}
+
 // atmosphere_day_weather is the default-climate day sample used when no
 // authored climate is supplied (and the legacy weather entry point).
 atmosphere_day_weather :: proc(settings: Atmosphere_Settings) -> Day_Weather {

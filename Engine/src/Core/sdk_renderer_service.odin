@@ -290,6 +290,9 @@ Renderer_Service_ABI :: struct {
 	// Never serialized; appended so older ABI offsets stay valid.
 	weather_preview_settings:     proc(out: ^Weather_Preview_Settings),
 	set_weather_preview_settings: proc(settings: ^Weather_Preview_Settings),
+	// Current frame's resolved weather snapshot for audio, gameplay and scripts.
+	// Appended so older ABI offsets stay valid.
+	weather_state:                proc(out: ^Weather_Runtime_State),
 }
 
 @(private)
@@ -644,6 +647,13 @@ engine_renderer_set_weather_preview_settings :: proc(settings: ^Weather_Preview_
 	svc := renderer_service()
 	if svc == nil || svc.set_weather_preview_settings == nil do return false
 	svc.set_weather_preview_settings(settings)
+	return true
+}
+
+engine_renderer_weather_state :: proc(out: ^Weather_Runtime_State) -> bool {
+	svc := renderer_service()
+	if svc == nil || svc.weather_state == nil || out == nil do return false
+	svc.weather_state(out)
 	return true
 }
 

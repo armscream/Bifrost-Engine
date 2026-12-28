@@ -927,3 +927,44 @@ weather_preview_apply_and_time_helpers :: proc(t: ^testing.T) {
 	testing.expect_value(t, weather_next_day_seed(41), u64(42))
 	testing.expect_value(t, weather_next_day_seed(~u64(0)), u64(1))
 }
+
+@(test)
+weather_runtime_state_helpers_expose_local_weather :: proc(t: ^testing.T) {
+	storm := Day_Weather {
+		wind_speed       = 18.0,
+		wind_direction   = 0.4,
+		storm_intensity  = 1.0,
+		precip_type      = .Rain,
+		rain_intensity   = 0.8,
+		precip_intensity = 0.8,
+		visibility       = 0.9,
+	}
+	state := Weather_Runtime_State{weather = storm, time = 4.25}
+	pos := [3]f32{120.0, 0.0, -60.0}
+	strike := weather_lightning_at(storm, pos, state.time)
+	testing.expect_value(t, weather_runtime_lightning_at(&state, pos), strike)
+
+	local := weather_local_state_at(&state, pos)
+	testing.expect_value(t, local.lightning, strike)
+	testing.expect(t, local.front >= 0.0 && local.front <= 1.0)
+	testing.expect(t, local.storm_cell >= 0.0 && local.storm_cell <= 1.0)
+	testing.expect(t, local.precip_intensity > 0.0 && local.precip_intensity <= 1.0)
+	testing.expect(t, local.rain_intensity > 0.0 && local.rain_intensity <= 1.0)
+	testing.expect_value(t, local.dust_intensity, f32(0))
+	testing.expect(t, local.visibility > 0.0 && local.visibility <= 1.0)
+
+	blizzard := Weather_Runtime_State {
+		weather = Day_Weather{wind_speed = 16.0, visibility = 1.0, snow_intensity = 0.8, snow_cover_equilibrium = 0.9},
+		surface = Weather_Surface_State{snow_cover = 0.8},
+		time    = 1.0,
+	}
+	testing.expect(t, weather_local_state_at(&blizzard, pos).visibility < 0.9)
+	testing.expect(t, weather_local_state_at(&blizzard, pos).snow_intensity > 0.0)
+
+	empty: Weather_Runtime_State
+	empty_local := weather_local_state_at(&empty, pos)
+	testing.expect_value(t, empty_local.precip_intensity, f32(0))
+	testing.expect_value(t, empty_local.lightning, Weather_Lightning{})
+	testing.expect_value(t, weather_local_state_at(nil, pos), Weather_Local_State{})
+	testing.expect_value(t, weather_runtime_lightning_at(nil, pos), Weather_Lightning{})
+}
