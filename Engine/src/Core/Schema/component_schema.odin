@@ -435,6 +435,9 @@ component_schema_register_builtins :: proc(registry: ^Component_Schema_Registry)
 			Core.component_field_vec3("color", "Colour", {0.5, 0.5, 0.5}),
 			Core.component_field_f32("density", "Density", 0.1, 0, 10, 0.01),
 			Core.component_field_f32("height_falloff", "Height Falloff", 1.0, 0, 100, 0.1),
+			Core.component_field_f32(
+				"anisotropy", "Anisotropy", Core.FOG_ANISOTROPY_DEFAULT, -0.95, 0.95, 0.01),
+			Core.component_field_bool("wind_noise", "Wind Noise", false),
 			Core.component_field_bool("block_weather", "Block Weather", false),
 			Core.component_field_bool("enabled", "Enabled", true),
 		},

@@ -1338,8 +1338,20 @@ WEATHER_LIGHTNING_SLICE_S :: f32(0.125)
 WEATHER_LIGHTNING_DECAY_S :: f32(0.16)
 WEATHER_LIGHTNING_SLICE_RATE :: f32(0.30)
 WEATHER_LIGHTNING_CELL_M :: f32(256.0)
+// Thunder travels at the speed of sound; audio schedules the rumble from the
+// strike distance so flash and thunder stay in sync.
+WEATHER_THUNDER_SPEED_M_S :: f32(343.0)
 
 Weather_Lightning :: struct {
+	intensity: f32,
+	seed:      u32,
+}
+
+// Weather_Lightning_Strike is one scheduled strike in the forward lightning
+// schedule: slice start time, peak flash intensity and the seed shared with the
+// bolt geometry.
+Weather_Lightning_Strike :: struct {
+	time:      f32,
 	intensity: f32,
 	seed:      u32,
 }
@@ -1363,27 +1375,41 @@ weather_lightning_bolt :: proc(seed: u32) -> Weather_Lightning_Bolt {
 	}
 }
 
+// weather_lightning_slice_chance is the per-slice strike probability at a world
+// position and time. Gated by storm intensity, rain and the drifting storm-cell
+// mask; zero when the weather cannot produce lightning.
+@(private = "file")
+weather_lightning_slice_chance :: proc(weather: Day_Weather, position: [3]f32, time: f32) -> f32 {
+	storm := clamp(weather.storm_intensity, 0.0, 1.0)
+	if !(storm > 0.01) do return 0.0
+	// Lightning stays a rain feature: snow, sleet and dust storms stay dark.
+	if weather.precip_type != .Rain do return 0.0
+	if !(max(weather.rain_intensity, weather.precip_intensity) > 0.001) do return 0.0
+	cell := weather_storm_cell_from_wind(weather_wind_vec2(weather), position[0], position[2], time)
+	gate := storm * (0.20 + 0.80 * cell)
+	if !(gate > 0.001) do return 0.0
+	return gate * WEATHER_LIGHTNING_SLICE_RATE
+}
+
+@(private = "file")
+weather_lightning_slice_seed :: proc(px, pz, slice: i32) -> u32 {
+	return u32(weather_hash2(px + 3, pz + 5, slice) * 16777215.0) ~ (u32(slice) << 8)
+}
+
 weather_lightning_at :: proc(
 	weather: Day_Weather,
 	position: [3]f32,
 	time: f32,
 ) -> Weather_Lightning {
 	out: Weather_Lightning
-	storm := clamp(weather.storm_intensity, 0.0, 1.0)
-	if !(storm > 0.01) do return out
-	// Lightning stays a rain feature: snow, sleet and dust storms stay dark.
-	if weather.precip_type != .Rain do return out
-	if !(max(weather.rain_intensity, weather.precip_intensity) > 0.001) do return out
-	cell := weather_storm_cell_from_wind(weather_wind_vec2(weather), position[0], position[2], time)
-	gate := storm * (0.20 + 0.80 * cell)
-	if !(gate > 0.001) do return out
+	chance := weather_lightning_slice_chance(weather, position, time)
+	if !(chance > 0.0) do return out
 
 	slice_float := math.floor(time / WEATHER_LIGHTNING_SLICE_S)
 	slice := i32(slice_float)
 	tau := time - f32(slice) * WEATHER_LIGHTNING_SLICE_S
 	px := i32(math.floor(position[0] / WEATHER_LIGHTNING_CELL_M))
 	pz := i32(math.floor(position[2] / WEATHER_LIGHTNING_CELL_M))
-	chance := gate * WEATHER_LIGHTNING_SLICE_RATE
 
 	// The previous slice still contributes through the decay tail so a single
 	// strike stays visible across slice boundaries.
@@ -1398,10 +1424,63 @@ weather_lightning_at :: proc(
 		intensity := clamp(bright * decay, 0.0, 1.0)
 		if intensity > out.intensity {
 			out.intensity = intensity
-			out.seed = u32(weather_hash2(px + 3, pz + 5, s) * 16777215.0) ~ (u32(s) << 8)
+			out.seed = weather_lightning_slice_seed(px, pz, s)
 		}
 	}
 	return out
+}
+
+// weather_lightning_next_strike scans the deterministic lightning schedule
+// forward from `time` up to `horizon_s` and returns the next scheduled strike.
+// Audio and scripts can schedule thunder ahead of the flash from the same
+// slice hashes the GPU flash reads.
+weather_lightning_next_strike :: proc(
+	weather: Day_Weather,
+	position: [3]f32,
+	time: f32,
+	horizon_s: f32 = 8.0,
+) -> (strike: Weather_Lightning_Strike, ok: bool) {
+	horizon := clamp(horizon_s, 0.0, 60.0)
+	if !(horizon > 0.0) do return
+	// Weather-level gates do not change over time; bail before scanning.
+	storm := clamp(weather.storm_intensity, 0.0, 1.0)
+	if !(storm > 0.01) do return
+	if weather.precip_type != .Rain do return
+	if !(max(weather.rain_intensity, weather.precip_intensity) > 0.001) do return
+
+	px := i32(math.floor(position[0] / WEATHER_LIGHTNING_CELL_M))
+	pz := i32(math.floor(position[2] / WEATHER_LIGHTNING_CELL_M))
+	end_time := time + horizon
+	s := i32(math.floor(time / WEATHER_LIGHTNING_SLICE_S)) + 1
+	for {
+		slice_time := f32(s) * WEATHER_LIGHTNING_SLICE_S
+		if slice_time > end_time do break
+		chance := weather_lightning_slice_chance(weather, position, slice_time)
+		if chance > 0.0 {
+			roll := weather_hash2(px, pz, s)
+			if roll < chance {
+				bright := 0.35 + 0.65 * weather_hash2(px + 17, pz - 31, s)
+				return Weather_Lightning_Strike {
+					time      = slice_time,
+					intensity = bright,
+					seed      = weather_lightning_slice_seed(px, pz, s),
+				}, true
+			}
+		}
+		s += 1
+	}
+	return
+}
+
+// weather_thunder_delay_s is the flight time of thunder over `distance_m`.
+weather_thunder_delay_s :: proc(distance_m: f32) -> f32 {
+	return max(distance_m, 0.0) / WEATHER_THUNDER_SPEED_M_S
+}
+
+// weather_lightning_thunder_delay derives the delay from the strike seed's bolt
+// distance so audio can schedule the rumble from the same seed the sky uses.
+weather_lightning_thunder_delay :: proc(seed: u32) -> f32 {
+	return weather_thunder_delay_s(weather_lightning_bolt(seed).distance_m)
 }
 
 // Weather_Surface_State is the accumulated wetness, puddle, snow and dust cover
@@ -1517,6 +1596,17 @@ weather_runtime_lightning_at :: proc(
 ) -> Weather_Lightning {
 	if state == nil do return {}
 	return weather_lightning_at(state.weather, position, state.time)
+}
+
+// weather_runtime_next_lightning scans the snapshot's weather clock for the
+// next scheduled strike at a world position.
+weather_runtime_next_lightning :: proc(
+	state: ^Weather_Runtime_State,
+	position: [3]f32,
+	horizon_s: f32 = 8.0,
+) -> (strike: Weather_Lightning_Strike, ok: bool) {
+	if state == nil do return
+	return weather_lightning_next_strike(state.weather, position, state.time, horizon_s)
 }
 
 // weather_local_state_at evaluates the pure sub-day front/storm/precipitation

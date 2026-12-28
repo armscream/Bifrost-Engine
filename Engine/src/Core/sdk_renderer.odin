@@ -511,6 +511,11 @@ atmosphere_settings_default :: proc() -> Atmosphere_Settings {
 	}
 }
 
+// FOG_ANISOTROPY_DEFAULT is the neutral scattering anisotropy for height fog and
+// placed fog volumes. Shared by project defaults, the fog_volume schema and the
+// GPU volume packing so authored volumes match the global default.
+FOG_ANISOTROPY_DEFAULT :: f32(0.6)
+
 // Volumetric_Fog_Settings is the per-map froxel fog configuration layered on
 // top of the post-chain height fog values (density/falloff/colour/anisotropy).
 Volumetric_Fog_Settings :: struct {

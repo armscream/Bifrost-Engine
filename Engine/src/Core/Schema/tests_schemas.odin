@@ -65,7 +65,7 @@ schema_registry_registers_builtins_and_archetype :: proc(t: ^testing.T) {
 	}
 	fog_volume := component_schema_find(&registry.components, "fog_volume")
 	if fog_volume != nil {
-		for field in ([]string{"color", "density", "height_falloff", "block_weather", "enabled"}) {
+		for field in ([]string{"color", "density", "height_falloff", "anisotropy", "wind_noise", "block_weather", "enabled"}) {
 			testing.expectf(t, component_schema_field_find(fog_volume, field) != nil, "missing fog_volume field %s", field)
 		}
 	}

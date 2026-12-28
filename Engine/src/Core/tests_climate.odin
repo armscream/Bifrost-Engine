@@ -737,6 +737,94 @@ weather_lightning_schedule_is_deterministic_and_storm_gated :: proc(t: ^testing.
 }
 
 @(test)
+weather_lightning_next_strike_schedule_and_thunder_delay :: proc(t: ^testing.T) {
+	storm := Day_Weather {
+		wind_speed       = 20.0,
+		wind_direction   = 0.4,
+		storm_intensity  = 1.0,
+		precip_type      = .Rain,
+		rain_intensity   = 0.8,
+		precip_intensity = 0.8,
+	}
+	pos := [3]f32{120.0, 0.0, -60.0}
+	start := f32(6.0)
+	first, ok := weather_lightning_next_strike(storm, pos, start, 30.0)
+	testing.expect(t, ok, "a storm schedules a strike inside the horizon")
+	if !ok do return
+	testing.expect(t, first.time > start && first.time <= start + 30.0)
+	testing.expect(t, first.intensity >= 0.35 && first.intensity <= 1.0)
+	again, again_ok := weather_lightning_next_strike(storm, pos, start, 30.0)
+	testing.expect_value(t, again_ok, true)
+	testing.expect_value(t, again, first)
+
+	// The strike sits on a slice boundary and the flash reads its peak there.
+	slice := math.floor(first.time / WEATHER_LIGHTNING_SLICE_S)
+	testing.expect(t, math.abs(f32(slice) * WEATHER_LIGHTNING_SLICE_S - first.time) < 1e-4)
+	epsilon := f32(0.001)
+	flash := weather_lightning_at(storm, pos, first.time + epsilon)
+	decay := math.exp(-epsilon / WEATHER_LIGHTNING_DECAY_S)
+	testing.expect(t, flash.intensity >= first.intensity * decay - 1e-5)
+
+	// Scanning from just after the strike returns a later strike.
+	second, second_ok := weather_lightning_next_strike(storm, pos, first.time + epsilon, 30.0)
+	testing.expect(t, second_ok && second.time > first.time)
+
+	// Calm, snow, sleet and dust weather never schedule lightning.
+	_, calm_ok := weather_lightning_next_strike(Day_Weather{}, pos, 0.0, 8.0)
+	testing.expect(t, !calm_ok)
+	snow_storm := storm
+	snow_storm.precip_type = .Snow
+	snow_storm.rain_intensity = 0.0
+	snow_storm.snow_intensity = 0.8
+	_, snow_ok := weather_lightning_next_strike(snow_storm, pos, 0.0, 30.0)
+	testing.expect(t, !snow_ok)
+	sleet_storm := storm
+	sleet_storm.precip_type = .Sleet
+	sleet_storm.rain_intensity = 0.4
+	sleet_storm.snow_intensity = 0.4
+	_, sleet_ok := weather_lightning_next_strike(sleet_storm, pos, 0.0, 30.0)
+	testing.expect(t, !sleet_ok)
+	dust_storm := storm
+	dust_storm.precip_type = .Dust
+	dust_storm.rain_intensity = 0.0
+	dust_storm.precip_intensity = 0.0
+	dust_storm.dust_intensity = 0.8
+	_, dust_ok := weather_lightning_next_strike(dust_storm, pos, 0.0, 30.0)
+	testing.expect(t, !dust_ok)
+	_, zero_horizon := weather_lightning_next_strike(storm, pos, start, 0.0)
+	testing.expect(t, !zero_horizon)
+
+	// Thunder delay converts strike distance to sound flight time.
+	testing.expect(t, math.abs(weather_thunder_delay_s(343.0) - 1.0) < 1e-4)
+	testing.expect_value(t, weather_thunder_delay_s(-10.0), f32(0.0))
+	bolt := weather_lightning_bolt(first.seed)
+	testing.expect(t, math.abs(
+		weather_lightning_thunder_delay(first.seed) - bolt.distance_m / 343.0) < 1e-4)
+	testing.expect(t, weather_lightning_thunder_delay(first.seed) > 0.9)
+}
+
+@(test)
+weather_runtime_next_lightning_tracks_state :: proc(t: ^testing.T) {
+	storm := Day_Weather {
+		wind_speed       = 20.0,
+		wind_direction   = 0.4,
+		storm_intensity  = 1.0,
+		precip_type      = .Rain,
+		rain_intensity   = 0.8,
+		precip_intensity = 0.8,
+	}
+	state := Weather_Runtime_State{weather = storm, time = 6.0}
+	pos := [3]f32{120.0, 0.0, -60.0}
+	direct, direct_ok := weather_lightning_next_strike(storm, pos, state.time, 30.0)
+	runtime, runtime_ok := weather_runtime_next_lightning(&state, pos, 30.0)
+	testing.expect(t, direct_ok)
+	testing.expect_value(t, runtime_ok, direct_ok)
+	testing.expect_value(t, runtime, direct)
+	_, nil_ok := weather_runtime_next_lightning(nil, pos, 30.0)
+	testing.expect(t, !nil_ok)
+}
+
+@(test)
 weather_flow_and_bolt_geometry_are_deterministic :: proc(t: ^testing.T) {
 	weather := Day_Weather{wind_speed = 14.0, wind_direction = 0.6}
 	pos := [3]f32{80.0, 5.0, -40.0}
