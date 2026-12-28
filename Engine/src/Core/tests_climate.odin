@@ -46,6 +46,7 @@ climate_hot_desert_never_snows_and_can_dust :: proc(t: ^testing.T) {
 	snow := 0
 	dust := 0
 	rain := 0
+	hail := 0
 	for i in 1 ..= 1024 {
 		settings.day_seed = u64(i) * 0x9E3779B97F4A7C15
 		w := weather_day_sample(settings, climate)
@@ -53,11 +54,13 @@ climate_hot_desert_never_snows_and_can_dust :: proc(t: ^testing.T) {
 		case .Snow, .Sleet: snow += 1
 		case .Dust:        dust += 1
 		case .Rain:        rain += 1
+		case .Hail:        hail += 1
 		case .None:
 		}
 		testing.expect(t, w.ambient_temp_c > 0.0, "a hot desert summer stays above freezing")
 	}
 	testing.expect(t, snow == 0, "a hot desert never snows")
+	testing.expect(t, hail == 0, "a hot desert never hails")
 	testing.expect(t, dust > 0, "windy arid days can lift dust")
 	testing.expect(t, rain < 80, "hot deserts stay mostly dry")
 }
@@ -137,6 +140,75 @@ climate_cloud_base_drives_sleet_phase :: proc(t: ^testing.T) {
 }
 
 @(test)
+climate_cloud_base_shifts_cloud_decks_and_fog_height :: proc(t: ^testing.T) {
+	settings := atmosphere_settings_default()
+	settings.day_seed = 0x51C10D
+	temperate := climate_settings_default()
+	desert := Climate_Settings {
+		biome           = .Hot_Desert,
+		season          = .Summer,
+		latitude_deg    = 24.0,
+		elevation_m     = 300.0,
+		weather_enabled = true,
+	}
+	wt := weather_day_sample(settings, temperate)
+	wd := weather_day_sample(settings, desert)
+	testing.expect(t, wd.cloud_base_m > wt.cloud_base_m)
+	for i in 0 ..< 3 {
+		testing.expect(
+			t, wd.cloud_altitude[i] > wt.cloud_altitude[i],
+			"a higher condensation level lifts the cloud deck",
+		)
+	}
+	low_fog := Day_Weather{cloud_base_m = 700.0}
+	high_fog := Day_Weather{cloud_base_m = 3200.0}
+	weather_derive_optics(temperate, &low_fog)
+	weather_derive_optics(temperate, &high_fog)
+	testing.expect(
+		t, high_fog.fog_falloff_scale > low_fog.fog_falloff_scale,
+		"a high cloud base keeps ground fog shallow",
+	)
+}
+
+@(test)
+climate_hail_forms_in_cold_alof_storms_and_overrides :: proc(t: ^testing.T) {
+	settings := atmosphere_settings_default()
+	climate := Climate_Settings {
+		biome           = .Temperate,
+		season          = .Spring,
+		latitude_deg    = 45.0,
+		elevation_m     = 0.0,
+		weather_enabled = true,
+	}
+	hail := 0
+	for i in 1 ..= 4096 {
+		settings.day_seed = u64(i) * 0x9E3779B97F4A7C15
+		w := weather_day_sample(settings, climate)
+		if w.precip_type == .Hail {
+			hail += 1
+			testing.expect(t, w.storm_intensity >= 0.15)
+			testing.expect(t, w.hail_intensity > 0.0)
+			testing.expect_value(t, w.rain_intensity, f32(0))
+			testing.expect_value(t, w.snow_intensity, f32(0))
+		}
+	}
+	testing.expect(t, hail > 0, "cold-aloft spring storms can hail")
+
+	forced := weather_day_sample(settings, climate)
+	weather_apply_overrides(&forced, Weather_Overrides{
+		has_precip_type = true,
+		precip_type = .Hail,
+		has_precip_intensity = true,
+		precip_intensity = 0.5,
+	})
+	testing.expect_value(t, forced.precip_type, Precip_Type.Hail)
+	testing.expect_value(t, forced.rain_intensity, f32(0))
+	testing.expect_value(t, forced.snow_intensity, f32(0))
+	testing.expect_value(t, forced.hail_intensity, f32(0.5))
+	testing.expect(t, math.abs(forced.precip_accum_rate - 0.225) < 1e-5)
+}
+
+@(test)
 climate_latitude_season_and_elevation_shift_temperature :: proc(t: ^testing.T) {
 	cold := climate_settings_default()
 	cold.latitude_deg = 70.0
@@ -181,6 +253,8 @@ climate_neutral_seed_and_disabled_weather_keep_authored_look :: proc(t: ^testing
 	testing.expect(t, wd.precip_type == .None && wd.precip_intensity == 0.0)
 	testing.expect(t, wd.wind_speed == settings.wind_speed)
 	testing.expect(t, wd.overcast == 0.0)
+	testing.expect(t, wd.authored, "disabled weather keeps the authored sample exact")
+	testing.expect(t, atmosphere_apply_weather(settings, wd) == settings)
 }
 
 @(test)
@@ -420,18 +494,23 @@ climate_overcast_dims_sun_and_lifts_grey_ambient :: proc(t: ^testing.T) {
 @(test)
 weather_wind_at_shares_stateless_gust :: proc(t: ^testing.T) {
 	settings := atmosphere_settings_default()
-	pos := [3]f32{120.0, 0.0, -60.0}
-	w1 := weather_wind_at(settings, pos, 10.0)
-	w2 := weather_wind_at(settings, pos, 10.0)
-	w3 := weather_wind_at(settings, pos, 10.75)
+	pos_low := [3]f32{120.0, 0.0, -60.0}
+	pos_high := [3]f32{120.0, 24.0, -60.0}
+	w1 := weather_wind_at(settings, pos_high, 10.0)
+	w2 := weather_wind_at(settings, pos_high, 10.0)
+	w3 := weather_wind_at(settings, pos_high, 10.75)
+	low := weather_wind_at(settings, pos_low, 10.0)
 	testing.expect_value(t, w1, w2)
 	testing.expect(t, w1 != w3, "the gust train varies with time")
-	testing.expect_value(t, w1[1], f32(0))
-	mean := atmosphere_wind_at(settings, pos)
+	mean := atmosphere_wind_at(settings, pos_high)
 	mean_len := math.sqrt(mean[0] * mean[0] + mean[2] * mean[2])
 	gust_len := math.sqrt(w1[0] * w1[0] + w1[2] * w1[2])
+	low_len := math.sqrt(low[0] * low[0] + low[2] * low[2])
 	testing.expect(t, mean_len > 0.0 && gust_len > 0.0)
 	testing.expect(t, gust_len > mean_len * 0.2 && gust_len < mean_len * 4.0)
+	testing.expect(t, low_len < gust_len, "ground shear slows wind near the surface")
+	testing.expect(t, abs(w1[1]) <= gust_len * 0.11, "vertical wind stays bounded")
+	testing.expect(t, w1[1] != 0.0, "vertical wind has turbulence")
 }
 
 @(test)
@@ -451,14 +530,22 @@ weather_precipitation_drivers_match_phase :: proc(t: ^testing.T) {
 			case .Rain:
 				testing.expect_value(t, w.rain_intensity, w.precip_intensity)
 				testing.expect_value(t, w.snow_intensity, f32(0))
+				testing.expect_value(t, w.hail_intensity, f32(0))
 			case .Snow:
 				testing.expect_value(t, w.snow_intensity, w.precip_intensity)
 				testing.expect_value(t, w.rain_intensity, f32(0))
+				testing.expect_value(t, w.hail_intensity, f32(0))
 			case .Sleet:
 				testing.expect(t, w.rain_intensity > 0.0 && w.rain_intensity == w.snow_intensity)
+				testing.expect_value(t, w.hail_intensity, f32(0))
+			case .Hail:
+				testing.expect_value(t, w.hail_intensity, w.precip_intensity)
+				testing.expect_value(t, w.rain_intensity, f32(0))
+				testing.expect_value(t, w.snow_intensity, f32(0))
 			case .None, .Dust:
 				testing.expect_value(t, w.rain_intensity, f32(0))
 				testing.expect_value(t, w.snow_intensity, f32(0))
+				testing.expect_value(t, w.hail_intensity, f32(0))
 			}
 			testing.expect(t, w.wetness_rate >= 0.0 && w.wetness_rate <= WEATHER_WETNESS_RISE_RATE)
 			testing.expect(t, w.precip_accum_rate >= 0.0 && w.precip_accum_rate <= 1.0)
@@ -470,6 +557,7 @@ weather_precipitation_drivers_match_phase :: proc(t: ^testing.T) {
 	w0 := weather_day_sample(settings, climates[0])
 	testing.expect_value(t, w0.rain_intensity, f32(0))
 	testing.expect_value(t, w0.snow_intensity, f32(0))
+	testing.expect_value(t, w0.hail_intensity, f32(0))
 	testing.expect_value(t, w0.wetness_rate, f32(0))
 	testing.expect_value(t, w0.snow_cover_equilibrium, f32(0))
 }

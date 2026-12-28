@@ -310,9 +310,34 @@ weather_wind_smoother01 :: proc(t_in: f32) -> f32 {
 	return t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
 }
 
-// weather_wind_at returns the shared wind vector (world XZ, metres/second,
-// y = 0) at a world position and deterministic time.
-weather_wind_at :: proc(settings: Atmosphere_Settings, position: [3]f32, time: f32) -> [3]f32 {
+// Shared vertical wind / ground shear constants mirrored in Wind.glsl.
+WEATHER_WIND_SHEAR_HEIGHT_M :: f32(18.0)
+WEATHER_WIND_SHEAR_MIN :: f32(0.35)
+
+weather_wind_ground_shear :: proc(height_above_ground: f32) -> f32 {
+	t := clamp(height_above_ground / WEATHER_WIND_SHEAR_HEIGHT_M, 0.0, 1.0)
+	t = t * t * (3.0 - 2.0 * t)
+	return WEATHER_WIND_SHEAR_MIN + (1.0 - WEATHER_WIND_SHEAR_MIN) * t
+}
+
+weather_wind_vertical_at :: proc(position: [3]f32, time, horizontal_speed: f32) -> f32 {
+	speed := clamp(horizontal_speed, 0.0, 120.0)
+	n1 := weather_wind_noise1(
+		position[0] * 0.047 + position[2] * 0.031 + time * 0.23, 733)
+	n2 := weather_wind_noise1(
+		position[2] * 0.071 - position[0] * 0.019 + time * 0.41, 811)
+	return ((n1 - 0.5) * 0.14 + (n2 - 0.5) * 0.06) * speed
+}
+
+// weather_wind_at returns the shared wind vector (world XYZ, metres/second)
+// at a world position and deterministic time. Horizontal wind is sheared near
+// the ground and the vector carries a small vertical turbulence component.
+weather_wind_at :: proc(
+	settings: Atmosphere_Settings,
+	position: [3]f32,
+	time: f32,
+	ground_y: f32 = 0.0,
+) -> [3]f32 {
 	base := atmosphere_wind_at(settings, position)
 	speed := math.sqrt(base[0] * base[0] + base[2] * base[2])
 	if speed < 0.02 do return {}
@@ -337,7 +362,11 @@ weather_wind_at :: proc(settings: Atmosphere_Settings, position: [3]f32, time: f
 	temporal := 0.75 + 0.30 * slow + 0.95 * pulse * (0.6 + 0.4 * fast) + 0.12 * (fast - 0.5)
 	floor_gust := 0.25 + 0.5 * coherence
 	gust := max(field_gust * temporal, floor_gust)
-	return {base[0] * gust, 0.0, base[2] * gust}
+	shear := weather_wind_ground_shear(max(position[1] - ground_y, 0.0))
+	hx := base[0] * gust * shear
+	hz := base[2] * gust * shear
+	vertical := weather_wind_vertical_at(position, time, math.sqrt(hx * hx + hz * hz))
+	return {hx, vertical, hz}
 }
 
 // Precip_Type is the dominant precipitation a sampled day carries. Dust is
@@ -348,6 +377,7 @@ Precip_Type :: enum u8 {
 	Snow,
 	Sleet,
 	Dust,
+	Hail,
 }
 
 // Weather flags uploaded into Gpu_Frame_Global_Context.weather_flags.
@@ -437,11 +467,14 @@ Day_Weather :: struct {
 	// consumed by Common/Weather.glsl and the renderer's cover state.
 	rain_intensity:          f32,
 	snow_intensity:          f32,
+	hail_intensity:          f32,
 	precip_accum_rate:       f32,
 	wetness_rate:            f32,
 	snow_cover_equilibrium:  f32,
 	dust_intensity:          f32,
 	aerosol_tint:            [3]f32,
+	// True when seed 0 or disabled weather keeps the authored sliders exact.
+	authored:                bool,
 }
 
 @(private = "file")
@@ -489,6 +522,9 @@ weather_smoothstep :: proc(edge0, edge1, x: f32) -> f32 {
 // default Temperate climate at 45 degrees reproduces it exactly.
 
 CLIMATE_TEMPERATURE_LAPSE_C_PER_M :: f32(0.0065)
+// Reference cloud base of the neutral Temperate profile; cloud-layer altitude
+// offsets and fog height scale around it so the default climate stays neutral.
+CLIMATE_CLOUD_BASE_REFERENCE_M :: f32(1100.0)
 
 @(private = "file")
 WEATHER_STREAM_PRECIP :: u64(10)
@@ -508,6 +544,8 @@ WEATHER_STREAM_TEMP_B :: u64(16)
 WEATHER_STREAM_TEMP_C :: u64(17)
 @(private = "file")
 WEATHER_STREAM_WIND_FRONT :: u64(18)
+@(private = "file")
+WEATHER_STREAM_HAIL :: u64(19)
 
 @(private = "file")
 Climate_Biome_Profile :: struct {
@@ -679,6 +717,7 @@ weather_wind_chill_c :: proc(ambient_temp_c, wind_speed_ms: f32) -> f32 {
 // of weather_day_sample so live tuning overrides (forced dust or precipitation)
 // can refresh the derived fields without re-rolling the day.
 weather_derive_optics :: proc(climate: Climate_Settings, out: ^Day_Weather) {
+	if out.authored do return
 	normals := climate_normals(climate)
 	murky := clamp(0.50 * out.haze + 0.30 * out.overcast + 0.20 * out.ground_fog, 0.0, 1.0)
 	visibility := clamp(1.0 - 0.85 * murky, 0.10, 1.0)
@@ -710,7 +749,12 @@ weather_derive_optics :: proc(climate: Climate_Settings, out: ^Day_Weather) {
 	// ground mist / froxel fog on seeded foggy days.
 	out.fog_density_add = 0.040 * out.ground_fog + 0.012 * out.froxel_fog +
 		0.030 * out.storm_intensity
-	out.fog_falloff_scale = 1.0 + 1.8 * out.ground_fog
+	// Fog height follows the condensation level: a low cloud base means a tall,
+	// saturated layer while a high arid base keeps ground fog shallow.
+	cloud_base := out.cloud_base_m > 0.0 ? out.cloud_base_m : normals.cloud_base_m
+	cloud_height := max(cloud_base - max(climate.elevation_m, 0.0), 150.0)
+	cloud_fog_scale := clamp(cloud_height / CLIMATE_CLOUD_BASE_REFERENCE_M, 0.55, 2.4)
+	out.fog_falloff_scale = (1.0 + 1.8 * out.ground_fog) * cloud_fog_scale
 	out.fog_base_height_add = 5.0 * out.ground_fog
 	out.froxel_density_scale = 0.45 + 0.85 * out.froxel_fog + 0.35 * out.ground_fog + 0.20 * out.overcast +
 		0.25 * out.storm_intensity
@@ -753,6 +797,10 @@ Weather_Overrides :: struct {
 // the precipitation phase split, accumulation and wetness targets. Shared by
 // the renderer's live smoke knobs (BF_GPU_WEATHER_*) and the editor preview.
 weather_apply_overrides :: proc(weather: ^Day_Weather, ov: Weather_Overrides) {
+	if ov.has_overcast || ov.has_storm || ov.has_wind_speed || ov.has_wind_direction ||
+	   ov.has_humidity || ov.has_dust || ov.has_precip_type || ov.has_precip_intensity {
+		weather.authored = false
+	}
 	if ov.has_overcast do weather.overcast = clamp(ov.overcast, 0.0, 1.0)
 	if ov.has_storm do weather.storm_intensity = clamp(ov.storm, 0.0, 1.0)
 	if ov.has_wind_speed {
@@ -782,12 +830,13 @@ weather_apply_overrides :: proc(weather: ^Day_Weather, ov: Weather_Overrides) {
 		weather.precip_intensity = forced_intensity
 	}
 	type_forced := ov.has_precip_type
-	if ov.has_precip_type && u8(ov.precip_type) <= u8(Precip_Type.Dust) {
+	if ov.has_precip_type && u8(ov.precip_type) <= u8(Precip_Type.Hail) {
 		weather.precip_type = ov.precip_type
 	}
 	if type_forced || intensity_forced || phase_override {
 		weather.rain_intensity = 0
 		weather.snow_intensity = 0
+		weather.hail_intensity = 0
 		switch weather.precip_type {
 		case .Rain:
 			weather.rain_intensity = forced_intensity
@@ -802,6 +851,10 @@ weather_apply_overrides :: proc(weather: ^Day_Weather, ov: Weather_Overrides) {
 			weather.snow_intensity = forced_intensity * 0.5
 			weather.dust_intensity = 0
 			weather.precip_intensity = forced_intensity
+		case .Hail:
+			weather.hail_intensity = forced_intensity
+			weather.dust_intensity = 0
+			weather.precip_intensity = forced_intensity
 		case .Dust:
 			if forced_intensity > 0.0 {
 				weather.dust_intensity = max(weather.dust_intensity, forced_intensity)
@@ -814,8 +867,12 @@ weather_apply_overrides :: proc(weather: ^Day_Weather, ov: Weather_Overrides) {
 		}
 		weather.rain_intensity = clamp(weather.rain_intensity, 0.0, 1.0)
 		weather.snow_intensity = clamp(weather.snow_intensity, 0.0, 1.0)
+		weather.hail_intensity = clamp(weather.hail_intensity, 0.0, 1.0)
 		weather.precip_accum_rate = clamp(
-			0.65 * weather.rain_intensity + 0.35 * weather.snow_intensity, 0.0, 1.0)
+			0.65 * weather.rain_intensity + 0.35 * weather.snow_intensity +
+			0.45 * weather.hail_intensity,
+			0.0, 1.0,
+		)
 		weather.wetness_rate = WEATHER_WETNESS_RISE_RATE * weather.precip_accum_rate
 		if type_forced {
 			weather.snow_cover_equilibrium =
@@ -941,7 +998,10 @@ weather_day_sample :: proc(settings: Atmosphere_Settings, climate: Climate_Setti
 		out.cloud_speed[i] = layer.speed
 		out.cloud_scale[i] = layer.scale
 	}
-	if settings.day_seed == 0 || !climate.weather_enabled do return out
+	if settings.day_seed == 0 || !climate.weather_enabled {
+		out.authored = true
+		return out
+	}
 
 	seed := settings.day_seed
 	if climate.world_seed != 0 {
@@ -962,6 +1022,11 @@ weather_day_sample :: proc(settings: Atmosphere_Settings, climate: Climate_Setti
 	)
 	murky := clamp(0.50 * haze + 0.30 * overcast + 0.20 * ground_fog, 0.0, 1.0)
 
+	// Humid air lowers the condensation level below the climate mean.
+	out.cloud_base_m = max(
+		normals.cloud_base_m - 350.0 * (humidity - normals.humidity),
+		max(climate.elevation_m, 0.0) + 150.0,
+	)
 	out.overcast = overcast
 	out.humidity = humidity
 	out.haze = haze
@@ -997,6 +1062,8 @@ weather_day_sample :: proc(settings: Atmosphere_Settings, climate: Climate_Setti
 
 	precip := Precip_Type.None
 	precip_intensity := f32(0)
+	cloud_temp_c := ambient_temp_c - CLIMATE_TEMPERATURE_LAPSE_C_PER_M *
+		max(out.cloud_base_m - max(climate.elevation_m, 0.0), 0.0)
 	if weather_unit(seed, WEATHER_STREAM_PRECIP) < normals.precip_prob {
 		precip_intensity = clamp(
 			0.20 + 0.80 * weather_smoothstep(
@@ -1006,8 +1073,6 @@ weather_day_sample :: proc(settings: Atmosphere_Settings, climate: Climate_Setti
 		)
 		// Phase by surface and cloud-base temperature: snow aloft can still melt
 		// into sleet before reaching a warm surface, but a hot day never snows.
-		cloud_temp_c := ambient_temp_c - CLIMATE_TEMPERATURE_LAPSE_C_PER_M *
-			max(normals.cloud_base_m - max(climate.elevation_m, 0.0), 0.0)
 		if ambient_temp_c <= -1.0 {
 			precip = .Snow
 		} else if cloud_temp_c <= -1.0 && ambient_temp_c <= 1.5 {
@@ -1018,6 +1083,15 @@ weather_day_sample :: proc(settings: Atmosphere_Settings, climate: Climate_Setti
 			precip = .Rain
 		} else {
 			precip = .Sleet
+		}
+		// Hail forms in strong convective storms when the cloud layer is well
+		// below freezing but the surface is warm enough for liquid rain.
+		if (precip == .Rain || precip == .Sleet) && out.storm_intensity >= 0.15 &&
+		   cloud_temp_c <= -1.0 {
+			hail_chance := (out.storm_intensity - 0.15) * 1.5
+			if weather_unit(seed, WEATHER_STREAM_HAIL) < hail_chance {
+				precip = .Hail
+			}
 		}
 	}
 	if precip == .None && weather_unit(seed, WEATHER_STREAM_DUST) < normals.dust_prob {
@@ -1041,10 +1115,14 @@ weather_day_sample :: proc(settings: Atmosphere_Settings, climate: Climate_Setti
 	case .Sleet:
 		out.rain_intensity = 0.50 * precip_intensity
 		out.snow_intensity = 0.50 * precip_intensity
+	case .Hail:
+		out.hail_intensity = precip_intensity
 	case .None, .Dust:
 	}
 	out.precip_accum_rate = clamp(
-		0.65 * out.rain_intensity + 0.35 * out.snow_intensity, 0.0, 1.0,
+		0.65 * out.rain_intensity + 0.35 * out.snow_intensity +
+		0.45 * out.hail_intensity,
+		0.0, 1.0,
 	)
 	out.wetness_rate = WEATHER_WETNESS_RISE_RATE * out.precip_accum_rate
 	// Snow settles when the surface is near or below freezing and melts away
@@ -1065,6 +1143,7 @@ weather_day_sample :: proc(settings: Atmosphere_Settings, climate: Climate_Setti
 	)
 
 	layer_weights := [3]f32{1.0, 0.55, 0.35}
+	cloud_offset := out.cloud_base_m - CLIMATE_CLOUD_BASE_REFERENCE_M
 	for i in 0 ..< 3 {
 		base := settings.cloud_layers[i]
 		offset := u64(20 + i * 8)
@@ -1082,7 +1161,8 @@ weather_day_sample :: proc(settings: Atmosphere_Settings, climate: Climate_Setti
 		)
 		out.cloud_scale[i] = clamp(base.scale * (0.85 + 0.30 * r_scale), 0.05, 8.0)
 		out.cloud_speed[i] = clamp(base.speed * (0.80 + 0.45 * r_speed), 0.0, 16.0)
-		out.cloud_altitude[i] = clamp(base.altitude * (0.92 + 0.16 * r_alt), 10.0, 60000.0)
+		altitude := base.altitude * (0.92 + 0.16 * r_alt) + cloud_offset
+		out.cloud_altitude[i] = clamp(altitude, max(out.cloud_base_m, 10.0), 60000.0)
 		out.cloud_layer_time[i] = (r_time - 0.5) * 900.0
 	}
 	return out
@@ -1382,8 +1462,8 @@ weather_lightning_bolt :: proc(seed: u32) -> Weather_Lightning_Bolt {
 weather_lightning_slice_chance :: proc(weather: Day_Weather, position: [3]f32, time: f32) -> f32 {
 	storm := clamp(weather.storm_intensity, 0.0, 1.0)
 	if !(storm > 0.01) do return 0.0
-	// Lightning stays a rain feature: snow, sleet and dust storms stay dark.
-	if weather.precip_type != .Rain do return 0.0
+	// Lightning stays a convective rain/hail feature: snow, sleet and dust storms stay dark.
+	if weather.precip_type != .Rain && weather.precip_type != .Hail do return 0.0
 	if !(max(weather.rain_intensity, weather.precip_intensity) > 0.001) do return 0.0
 	cell := weather_storm_cell_from_wind(weather_wind_vec2(weather), position[0], position[2], time)
 	gate := storm * (0.20 + 0.80 * cell)
@@ -1445,7 +1525,7 @@ weather_lightning_next_strike :: proc(
 	// Weather-level gates do not change over time; bail before scanning.
 	storm := clamp(weather.storm_intensity, 0.0, 1.0)
 	if !(storm > 0.01) do return
-	if weather.precip_type != .Rain do return
+	if weather.precip_type != .Rain && weather.precip_type != .Hail do return
 	if !(max(weather.rain_intensity, weather.precip_intensity) > 0.001) do return
 
 	px := i32(math.floor(position[0] / WEATHER_LIGHTNING_CELL_M))
@@ -1549,7 +1629,7 @@ weather_surface_step :: proc(
 		max(WEATHER_DRIFT_WIND_FULL - WEATHER_DRIFT_WIND_MIN, 0.01),
 		0.0, 1.0,
 	)
-	wash := clamp(weather.rain_intensity + 0.8 * weather.snow_intensity, 0.0, 1.0)
+	wash := clamp(weather.rain_intensity + 0.8 * weather.snow_intensity + 0.7 * weather.hail_intensity, 0.0, 1.0)
 	dust_target := clamp(
 		weather.dust_intensity * wind_gate * (1.0 - wash), 0.0, WEATHER_DUST_COVER_MAX)
 	if dust_target > out.dust_cover {
@@ -1581,6 +1661,7 @@ Weather_Local_State :: struct {
 	precip_intensity: f32,
 	rain_intensity:   f32,
 	snow_intensity:   f32,
+	hail_intensity:   f32,
 	dust_intensity:   f32,
 	front:            f32,
 	storm_cell:       f32,
@@ -1622,6 +1703,7 @@ weather_local_state_at :: proc(
 	out.precip_intensity = clamp(w.precip_intensity * mod, 0.0, 1.0)
 	out.rain_intensity = clamp(w.rain_intensity * mod, 0.0, 1.0)
 	out.snow_intensity = clamp(w.snow_intensity * mod, 0.0, 1.0)
+	out.hail_intensity = clamp(w.hail_intensity * mod, 0.0, 1.0)
 	out.dust_intensity = clamp(w.dust_intensity * mod, 0.0, 1.0)
 	out.front = weather_front_at(w, position, state.time)
 	out.storm_cell = weather_storm_cell_at(w, position, state.time)
@@ -1642,7 +1724,7 @@ atmosphere_apply_weather :: proc(
 	settings: Atmosphere_Settings,
 	weather: Day_Weather,
 ) -> Atmosphere_Settings {
-	if settings.day_seed == 0 do return settings
+	if settings.day_seed == 0 || weather.authored do return settings
 	out := settings
 	out.rayleigh = clamp(settings.rayleigh * weather.rayleigh_scale, 0.0, 4.0)
 	out.mie = clamp(settings.mie * weather.mie_scale, 0.0, 4.0)
