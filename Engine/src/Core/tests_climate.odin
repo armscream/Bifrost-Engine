@@ -104,6 +104,39 @@ climate_boreal_winter_produces_snow :: proc(t: ^testing.T) {
 }
 
 @(test)
+climate_cloud_base_drives_sleet_phase :: proc(t: ^testing.T) {
+	settings := atmosphere_settings_default()
+	climate := climate_settings_default()
+	climate.season = .Spring
+	climate.season_phase = 0.0
+	climate.latitude_deg = 45.0
+	climate.elevation_m = 0.0
+	normals := climate_normals(climate)
+	testing.expect(t, normals.cloud_base_m > 500.0, "temperate cloud base sits well above the ground")
+
+	desert := climate_normals(Climate_Settings {
+		biome           = .Hot_Desert,
+		season          = .Summer,
+		latitude_deg    = 24.0,
+		elevation_m     = 300.0,
+		weather_enabled = true,
+	})
+	testing.expect(t, desert.cloud_base_m > 300.0, "desert cloud base sits above the elevated ground")
+
+	aloft_sleet := 0
+	for i in 1 ..= 256 {
+		settings.day_seed = u64(i) * 0x9E3779B97F4A7C15
+		w := weather_day_sample(settings, climate)
+		cloud_temp_c := w.ambient_temp_c - CLIMATE_TEMPERATURE_LAPSE_C_PER_M *
+			max(w.cloud_base_m - climate.elevation_m, 0.0)
+		if w.precip_type == .Sleet && w.ambient_temp_c > 1.5 && cloud_temp_c <= -1.0 {
+			aloft_sleet += 1
+		}
+	}
+	testing.expect(t, aloft_sleet > 0, "snow aloft melts to sleet before a warm surface")
+}
+
+@(test)
 climate_latitude_season_and_elevation_shift_temperature :: proc(t: ^testing.T) {
 	cold := climate_settings_default()
 	cold.latitude_deg = 70.0
@@ -475,6 +508,46 @@ weather_surface_step_wets_accumulates_and_clears :: proc(t: ^testing.T) {
 	cover := snow_state.snow_cover
 	snow_state = weather_surface_step(snow_state, dry, 3.0, 1.0)
 	testing.expect(t, snow_state.snow_cover < cover, "warm sun melts snow cover")
+}
+
+@(test)
+weather_surface_step_accumulates_and_washes_dust :: proc(t: ^testing.T) {
+	calm := Day_Weather {dust_intensity = 0.9, wind_speed = 2.0, ambient_temp_c = 30.0}
+	calm_state: Weather_Surface_State
+	for _ in 0 ..< 60 {
+		calm_state = weather_surface_step(calm_state, calm, 1.0 / 60.0, 1.0)
+	}
+	testing.expect_value(t, calm_state.dust_cover, f32(0))
+
+	dust := Day_Weather {
+		dust_intensity = 0.9,
+		wind_speed     = 16.0,
+		humidity       = 0.1,
+		ambient_temp_c = 30.0,
+	}
+	dust_state: Weather_Surface_State
+	for _ in 0 ..< 300 {
+		dust_state = weather_surface_step(dust_state, dust, 1.0 / 60.0, 1.0)
+	}
+	testing.expect(t, dust_state.dust_cover > 0.3)
+	testing.expect_value(t, dust_state.snow_cover, f32(0))
+
+	rain := Day_Weather {
+		rain_intensity = 1.0,
+		wetness_rate   = WEATHER_WETNESS_RISE_RATE,
+		ambient_temp_c = 10.0,
+	}
+	washed := dust_state
+	for _ in 0 ..< 180 {
+		washed = weather_surface_step(washed, rain, 1.0 / 60.0, 0.0)
+	}
+	dry := Day_Weather {ambient_temp_c = 30.0}
+	settled := dust_state
+	for _ in 0 ..< 180 {
+		settled = weather_surface_step(settled, dry, 1.0 / 60.0, 1.0)
+	}
+	testing.expect(t, washed.dust_cover < settled.dust_cover, "rain washes dust out faster than dry air")
+	testing.expect(t, settled.dust_cover < dust_state.dust_cover)
 }
 
 @(test)

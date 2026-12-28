@@ -1,6 +1,6 @@
 # Weather, Atmosphere, Fog & Thermal Plan
 
-Status: phases 1-6 implemented (see sections 4, 7, 8, 9, 10, 11, 12, 15, 19, 22, 23, 24, 25, 26, 27)
+Status: phases 1-7 implemented (see sections 4, 7, 8, 9, 10, 11, 12, 15, 19, 22, 23, 24, 25, 26, 27, 28)
 Scope: `BF_GPU` sky/fog/particles, `Core.atmosphere`, `BF_GPU_Optics`, `BF_Editor_Level`, `BF_MapDB`.
 
 ## 1. Goals
@@ -402,7 +402,11 @@ Editor persistence follows the same pattern as the atmosphere block (`level_push
    - Froxel temporal reprojection; multi-layer cloud-shadow bake (+ dual-window); screen-space god-ray pass; storm/lightning schedule and flash.
    - Deliverable: canopy shafts and crepuscular rays; lightning during storms. Landed details in section 27.
 
-Dependencies: 1-6 done. Step 5 built on the shared wind, precipitation draw and cover state landed in phase 4; step 6 built on the shared weather contract, cloud deck and froxel grid from phases 2-5.
+7. **Weather follow-ups and low-tier parity** (landed)
+   - Cloud-base temperature phase, surface dust residual accumulator and material/thermal response, precipitation ground-plane contact, and 3-segment analytic drift/squall integration when the froxel grid is off.
+   - Deliverable: cold cloud bases produce sleet instead of rain; sandstorms leave a visible dust coat; precipitation stops at the ground; low-tier drift reads closer to the froxel path. Landed details in section 28.
+
+Dependencies: 1-7 done. Step 5 built on the shared wind, precipitation draw and cover state landed in phase 4; step 6 built on the shared weather contract, cloud deck and froxel grid from phases 2-5; step 7 closes follow-ups from phases 2, 4 and 5.
 
 ---
 
@@ -492,3 +496,13 @@ These were closed by Phase 2; the landed contract is in section 23.
 - Lightning flash: `Sky.frag` adds the seeded flash to the cloud key and final sky, `Froxel.comp` adds it to fog in-scatter and `Composite.frag` adds a subtle pre-exposure flash to the scene.
 - Deliberately deferred: velocity/curl-noise based froxel reprojection (view-projection only), temporal smoothing of the analytic height-fog term, screen-space god-ray modulation of the analytic `Sky.frag` aureole, per-lightning bolt geometry, and live tuning/smoke of flash and god-ray intensities.
 - Tests/validation: `odin test Engine/src/Core` ran 47 tests (46 pass; the unrelated pre-existing `camera_boom_orbit_zoom_and_spring` test fails; the new lightning test passes), `odin test Engine/src/Modules/BF_GPU` (233 pass), `odin check ... -no-entry-point` on BF_GPU, BF_Editor_Level and Shader_Graph, and `glslc --target-env=vulkan1.3` on all 47 shaders including the new `GodRays.frag` and modified atmosphere/fog/composite shaders (all compile). Live renderer god-ray/lightning smoke was not run in this headless session.
+
+## 28. Phase 7 implementation notes
+
+- `Core/atmosphere.odin`: `Climate_Biome_Profile.cloud_base_m` gives each biome a typical cloud-base altitude; `climate_normals` lowers it with humidity and clamps it above `elevation + 150 m`. `Climate_Normals` and `Day_Weather` carry `cloud_base_m`. Precipitation phase now uses both surface and cloud-base temperature (`ambient - lapse * (cloud_base - elevation)`): surface at or below -1 C snows, snow aloft at or below -1 C becomes snow when the surface is at or below 1.5 C and sleet above it, and snow-free cold surfaces in [-1, 1.5] C become sleet. `Weather_Surface_State.dust_cover` accumulates under wind-lifted `dust_intensity` (`WEATHER_DUST_ACCUM_RATE`) and clears slowly in dry air or quickly under rain/snow (`WEATHER_DUST_CLEAR_RATE`); seed 0 and disabled weather keep it zero.
+- GPU contract: replaced the trailing `_weather_pad0` with `weather_dust_cover` at offset 1964 (`Gpu_Frame_Global_Context` stays 2008 bytes, assert updated) and mirrored `weatherDustCover` in `FrameGlobalContext.glsl`; `render_upload_frame_step` uploads the live dust cover.
+- Surface response: `Common/Weather.glsl` `bf_weather_thermal_surface` mixes effective albedo toward dust (0.34) on upward faces so dusty ground absorbs more solar; `bf_weather_surface_response` blends upward surfaces toward ochre dust (darker when wet, matte, non-metal) before snow so dust coats soak and snow still covers it.
+- Precipitation ground contact: `Precip.vert` raises the camera-wrapped spawn volume's base to the frame ground reference (`weatherDriftBase`) when the camera is near the ground and fades near-ground sprites at that plane, so precipitation stops at the surface on both tiers instead of falling through it.
+- Low-tier drift parity: `Composite.frag::bf_height_fog` now integrates the analytic drift/squall medium over three ray segments (per-segment density sample and height optical depth) instead of one mid-point scalar sample. The froxel path is unchanged because the analytic medium is gated off while the froxel grid is active.
+- Deliberately deferred: precipitation splashes/ripples, per-cell GPU terrain-height sampling for drift, temporal smoothing of the analytic height-fog term, velocity/curl-noise froxel reprojection, screen-space god-ray modulation of the analytic sky aureole, per-lightning bolt geometry, and live tuning/smoke.
+- Tests/validation: `Core/tests_climate.odin` adds cloud-base sleet phase and dust accumulate/wash tests. Ran `odin test Engine/src/Core` (49 pass), `odin test Engine/src/Modules/BF_GPU` (233 pass), `odin check ... -no-entry-point` on BF_Editor_Level, BF_MapDB and Shader_Graph, and `glslc --target-env=vulkan1.3` on `Precip.vert`, `Composite.frag`, `Traditional.frag`, `Terrain.frag`, `Thermal.frag` and `TerrainThermal.frag` (all compile). Live renderer weather smoke was not run in this headless session.

@@ -371,6 +371,8 @@ WEATHER_WETNESS_RISE_RATE :: f32(0.16)
 WEATHER_WETNESS_DRY_RATE :: f32(0.045)
 WEATHER_SNOW_ACCUM_RATE :: f32(0.060)
 WEATHER_SNOW_MELT_RATE :: f32(0.035)
+WEATHER_DUST_ACCUM_RATE :: f32(0.100)
+WEATHER_DUST_CLEAR_RATE :: f32(0.030)
 
 weather_temperature_c_to_norm :: proc(temp_c: f32) -> f32 {
 	return clamp(
@@ -420,6 +422,7 @@ Day_Weather :: struct {
 	wind_temp_c:             f32,
 	wind_chill_c:            f32,
 	snow_line_m:             f32,
+	cloud_base_m:            f32,
 	storm_intensity:         f32,
 	precip_type:             Precip_Type,
 	precip_intensity:        f32,
@@ -497,34 +500,35 @@ Climate_Biome_Profile :: struct {
 	wind_mean:         f32, // 0..1 wind gust roll mean (0.5 = full span)
 	wind_scale:        f32, // multiplier on the authored wind speed
 	wind_temp_swing_c: f32, // how far the advected air mass can stray from ambient
+	cloud_base_m:      f32, // typical cloud-base altitude above sea level
 }
 
 @(private = "file")
 CLIMATE_BIOME_PROFILES := [CLIMATE_BIOME_COUNT]Climate_Biome_Profile{
 	// Temperate
-	{12.0, 10.0, 6.0, 0.35, 0.15, 0.00, 0.50, 0.50, 0.50, 0.50, 0.50, 1.00, 8.0},
+	{12.0, 10.0, 6.0, 0.35, 0.15, 0.00, 0.50, 0.50, 0.50, 0.50, 0.50, 1.00, 8.0, 1100.0},
 	// Boreal
-	{1.0, 16.0, 7.0, 0.32, 0.10, 0.00, 0.55, 0.56, 0.60, 0.50, 0.52, 1.00, 12.0},
+	{1.0, 16.0, 7.0, 0.32, 0.10, 0.00, 0.55, 0.56, 0.60, 0.50, 0.52, 1.00, 12.0, 900.0},
 	// Tundra
-	{-9.0, 15.0, 7.0, 0.22, 0.04, 0.00, 0.50, 0.56, 0.65, 0.55, 0.58, 1.20, 14.0},
+	{-9.0, 15.0, 7.0, 0.22, 0.04, 0.00, 0.50, 0.56, 0.65, 0.55, 0.58, 1.20, 14.0, 800.0},
 	// Hot_Desert
-	{28.0, 8.0, 6.0, 0.03, 0.01, 0.18, 0.15, 0.12, 0.05, 0.32, 0.55, 1.10, 10.0},
+	{28.0, 8.0, 6.0, 0.03, 0.01, 0.18, 0.15, 0.12, 0.05, 0.32, 0.55, 1.10, 10.0, 3200.0},
 	// Cold_Desert
-	{10.0, 14.0, 7.0, 0.06, 0.02, 0.15, 0.16, 0.16, 0.06, 0.30, 0.58, 1.20, 12.0},
+	{10.0, 14.0, 7.0, 0.06, 0.02, 0.15, 0.16, 0.16, 0.06, 0.30, 0.58, 1.20, 12.0, 2800.0},
 	// Steppe
-	{11.0, 13.0, 6.0, 0.16, 0.07, 0.08, 0.35, 0.36, 0.20, 0.42, 0.58, 1.20, 10.0},
+	{11.0, 13.0, 6.0, 0.16, 0.07, 0.08, 0.35, 0.36, 0.20, 0.42, 0.58, 1.20, 10.0, 2200.0},
 	// Mediterranean
-	{17.0, 8.0, 4.0, 0.22, 0.08, 0.02, 0.50, 0.40, 0.30, 0.45, 0.45, 0.90, 7.0},
+	{17.0, 8.0, 4.0, 0.22, 0.08, 0.02, 0.50, 0.40, 0.30, 0.45, 0.45, 0.90, 7.0, 1500.0},
 	// Tropical
-	{27.0, 2.0, 3.0, 0.55, 0.30, 0.00, 0.85, 0.66, 0.45, 0.50, 0.40, 0.80, 4.0},
+	{27.0, 2.0, 3.0, 0.55, 0.30, 0.00, 0.85, 0.66, 0.45, 0.50, 0.40, 0.80, 4.0, 1000.0},
 	// Savanna
-	{26.0, 4.0, 4.0, 0.27, 0.20, 0.06, 0.55, 0.45, 0.30, 0.48, 0.45, 0.90, 6.0},
+	{26.0, 4.0, 4.0, 0.27, 0.20, 0.06, 0.55, 0.45, 0.30, 0.48, 0.45, 0.90, 6.0, 1800.0},
 	// Coastal
-	{15.0, 7.0, 4.0, 0.36, 0.10, 0.00, 0.76, 0.55, 0.72, 0.55, 0.52, 1.10, 5.0},
+	{15.0, 7.0, 4.0, 0.36, 0.10, 0.00, 0.76, 0.55, 0.72, 0.55, 0.52, 1.10, 5.0, 700.0},
 	// Alpine
-	{2.0, 14.0, 7.0, 0.35, 0.12, 0.00, 0.60, 0.52, 0.62, 0.50, 0.60, 1.30, 10.0},
+	{2.0, 14.0, 7.0, 0.35, 0.12, 0.00, 0.60, 0.52, 0.62, 0.50, 0.60, 1.30, 10.0, 1400.0},
 	// Wetland
-	{15.0, 10.0, 5.0, 0.42, 0.12, 0.00, 0.85, 0.55, 0.80, 0.55, 0.42, 0.80, 8.0},
+	{15.0, 10.0, 5.0, 0.42, 0.12, 0.00, 0.85, 0.55, 0.80, 0.55, 0.42, 0.80, 8.0, 700.0},
 }
 
 // Climate_Normals is the day-independent envelope a map's climate allows.
@@ -542,6 +546,7 @@ Climate_Normals :: struct {
 	wind_scale:        f32,
 	wind_temp_swing_c: f32,
 	snow_line_m:       f32,
+	cloud_base_m:      f32,
 	aerosol_tint:      [3]f32,
 }
 
@@ -598,6 +603,9 @@ climate_normals :: proc(climate: Climate_Settings) -> Climate_Normals {
 		// Altitude where the mean temperature reaches freezing.
 		snow_line = max(elevation + temp_mean / CLIMATE_TEMPERATURE_LAPSE_C_PER_M, 0.0)
 	}
+	humidity := clamp(profile.humidity + climate.humidity_bias, 0.0, 1.0)
+	// Humid air lowers the condensation level; terrain always sits below it.
+	cloud_base := max(profile.cloud_base_m - 350.0 * (humidity - 0.5), elevation + 150.0)
 
 	return Climate_Normals {
 		temp_mean_c       = temp_mean,
@@ -605,7 +613,7 @@ climate_normals :: proc(climate: Climate_Settings) -> Climate_Normals {
 		precip_prob       = clamp(profile.precip_prob + climate.precip_bias, 0.0, 1.0),
 		storm_prob        = clamp(profile.storm_prob, 0.0, 1.0),
 		dust_prob         = clamp(profile.dust_prob + climate.dust_bias, 0.0, 1.0),
-		humidity          = clamp(profile.humidity + climate.humidity_bias, 0.0, 1.0),
+		humidity          = humidity,
 		cloud_cover       = clamp(profile.cloud_cover, 0.0, 1.0),
 		fog_mean          = clamp(profile.fog_mean, 0.0, 1.0),
 		haze_mean         = clamp(profile.haze_mean, 0.0, 1.0),
@@ -613,6 +621,7 @@ climate_normals :: proc(climate: Climate_Settings) -> Climate_Normals {
 		wind_scale        = max(profile.wind_scale + climate.wind_bias, 0.0),
 		wind_temp_swing_c = profile.wind_temp_swing_c,
 		snow_line_m       = snow_line,
+		cloud_base_m      = cloud_base,
 		aerosol_tint      = CLIMATE_BIOME_AEROSOL_TINT[biome],
 	}
 }
@@ -661,6 +670,7 @@ weather_day_sample :: proc(settings: Atmosphere_Settings, climate: Climate_Setti
 		wind_temp_c            = normals.temp_mean_c,
 		wind_chill_c           = normals.temp_mean_c,
 		snow_line_m            = normals.snow_line_m,
+		cloud_base_m           = normals.cloud_base_m,
 		aerosol_tint           = AEROSOL_TINT_NEUTRAL,
 	}
 	for i in 0 ..< 3 {
@@ -738,9 +748,16 @@ weather_day_sample :: proc(settings: Atmosphere_Settings, climate: Climate_Setti
 			) + 0.30 * out.storm_intensity + 0.15 * overcast,
 			0.0, 1.0,
 		)
-		// Phase by surface temperature: snow can never form on a warm day.
+		// Phase by surface and cloud-base temperature: snow aloft can still melt
+		// into sleet before reaching a warm surface, but a hot day never snows.
+		cloud_temp_c := ambient_temp_c - CLIMATE_TEMPERATURE_LAPSE_C_PER_M *
+			max(normals.cloud_base_m - max(climate.elevation_m, 0.0), 0.0)
 		if ambient_temp_c <= -1.0 {
 			precip = .Snow
+		} else if cloud_temp_c <= -1.0 && ambient_temp_c <= 1.5 {
+			precip = .Snow
+		} else if cloud_temp_c <= -1.0 {
+			precip = .Sleet
 		} else if ambient_temp_c >= 1.5 {
 			precip = .Rain
 		} else {
@@ -1112,12 +1129,13 @@ weather_lightning_at :: proc(
 	return out
 }
 
-// Weather_Surface_State is the accumulated wetness and snow cover on exposed
-// surfaces. The renderer steps it each frame; the fields are uploaded to the
-// frame context for material, terrain and thermal response.
+// Weather_Surface_State is the accumulated wetness, snow and dust cover on
+// exposed surfaces. The renderer steps it each frame; the fields are uploaded to
+// the frame context for material, terrain and thermal response.
 Weather_Surface_State :: struct {
 	wetness:    f32,
 	snow_cover: f32,
+	dust_cover: f32,
 }
 
 // weather_surface_step advances the cover state toward the day's precipitation
@@ -1132,6 +1150,7 @@ weather_surface_step :: proc(
 	out := state
 	out.wetness = clamp(out.wetness, 0.0, 1.0)
 	out.snow_cover = clamp(out.snow_cover, 0.0, 1.0)
+	out.dust_cover = clamp(out.dust_cover, 0.0, 1.0)
 	delta := clamp(dt, 0.0, 1.0)
 	if delta <= 0.0 do return out
 
@@ -1153,6 +1172,22 @@ weather_surface_step :: proc(
 	} else if snow_target < out.snow_cover {
 		melt := WEATHER_SNOW_MELT_RATE * (0.35 + 0.65 * warm + 0.90 * sun)
 		out.snow_cover = max(snow_target, out.snow_cover - melt * delta)
+	}
+
+	// Dust settles only when the wind can lift it and precipitation washes it out.
+	wind_gate := clamp(
+		(weather.wind_speed - WEATHER_DRIFT_WIND_MIN) /
+		max(WEATHER_DRIFT_WIND_FULL - WEATHER_DRIFT_WIND_MIN, 0.01),
+		0.0, 1.0,
+	)
+	wash := clamp(weather.rain_intensity + 0.8 * weather.snow_intensity, 0.0, 1.0)
+	dust_target := clamp(weather.dust_intensity * wind_gate * (1.0 - wash), 0.0, 1.0)
+	if dust_target > out.dust_cover {
+		gain := WEATHER_DUST_ACCUM_RATE * (0.35 + 0.65 * dust_target)
+		out.dust_cover = min(dust_target, out.dust_cover + gain * delta)
+	} else if dust_target < out.dust_cover {
+		clear := WEATHER_DUST_CLEAR_RATE * (0.25 + 0.75 * wash)
+		out.dust_cover = max(dust_target, out.dust_cover - clear * delta)
 	}
 	return out
 }
