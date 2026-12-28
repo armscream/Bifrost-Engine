@@ -1,6 +1,6 @@
 # Weather, Atmosphere, Fog & Thermal Plan
 
-Status: phases 1-7 implemented (see sections 4, 7, 8, 9, 10, 11, 12, 15, 19, 22, 23, 24, 25, 26, 27, 28)
+Status: phases 1-8 implemented (see sections 4, 7, 8, 9, 10, 11, 12, 15, 19, 22, 23, 24, 25, 26, 27, 28, 29)
 Scope: `BF_GPU` sky/fog/particles, `Core.atmosphere`, `BF_GPU_Optics`, `BF_Editor_Level`, `BF_MapDB`.
 
 ## 1. Goals
@@ -406,7 +406,11 @@ Editor persistence follows the same pattern as the atmosphere block (`level_push
    - Cloud-base temperature phase, surface dust residual accumulator and material/thermal response, precipitation ground-plane contact, and 3-segment analytic drift/squall integration when the froxel grid is off.
    - Deliverable: cold cloud bases produce sleet instead of rain; sandstorms leave a visible dust coat; precipitation stops at the ground; low-tier drift reads closer to the froxel path. Landed details in section 28.
 
-Dependencies: 1-7 done. Step 5 built on the shared wind, precipitation draw and cover state landed in phase 4; step 6 built on the shared weather contract, cloud deck and froxel grid from phases 2-5; step 7 closes follow-ups from phases 2, 4 and 5.
+8. **Weather follow-up polish** (landed)
+   - Precipitation ground splashes, wind/curl-advected froxel reprojection, seeded lightning bolt geometry and cloud-gap modulation of the analytic sky aureole.
+   - Deliverable: rain leaves brief ground ripples, drifting fog history follows the wind instead of smearing, strikes read as jagged bolts, and the visible sun halo breaks into gap shafts. Landed details in section 29.
+
+Dependencies: 1-8 done. Step 5 built on the shared wind, precipitation draw and cover state landed in phase 4; step 6 built on the shared weather contract, cloud deck and froxel grid from phases 2-5; step 7 closes follow-ups from phases 2, 4 and 5; step 8 closes shader follow-ups from phases 4, 5, 6 and 7.
 
 ---
 
@@ -506,3 +510,13 @@ These were closed by Phase 2; the landed contract is in section 23.
 - Low-tier drift parity: `Composite.frag::bf_height_fog` now integrates the analytic drift/squall medium over three ray segments (per-segment density sample and height optical depth) instead of one mid-point scalar sample. The froxel path is unchanged because the analytic medium is gated off while the froxel grid is active.
 - Deliberately deferred: precipitation splashes/ripples, per-cell GPU terrain-height sampling for drift, temporal smoothing of the analytic height-fog term, velocity/curl-noise froxel reprojection, screen-space god-ray modulation of the analytic sky aureole, per-lightning bolt geometry, and live tuning/smoke.
 - Tests/validation: `Core/tests_climate.odin` adds cloud-base sleet phase and dust accumulate/wash tests. Ran `odin test Engine/src/Core` (49 pass), `odin test Engine/src/Modules/BF_GPU` (233 pass), `odin check ... -no-entry-point` on BF_Editor_Level, BF_MapDB and Shader_Graph, and `glslc --target-env=vulkan1.3` on `Precip.vert`, `Composite.frag`, `Traditional.frag`, `Terrain.frag`, `Thermal.frag` and `TerrainThermal.frag` (all compile). Live renderer weather smoke was not run in this headless session.
+
+## 29. Phase 8 implementation notes
+
+- `Core/atmosphere.odin`: `weather_hash32`/`weather_unit32` give a 32-bit integer hash shared with GLSL; `weather_flow_at` adds curl noise (`WEATHER_CURL_SPEED`, `WEATHER_CURL_FEATURE_M`, `WEATHER_CURL_SEED`) to the advected drift velocity; `Weather_Lightning_Bolt` and `weather_lightning_bolt(seed)` derive seeded bolt azimuth, distance and lean. `Common/Weather.glsl` mirrors them as `bf_weather_hash32`, `bf_weather_flow` and `bf_weather_lightning_bolt`.
+- Froxel reprojection: `FroxelFilter.comp` rewinds the reprojected world position by the advected drift flow (`bf_weather_flow`) scaled by the live drift/squall activity and the frame dt, so history follows the wind instead of smearing static fog. `PC_FroxelFilter` swaps its trailing pad for `advect_dt` (still 128 bytes); `Post_Chain.odin` fills it when history is valid.
+- Precipitation splashes: `Precip.vert/.frag` gain a splash mode (`PC_Precip` mode 1) drawing short deterministic ripple quads on the drift ground plane around the camera, modulated by fronts/cells and using a tighter depth fade than falling sprites. `Post_Chain.odin` adds `PC_Precip` (16 bytes), `WEATHER_PRECIP_SPLASH_MAX_INSTANCES` and `weather_precip_splash_count` (rain/sleet only, none below 0.15 intensity, none on low tier); `post_chain_record_precipitation` records the splash draw in the same HDR scope.
+- Sky: `Sky.frag` adds cloud-gap streak sampling along the screen vector to the sun (`bf_sky_cloud_gap_gain`, mirroring the god-ray mask's cloud-plane/ground-probe lookup) that scales the analytic aureole, and a seeded jagged bolt (`bf_sky_lightning_bolt`) projected from the cloud base into the sky pixels.
+- GPU contract unchanged (`Gpu_Frame_Global_Context` remains 2008 bytes).
+- Deliberately deferred: per-cell GPU terrain-height sampling for drift, temporal smoothing of the analytic height-fog term, and live renderer tuning/smoke of the new bolt, splash and aureole visuals.
+- Tests/validation: `Core/tests_climate.odin` adds `weather_flow_and_bolt_geometry_are_deterministic` (flow bounds/advection/wind direction and seeded bolt bounds); `BF_GPU/tests_post.odin` adds `weather_precip_splash_count_gates_type_intensity_and_tier`. Ran `odin test Engine/src/Core` (50 pass), `odin test Engine/src/Modules/BF_GPU` (234 pass), `odin check ... -no-entry-point` on BF_GPU, BF_Editor_Level, BF_MapDB and Shader_Graph, and `glslc --target-env=vulkan1.3` on `FroxelFilter.comp`, `Precip.vert`, `Precip.frag`, `Sky.frag`, `Composite.frag`, `Froxel.comp`, `GodRays.frag`, `Traditional.frag`, `Terrain.frag`, `Thermal.frag` and `TerrainThermal.frag` (all compile). Live renderer splash/bolt/aureole smoke was not run in this headless session.

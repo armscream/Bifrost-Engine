@@ -692,3 +692,27 @@ weather_lightning_schedule_is_deterministic_and_storm_gated :: proc(t: ^testing.
 		testing.expect(t, later < start, "a strike decays through its slice")
 	}
 }
+
+@(test)
+weather_flow_and_bolt_geometry_are_deterministic :: proc(t: ^testing.T) {
+	weather := Day_Weather{wind_speed = 14.0, wind_direction = 0.6}
+	pos := [3]f32{80.0, 5.0, -40.0}
+	f1 := weather_flow_at(weather, pos, 12.0)
+	f2 := weather_flow_at(weather, pos, 12.0)
+	testing.expect_value(t, f1, f2)
+	speed := math.sqrt(f1[0] * f1[0] + f1[1] * f1[1])
+	testing.expect(t, speed > 0.5 && speed < 20.0, "flow stays bounded around the drift advection")
+	testing.expect(t, weather_flow_at(weather, pos, 30.0) != f1, "drift flow advects with time")
+	dir := [2]f32{f32(math.cos(0.6)), f32(math.sin(0.6))}
+	testing.expect(t, f1[0] * dir[0] + f1[1] * dir[1] > 0.0, "mean flow follows the wind direction")
+	calm := weather_flow_at(Day_Weather{}, pos, 12.0)
+	testing.expect(t, math.abs(calm[0]) < 4.0 && math.abs(calm[1]) < 4.0)
+
+	b1 := weather_lightning_bolt(0xDEADBEEF)
+	b2 := weather_lightning_bolt(0xDEADBEEF)
+	testing.expect_value(t, b1, b2)
+	testing.expect(t, b1.azimuth_rad >= 0.0 && b1.azimuth_rad < 2.0 * math.PI)
+	testing.expect(t, b1.distance_m >= 320.0 && b1.distance_m <= 1120.0)
+	testing.expect(t, b1.lean >= -1.0 && b1.lean <= 1.0)
+	testing.expect(t, weather_lightning_bolt(0x12345678) != b1, "different strikes seed different bolts")
+}

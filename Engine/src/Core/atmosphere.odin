@@ -445,6 +445,23 @@ weather_hash64 :: proc(x_in: u64) -> u64 {
 	return x ~ (x >> 31)
 }
 
+// weather_hash32 is the 32-bit integer hash mirrored in Common/Weather.glsl for
+// seeded shader geometry (lightning bolt placement).
+weather_hash32 :: proc(x_in: u32) -> u32 {
+	x := x_in
+	x ~= x >> 16
+	x *= 0x7feb352d
+	x ~= x >> 15
+	x *= 0x846ca68b
+	x ~= x >> 16
+	return x
+}
+
+@(private = "file")
+weather_unit32 :: proc(h: u32) -> f32 {
+	return f32(h >> 8) * (1.0 / 16777216.0)
+}
+
 @(private = "file")
 weather_unit :: proc(seed: u64, stream: u64) -> f32 {
 	x := seed + (stream + 1) * 0x9E3779B97F4A7C15
@@ -881,6 +898,12 @@ WEATHER_DRIFT_SNOW_DENSITY :: f32(0.030)
 WEATHER_SQUALL_DENSITY :: f32(0.050)
 WEATHER_SQUALL_HEIGHT :: f32(90.0)
 
+// Curl noise added to the advected drift flow used by froxel temporal
+// reprojection. Bounded sideways speed on top of the mean drift advection.
+WEATHER_CURL_SPEED :: f32(1.5)
+WEATHER_CURL_FEATURE_M :: f32(48.0)
+WEATHER_CURL_SEED :: i32(131)
+
 Weather_Drift_Kind :: enum u8 {
 	None,
 	Snow,
@@ -1077,6 +1100,32 @@ weather_drift_noise_at :: proc(
 	return clamp(0.35 + 1.05 * (0.62 * n1 + 0.38 * n2), 0.0, 1.8)
 }
 
+// weather_flow_at is the advected drift velocity (mean drift plus curl noise)
+// at a world position. Mirrors bf_weather_flow in Common/Weather.glsl and feeds
+// the froxel temporal reprojection so drifting fog history follows the wind.
+weather_flow_at :: proc(weather: Day_Weather, position: [3]f32, time: f32) -> [2]f32 {
+	wind := weather_wind_vec2(weather)
+	speed := math.sqrt(wind[0] * wind[0] + wind[1] * wind[1])
+	dirx, dirz := f32(1.0), f32(0.0)
+	if speed > 1e-4 {
+		dirx = wind[0] / speed
+		dirz = wind[1] / speed
+	}
+	adv_speed := max(speed * 0.55, 0.8)
+	px := position[0] - dirx * time * adv_speed
+	pz := position[2] - dirz * time * adv_speed
+	f := 1.0 / WEATHER_CURL_FEATURE_M
+	d := f32(0.02)
+	qx := px * f
+	qz := pz * f
+	dndx := weather_value_noise2(qx + d, qz, WEATHER_CURL_SEED) -
+		weather_value_noise2(qx - d, qz, WEATHER_CURL_SEED)
+	dndz := weather_value_noise2(qx, qz + d, WEATHER_CURL_SEED) -
+		weather_value_noise2(qx, qz - d, WEATHER_CURL_SEED)
+	inv := WEATHER_CURL_SPEED / (2.0 * d)
+	return {dirx * adv_speed + dndz * inv, dirz * adv_speed - dndx * inv}
+}
+
 // Lightning schedule: time-sliced hashes gated by storm intensity and the
 // drifting storm-cell mask. A strike fires at the start of an 1/8 s slice and
 // decays exponentially, so audio/scripts and the GPU flash read the same
@@ -1089,6 +1138,25 @@ WEATHER_LIGHTNING_CELL_M :: f32(256.0)
 Weather_Lightning :: struct {
 	intensity: f32,
 	seed:      u32,
+}
+
+// Weather_Lightning_Bolt is the seeded bolt path derived from a strike seed. The
+// sky shader mirrors this exact layout (bf_weather_lightning_bolt).
+Weather_Lightning_Bolt :: struct {
+	azimuth_rad: f32,
+	distance_m:  f32,
+	lean:        f32,
+}
+
+weather_lightning_bolt :: proc(seed: u32) -> Weather_Lightning_Bolt {
+	h0 := weather_hash32(seed ~ 0x9E3779B9)
+	h1 := weather_hash32(h0 + 0x7F4A7C15)
+	h2 := weather_hash32(h1 + 0x7F4A7C15)
+	return {
+		azimuth_rad = weather_unit32(h0) * 2.0 * math.PI,
+		distance_m  = 320.0 + 800.0 * weather_unit32(h1),
+		lean        = weather_unit32(h2) * 2.0 - 1.0,
+	}
 }
 
 weather_lightning_at :: proc(
