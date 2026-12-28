@@ -1,6 +1,6 @@
 # Weather, Atmosphere, Fog & Thermal Plan
 
-Status: phases 1-5 implemented (see sections 4, 7, 8, 9, 10, 11, 12, 15, 19, 22, 23, 24, 25, 26)
+Status: phases 1-6 implemented (see sections 4, 7, 8, 9, 10, 11, 12, 15, 19, 22, 23, 24, 25, 26, 27)
 Scope: `BF_GPU` sky/fog/particles, `Core.atmosphere`, `BF_GPU_Optics`, `BF_Editor_Level`, `BF_MapDB`.
 
 ## 1. Goals
@@ -398,11 +398,11 @@ Editor persistence follows the same pattern as the atmosphere block (`level_push
    - Weather drift medium in `Froxel.comp` + analytic mirror; terrain height sampling; dust tint in sky/fog; storm coupling.
    - Deliverable: ground-hugging blowing snow and sandstorms, visibility drop, moving squall walls. Landed details in section 26.
 
-6. **God rays + storms**
+6. **God rays + storms** (landed)
    - Froxel temporal reprojection; multi-layer cloud-shadow bake (+ dual-window); screen-space god-ray pass; storm/lightning schedule and flash.
-   - Deliverable: canopy shafts and crepuscular rays; lightning during storms.
+   - Deliverable: canopy shafts and crepuscular rays; lightning during storms. Landed details in section 27.
 
-Dependencies: 1-5 done; 6 depends on 3/5. Step 5 built on the shared wind, precipitation draw and cover state landed in phase 4.
+Dependencies: 1-6 done. Step 5 built on the shared wind, precipitation draw and cover state landed in phase 4; step 6 built on the shared weather contract, cloud deck and froxel grid from phases 2-5.
 
 ---
 
@@ -427,12 +427,12 @@ Visual/validation:
 
 ## 21. Open questions / decisions
 
-- Should climate be per-map (as planned) or also project-level defaults? Current pattern is per-map; per-map fits "a map is a place".
-- Do we expose `season` also to `BF_Foliage` species season automatically, or keep them independent? (Nice-to-have consistency.)
-- Exact thermal normalisation range (e.g. −40 °C..+55 °C → 0..1) and whether the material Temperature channel remains in the same normalised domain or moves to physical units.
+- Should climate be per-map (as planned) or also project-level defaults? Current pattern is per-map; per-map fits "a map is a place". Per map
+- Do we expose `season` also to `BF_Foliage` species season automatically, or keep them independent? (Nice-to-have consistency.) Yes, expose.
+- Exact thermal normalisation range (e.g. −40 °C..+55 °C → 0..1) and whether the material Temperature channel remains in the same normalised domain or moves to physical units. i dont know
 - Whether volumetric cloud raymarch (section 8.3 stretch) is in scope after the first pass ships.
-- Whether precipitation should be entirely stateless vertex-shader geometry or reuse the particle compute pipeline (buffer budget). Stateless is simpler and deterministic; compute reuses existing infra.
-- Ground reference for drift: terrain height buffer availability in the froxel descriptor set vs `fog_base_height`.
+- Whether precipitation should be entirely stateless vertex-shader geometry or reuse the particle compute pipeline (buffer budget). Stateless is simpler and deterministic; compute reuses existing infra. Stateless
+- Ground reference for drift: terrain height buffer availability in the froxel descriptor set vs `fog_base_height`. 
 
 ## 22. Phase 1 open follow-ups (resolved)
 
@@ -481,3 +481,14 @@ These were closed by Phase 2; the landed contract is in section 23.
 - Shaders: `Froxel.comp` adds per-cell drift and squall medium (advected noise, exponential height profile, snow/dust colours, near-isotropic snow phase, spectral aerosol scattering) and blends its colour like local volumes. `Composite.frag::bf_height_fog` mirrors the medium analytically at mid-distance and gates it off while the froxel grid is active so it never double-counts. `Precip.vert` modulates local precipitation intensity with `bf_weather_precip_modulation` so fronts/squalls pass over the player without changing the instance budget.
 - Deliberately deferred: lightning/flash schedule and thunder contract, froxel temporal reprojection, multi-layer/dual-window cloud-shadow bake, screen-space god-ray pass (phase 6); per-cell GPU terrain-height sampling for drift, precipitation splashes/ripples and a GPU dust-cover residual remain open follow-ups.
 - Tests/validation: `Core/tests_climate.odin` adds drift gating (snow cover/wind/dry dust), squall and visibility drops, and front/cell/drift-noise/precip-modulation determinism. Ran `odin test Engine/src/Core` (46 pass), `odin test Engine/src/Modules/BF_GPU` (233 pass), `odin test Engine/src/Shared/Shader_Graph` (22 pass), `odin check ... -no-entry-point` on BF_GPU, BF_Editor_Level and BF_MapDB, and `glslc --target-env=vulkan1.3` on `Froxel.comp`, `Composite.frag`, `Precip.vert`, `Traditional.frag`, `Terrain.frag`, `Thermal.frag` and `TerrainThermal.frag` (all compile). Live renderer drift/sandstorm/squall smoke was not run in this headless session.
+
+## 27. Phase 6 implementation notes
+
+- `Core/atmosphere.odin`: `WEATHER_FLAG_LIGHTNING` and `Weather_Lightning`/`weather_lightning_at(weather, position, time)` hash 1/8 s slices per 256 m cell, gated by `storm_intensity` and the drifting storm cell, and fold the previous slice's 0.16 s exponential decay tail into an `intensity` plus a seeded direction/brightness. `Core/tests_climate.odin` covers calm-storm zero output, determinism, bounded strikes, seeded output and intra-slice decay.
+- GPU contract: appended the near cloud-shadow window (`cloud_shadow_near_*`) and `weather_lightning`/`weather_lightning_seed` after `_weather_pad0` (`Gpu_Frame_Global_Context` 1968 -> 2008 B, asserts updated) and mirrored them in `FrameGlobalContext.glsl`. `Common/Weather.glsl` adds `WEATHER_FLAG_LIGHTNING` and `bf_weather_lightning_colour`/`bf_weather_lightning_flash`; the renderer derives the flash at the active camera each frame and sets the flag.
+- Cloud shadows: `CloudShadow.comp` composites transmittance across all three cloud layers (replacing the dominant-layer pick) and bakes both the far 8 km 512^2 grid and a near 2 km 256^2 grid (`Cloud_Shadow.odin`, `ATMO_FLAG_CLOUD_SHADOW_NEAR`). `CloudShadow.glsl` samples near then far then the analytic fallback, with `bf_cloud_shadow_grid` for cheap grid-only consumers. Existing shading/froxel/composite call sites are unchanged.
+- Froxel temporal reprojection: `FroxelFilter.comp` builds the 3x3x3 spatial bilateral result plus neighborhood min/max, reprojects the previous filtered grid through the stored previous camera view-projection (`prevClip.w` is the previous linear view depth), trilinearly samples it, clamps it to the current neighborhood and blends; history is skipped on the first frame, camera cuts, FOV/near-far changes and skipped fog passes. `Post_Chain.odin` adds ping-pong history buffers, previous-camera tracking and the 128-byte `PC_FroxelFilter` push constants.
+- Screen-space god rays: `Passes/Post/GodRays.frag` builds a half-res sky-only sun-visibility mask (sun elevation, overcast, screen-radial falloff and cloud-gap transmittance from the baked cloud-shadow grids) and radially blurs it toward the sun. `Post_Chain.odin` adds half-res `godray_mask`/`godray` targets, the `BF_GPU.Post.GodRays` pipeline and post static bindings 15/16 (`POST_STATIC_BINDING_COUNT` 15 -> 17, mirrored in `Extension_Host.odin`), skips the pass on low tier, night or HDRI, and sets `POST_FLAG_GODRAYS_ACTIVE`; `Composite.frag` applies a depth-gated warm tint before exposure.
+- Lightning flash: `Sky.frag` adds the seeded flash to the cloud key and final sky, `Froxel.comp` adds it to fog in-scatter and `Composite.frag` adds a subtle pre-exposure flash to the scene.
+- Deliberately deferred: velocity/curl-noise based froxel reprojection (view-projection only), temporal smoothing of the analytic height-fog term, screen-space god-ray modulation of the analytic `Sky.frag` aureole, per-lightning bolt geometry, and live tuning/smoke of flash and god-ray intensities.
+- Tests/validation: `odin test Engine/src/Core` ran 47 tests (46 pass; the unrelated pre-existing `camera_boom_orbit_zoom_and_spring` test fails; the new lightning test passes), `odin test Engine/src/Modules/BF_GPU` (233 pass), `odin check ... -no-entry-point` on BF_GPU, BF_Editor_Level and Shader_Graph, and `glslc --target-env=vulkan1.3` on all 47 shaders including the new `GodRays.frag` and modified atmosphere/fog/composite shaders (all compile). Live renderer god-ray/lightning smoke was not run in this headless session.

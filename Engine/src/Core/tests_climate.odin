@@ -584,3 +584,38 @@ weather_front_storm_cell_and_drift_noise_are_deterministic :: proc(t: ^testing.T
 	testing.expect(t, n1 >= 0.0 && n1 <= 1.8)
 	testing.expect(t, weather_drift_noise_at(weather, pos, 25.0, 3.0) != n1, "drift noise advects")
 }
+
+@(test)
+weather_lightning_schedule_is_deterministic_and_storm_gated :: proc(t: ^testing.T) {
+	storm := Day_Weather {
+		wind_speed      = 20.0,
+		wind_direction  = 0.4,
+		storm_intensity = 1.0,
+	}
+	calm := Day_Weather {
+		wind_speed     = 20.0,
+		wind_direction = 0.4,
+	}
+	pos := [3]f32{120.0, 0.0, -60.0}
+	testing.expect_value(t, weather_lightning_at(calm, pos, 3.0), Weather_Lightning{})
+	testing.expect_value(t, weather_lightning_at(storm, pos, 4.25), weather_lightning_at(storm, pos, 4.25))
+
+	max_intensity: f32
+	saw_seed := false
+	strike_time := f32(-1.0)
+	for i in 0 ..< 600 {
+		time := f32(i) * WEATHER_LIGHTNING_SLICE_S
+		l := weather_lightning_at(storm, pos, time)
+		testing.expect(t, l.intensity >= 0.0 && l.intensity <= 1.0)
+		if l.intensity > max_intensity do max_intensity = l.intensity
+		if l.intensity > 0.0 && l.seed != 0 do saw_seed = true
+		if strike_time < 0.0 && l.intensity > 0.1 do strike_time = time
+	}
+	testing.expect(t, max_intensity > 0.05, "storm produces strikes")
+	testing.expect(t, saw_seed, "a strike carries a seeded direction/brightness")
+	if strike_time >= 0.0 {
+		start := weather_lightning_at(storm, pos, strike_time).intensity
+		later := weather_lightning_at(storm, pos, strike_time + 0.06).intensity
+		testing.expect(t, later < start, "a strike decays through its slice")
+	}
+}

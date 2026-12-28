@@ -359,6 +359,7 @@ WEATHER_FLAG_DRIFT_ACTIVE :: u32(16)
 WEATHER_FLAG_SNOW_DRIFT :: u32(32)
 WEATHER_FLAG_SANDSTORM :: u32(64)
 WEATHER_FLAG_SQUALL :: u32(128)
+WEATHER_FLAG_LIGHTNING :: u32(256)
 
 // Normalised thermal G-buffer domain shared with Common/Weather.glsl.
 WEATHER_THERMAL_MIN_C :: f32(-40.0)
@@ -1057,6 +1058,58 @@ weather_drift_noise_at :: proc(
 	n1 := weather_value_noise2(px * f1 + 7.3, pz * f1 + 1.7, 101)
 	n2 := weather_value_noise2(px * f2 + 19.1, pz * f2 + 5.3, 211)
 	return clamp(0.35 + 1.05 * (0.62 * n1 + 0.38 * n2), 0.0, 1.8)
+}
+
+// Lightning schedule: time-sliced hashes gated by storm intensity and the
+// drifting storm-cell mask. A strike fires at the start of an 1/8 s slice and
+// decays exponentially, so audio/scripts and the GPU flash read the same
+// deterministic schedule.
+WEATHER_LIGHTNING_SLICE_S :: f32(0.125)
+WEATHER_LIGHTNING_DECAY_S :: f32(0.16)
+WEATHER_LIGHTNING_SLICE_RATE :: f32(0.30)
+WEATHER_LIGHTNING_CELL_M :: f32(256.0)
+
+Weather_Lightning :: struct {
+	intensity: f32,
+	seed:      u32,
+}
+
+weather_lightning_at :: proc(
+	weather: Day_Weather,
+	position: [3]f32,
+	time: f32,
+) -> Weather_Lightning {
+	out: Weather_Lightning
+	storm := clamp(weather.storm_intensity, 0.0, 1.0)
+	if !(storm > 0.01) do return out
+	cell := weather_storm_cell_from_wind(weather_wind_vec2(weather), position[0], position[2], time)
+	gate := storm * (0.20 + 0.80 * cell)
+	if !(gate > 0.001) do return out
+
+	slice_float := math.floor(time / WEATHER_LIGHTNING_SLICE_S)
+	slice := i32(slice_float)
+	tau := time - f32(slice) * WEATHER_LIGHTNING_SLICE_S
+	px := i32(math.floor(position[0] / WEATHER_LIGHTNING_CELL_M))
+	pz := i32(math.floor(position[2] / WEATHER_LIGHTNING_CELL_M))
+	chance := gate * WEATHER_LIGHTNING_SLICE_RATE
+
+	// The previous slice still contributes through the decay tail so a single
+	// strike stays visible across slice boundaries.
+	for k in 0 ..< 2 {
+		s := slice - i32(k)
+		tau_k := tau + f32(k) * WEATHER_LIGHTNING_SLICE_S
+		decay := math.exp(-tau_k / WEATHER_LIGHTNING_DECAY_S)
+		if decay < 0.01 do continue
+		roll := weather_hash2(px, pz, s)
+		if roll >= chance do continue
+		bright := 0.35 + 0.65 * weather_hash2(px + 17, pz - 31, s)
+		intensity := clamp(bright * decay, 0.0, 1.0)
+		if intensity > out.intensity {
+			out.intensity = intensity
+			out.seed = u32(weather_hash2(px + 3, pz + 5, s) * 16777215.0) ~ (u32(s) << 8)
+		}
+	}
+	return out
 }
 
 // Weather_Surface_State is the accumulated wetness and snow cover on exposed
