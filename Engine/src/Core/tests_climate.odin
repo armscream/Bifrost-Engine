@@ -482,18 +482,27 @@ weather_surface_step_wets_accumulates_and_clears :: proc(t: ^testing.T) {
 		wetness_rate = WEATHER_WETNESS_RISE_RATE,
 		ambient_temp_c = 10.0,
 	}
-	for _ in 0 ..< 120 {
+	// A single second of rain only damps the ground and starts a puddle film;
+	// standing water is meant to build slowly over a minute or more.
+	for _ in 0 ..< 60 {
 		surface = weather_surface_step(surface, rain, 1.0 / 60.0, 0.0)
 	}
-	testing.expect(t, surface.wetness > 0.25)
+	testing.expect(t, surface.wetness > 0.02 && surface.wetness < 0.25)
+	testing.expect(t, surface.puddles > 0.0 && surface.puddles < 0.03)
+	for _ in 0 ..< 6000 {
+		surface = weather_surface_step(surface, rain, 1.0 / 60.0, 0.0)
+	}
+	testing.expect(t, surface.wetness > 0.25 && surface.wetness <= WEATHER_WETNESS_MAX)
+	testing.expect(t, surface.puddles > 0.5 && surface.puddles <= WEATHER_PUDDLE_MAX)
 	testing.expect_value(t, surface.snow_cover, f32(0))
 
 	dry := Day_Weather {ambient_temp_c = 28.0}
-	wetted := surface.wetness
-	for _ in 0 ..< 120 {
+	wetted := surface
+	for _ in 0 ..< 1200 {
 		surface = weather_surface_step(surface, dry, 1.0 / 60.0, 1.0)
 	}
-	testing.expect(t, surface.wetness < wetted - 0.05, "warm sun dries surfaces")
+	testing.expect(t, surface.wetness < wetted.wetness - 0.05, "warm sun dries surfaces")
+	testing.expect(t, surface.puddles < wetted.puddles, "warm sun drains puddles")
 
 	snow := Day_Weather {
 		snow_intensity = 1.0,
@@ -501,13 +510,26 @@ weather_surface_step_wets_accumulates_and_clears :: proc(t: ^testing.T) {
 		ambient_temp_c = -8.0,
 	}
 	snow_state: Weather_Surface_State
-	for _ in 0 ..< 300 {
+	for _ in 0 ..< 6000 {
 		snow_state = weather_surface_step(snow_state, snow, 1.0 / 60.0, 0.0)
 	}
 	testing.expect(t, snow_state.snow_cover > 0.25)
+	testing.expect(t, snow_state.snow_cover <= WEATHER_SNOW_COVER_MAX)
 	cover := snow_state.snow_cover
 	snow_state = weather_surface_step(snow_state, dry, 3.0, 1.0)
 	testing.expect(t, snow_state.snow_cover < cover, "warm sun melts snow cover")
+
+	// All covers clamp at their reasonable limits even from runaway values.
+	capped := weather_surface_step(
+		Weather_Surface_State{wetness = 5.0, puddles = 5.0, snow_cover = 5.0, dust_cover = 5.0},
+		dry,
+		0.0,
+		1.0,
+	)
+	testing.expect_value(t, capped.wetness, WEATHER_WETNESS_MAX)
+	testing.expect_value(t, capped.puddles, WEATHER_PUDDLE_MAX)
+	testing.expect_value(t, capped.snow_cover, WEATHER_SNOW_COVER_MAX)
+	testing.expect_value(t, capped.dust_cover, WEATHER_DUST_COVER_MAX)
 }
 
 @(test)
@@ -526,10 +548,11 @@ weather_surface_step_accumulates_and_washes_dust :: proc(t: ^testing.T) {
 		ambient_temp_c = 30.0,
 	}
 	dust_state: Weather_Surface_State
-	for _ in 0 ..< 300 {
+	for _ in 0 ..< 4000 {
 		dust_state = weather_surface_step(dust_state, dust, 1.0 / 60.0, 1.0)
 	}
 	testing.expect(t, dust_state.dust_cover > 0.3)
+	testing.expect(t, dust_state.dust_cover <= WEATHER_DUST_COVER_MAX)
 	testing.expect_value(t, dust_state.snow_cover, f32(0))
 
 	rain := Day_Weather {
@@ -538,12 +561,12 @@ weather_surface_step_accumulates_and_washes_dust :: proc(t: ^testing.T) {
 		ambient_temp_c = 10.0,
 	}
 	washed := dust_state
-	for _ in 0 ..< 180 {
+	for _ in 0 ..< 600 {
 		washed = weather_surface_step(washed, rain, 1.0 / 60.0, 0.0)
 	}
 	dry := Day_Weather {ambient_temp_c = 30.0}
 	settled := dust_state
-	for _ in 0 ..< 180 {
+	for _ in 0 ..< 600 {
 		settled = weather_surface_step(settled, dry, 1.0 / 60.0, 1.0)
 	}
 	testing.expect(t, washed.dust_cover < settled.dust_cover, "rain washes dust out faster than dry air")
@@ -648,7 +671,7 @@ weather_front_storm_cell_and_drift_noise_are_deterministic :: proc(t: ^testing.T
 	m1 := weather_precip_modulation(weather, pos, 10.0)
 	m2 := weather_precip_modulation(weather, pos, 10.0)
 	testing.expect_value(t, m1, m2)
-	testing.expect(t, m1 >= 0.25 && m1 <= 1.35)
+	testing.expect(t, m1 >= 0.72 && m1 <= 1.32)
 	testing.expect(t, weather_precip_modulation(weather, pos, 70.0) != m1)
 
 	n1 := weather_drift_noise_at(weather, pos, 10.0, 3.0)
@@ -661,9 +684,12 @@ weather_front_storm_cell_and_drift_noise_are_deterministic :: proc(t: ^testing.T
 @(test)
 weather_lightning_schedule_is_deterministic_and_storm_gated :: proc(t: ^testing.T) {
 	storm := Day_Weather {
-		wind_speed      = 20.0,
-		wind_direction  = 0.4,
-		storm_intensity = 1.0,
+		wind_speed       = 20.0,
+		wind_direction   = 0.4,
+		storm_intensity  = 1.0,
+		precip_type      = .Rain,
+		rain_intensity   = 0.8,
+		precip_intensity = 0.8,
 	}
 	calm := Day_Weather {
 		wind_speed     = 20.0,
@@ -672,6 +698,23 @@ weather_lightning_schedule_is_deterministic_and_storm_gated :: proc(t: ^testing.
 	pos := [3]f32{120.0, 0.0, -60.0}
 	testing.expect_value(t, weather_lightning_at(calm, pos, 3.0), Weather_Lightning{})
 	testing.expect_value(t, weather_lightning_at(storm, pos, 4.25), weather_lightning_at(storm, pos, 4.25))
+	// Lightning stays a rain feature: snow, sleet and dust storms stay dark.
+	snow_storm := storm
+	snow_storm.precip_type = .Snow
+	snow_storm.rain_intensity = 0.0
+	snow_storm.snow_intensity = 0.8
+	testing.expect_value(t, weather_lightning_at(snow_storm, pos, 4.25), Weather_Lightning{})
+	sleet_storm := storm
+	sleet_storm.precip_type = .Sleet
+	sleet_storm.rain_intensity = 0.4
+	sleet_storm.snow_intensity = 0.4
+	testing.expect_value(t, weather_lightning_at(sleet_storm, pos, 4.25), Weather_Lightning{})
+	dust_storm := storm
+	dust_storm.precip_type = .Dust
+	dust_storm.rain_intensity = 0.0
+	dust_storm.precip_intensity = 0.0
+	dust_storm.dust_intensity = 0.8
+	testing.expect_value(t, weather_lightning_at(dust_storm, pos, 4.25), Weather_Lightning{})
 
 	max_intensity: f32
 	saw_seed := false

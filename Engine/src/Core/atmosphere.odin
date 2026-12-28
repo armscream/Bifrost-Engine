@@ -365,14 +365,21 @@ WEATHER_FLAG_LIGHTNING :: u32(256)
 WEATHER_THERMAL_MIN_C :: f32(-40.0)
 WEATHER_THERMAL_MAX_C :: f32(55.0)
 
-// Surface cover accumulation rates (normalised units per second). Rain wets
-// exposed surfaces; snow builds a cover that melts with warmth and sunlight.
-WEATHER_WETNESS_RISE_RATE :: f32(0.16)
-WEATHER_WETNESS_DRY_RATE :: f32(0.045)
-WEATHER_SNOW_ACCUM_RATE :: f32(0.060)
-WEATHER_SNOW_MELT_RATE :: f32(0.035)
-WEATHER_DUST_ACCUM_RATE :: f32(0.100)
-WEATHER_DUST_CLEAR_RATE :: f32(0.030)
+// Surface cover limits and slow accumulation rates (normalised units per
+// second). Puddles, snow and dust build over a minute or more and clamp at a
+// partial cover so the sparse shader masks still leave bare ground.
+WEATHER_WETNESS_MAX :: f32(0.92)
+WEATHER_PUDDLE_MAX :: f32(0.70)
+WEATHER_SNOW_COVER_MAX :: f32(0.85)
+WEATHER_DUST_COVER_MAX :: f32(0.55)
+WEATHER_WETNESS_RISE_RATE :: f32(0.080)
+WEATHER_WETNESS_DRY_RATE :: f32(0.030)
+WEATHER_PUDDLE_RISE_RATE :: f32(0.008)
+WEATHER_PUDDLE_DRAIN_RATE :: f32(0.005)
+WEATHER_SNOW_ACCUM_RATE :: f32(0.012)
+WEATHER_SNOW_MELT_RATE :: f32(0.010)
+WEATHER_DUST_ACCUM_RATE :: f32(0.012)
+WEATHER_DUST_CLEAR_RATE :: f32(0.008)
 
 weather_temperature_c_to_norm :: proc(temp_c: f32) -> f32 {
 	return clamp(
@@ -1083,15 +1090,15 @@ weather_storm_cell_at :: proc(weather: Day_Weather, position: [3]f32, time: f32)
 	return weather_storm_cell_from_wind(weather_wind_vec2(weather), position[0], position[2], time)
 }
 
-// weather_precip_modulation scales precipitation intensity for passing fronts
-// and storm cells. Mirrors bf_weather_precip_modulation.
+// weather_precip_modulation gently scales precipitation intensity for passing
+// fronts and storm cells. Mirrors bf_weather_precip_modulation.
 weather_precip_modulation :: proc(weather: Day_Weather, position: [3]f32, time: f32) -> f32 {
 	wind := weather_wind_vec2(weather)
 	front := weather_front_from_wind(wind, position[0], position[2], time)
 	cell := weather_storm_cell_from_wind(wind, position[0], position[2], time)
 	return clamp(
-		0.65 + 0.55 * front + 0.45 * cell * clamp(weather.storm_intensity, 0.0, 1.0),
-		0.25, 1.35,
+		0.80 + 0.20 * front + 0.30 * cell * clamp(weather.storm_intensity, 0.0, 1.0),
+		0.72, 1.32,
 	)
 }
 
@@ -1187,6 +1194,9 @@ weather_lightning_at :: proc(
 	out: Weather_Lightning
 	storm := clamp(weather.storm_intensity, 0.0, 1.0)
 	if !(storm > 0.01) do return out
+	// Lightning stays a rain feature: snow, sleet and dust storms stay dark.
+	if weather.precip_type != .Rain do return out
+	if !(max(weather.rain_intensity, weather.precip_intensity) > 0.001) do return out
 	cell := weather_storm_cell_from_wind(weather_wind_vec2(weather), position[0], position[2], time)
 	gate := storm * (0.20 + 0.80 * cell)
 	if !(gate > 0.001) do return out
@@ -1217,11 +1227,12 @@ weather_lightning_at :: proc(
 	return out
 }
 
-// Weather_Surface_State is the accumulated wetness, snow and dust cover on
-// exposed surfaces. The renderer steps it each frame; the fields are uploaded to
-// the frame context for material, terrain and thermal response.
+// Weather_Surface_State is the accumulated wetness, puddle, snow and dust cover
+// on exposed surfaces. The renderer steps it each frame; the fields are uploaded
+// to the frame context for material, terrain and thermal response.
 Weather_Surface_State :: struct {
 	wetness:    f32,
+	puddles:    f32,
 	snow_cover: f32,
 	dust_cover: f32,
 }
@@ -1236,15 +1247,17 @@ weather_surface_step :: proc(
 	sun_factor: f32,
 ) -> Weather_Surface_State {
 	out := state
-	out.wetness = clamp(out.wetness, 0.0, 1.0)
-	out.snow_cover = clamp(out.snow_cover, 0.0, 1.0)
-	out.dust_cover = clamp(out.dust_cover, 0.0, 1.0)
+	out.wetness = clamp(out.wetness, 0.0, WEATHER_WETNESS_MAX)
+	out.puddles = clamp(out.puddles, 0.0, WEATHER_PUDDLE_MAX)
+	out.snow_cover = clamp(out.snow_cover, 0.0, WEATHER_SNOW_COVER_MAX)
+	out.dust_cover = clamp(out.dust_cover, 0.0, WEATHER_DUST_COVER_MAX)
 	delta := clamp(dt, 0.0, 1.0)
 	if delta <= 0.0 do return out
 
 	warm := clamp((weather.ambient_temp_c + 5.0) / 35.0, 0.0, 1.0)
 	sun := clamp(sun_factor, 0.0, 1.0)
-	wet_target := clamp(weather.rain_intensity + 0.35 * weather.snow_intensity, 0.0, 1.0)
+	wet_target := clamp(
+		weather.rain_intensity + 0.35 * weather.snow_intensity, 0.0, WEATHER_WETNESS_MAX)
 	if wet_target > out.wetness {
 		gain := max(weather.wetness_rate, WEATHER_WETNESS_RISE_RATE * 0.15 * wet_target)
 		out.wetness = min(wet_target, out.wetness + gain * delta)
@@ -1253,7 +1266,19 @@ weather_surface_step :: proc(
 		out.wetness = max(wet_target, out.wetness - dry * delta)
 	}
 
-	snow_target := clamp(weather.snow_cover_equilibrium, 0.0, 1.0)
+	// Standing water fills slowly from rain/sleet and drains faster when warm
+	// and sunlit. The shader pools it into local height depressions.
+	puddle_target := clamp(weather.rain_intensity, 0.0, 1.0) * WEATHER_PUDDLE_MAX
+	if puddle_target > out.puddles {
+		gain := WEATHER_PUDDLE_RISE_RATE *
+			(0.35 + 0.65 * clamp(weather.rain_intensity, 0.0, 1.0))
+		out.puddles = min(puddle_target, out.puddles + gain * delta)
+	} else if puddle_target < out.puddles {
+		drain := WEATHER_PUDDLE_DRAIN_RATE * (0.35 + 0.65 * warm + 0.90 * sun)
+		out.puddles = max(puddle_target, out.puddles - drain * delta)
+	}
+
+	snow_target := clamp(weather.snow_cover_equilibrium, 0.0, WEATHER_SNOW_COVER_MAX)
 	if snow_target > out.snow_cover {
 		gain := WEATHER_SNOW_ACCUM_RATE * (0.35 + 0.65 * snow_target)
 		out.snow_cover = min(snow_target, out.snow_cover + gain * delta)
@@ -1269,7 +1294,8 @@ weather_surface_step :: proc(
 		0.0, 1.0,
 	)
 	wash := clamp(weather.rain_intensity + 0.8 * weather.snow_intensity, 0.0, 1.0)
-	dust_target := clamp(weather.dust_intensity * wind_gate * (1.0 - wash), 0.0, 1.0)
+	dust_target := clamp(
+		weather.dust_intensity * wind_gate * (1.0 - wash), 0.0, WEATHER_DUST_COVER_MAX)
 	if dust_target > out.dust_cover {
 		gain := WEATHER_DUST_ACCUM_RATE * (0.35 + 0.65 * dust_target)
 		out.dust_cover = min(dust_target, out.dust_cover + gain * delta)

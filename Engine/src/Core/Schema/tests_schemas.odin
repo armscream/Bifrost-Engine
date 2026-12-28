@@ -63,6 +63,12 @@ schema_registry_registers_builtins_and_archetype :: proc(t: ^testing.T) {
 			testing.expectf(t, component_schema_field_find(culling_portal, field) != nil, "missing culling_portal field %s", field)
 		}
 	}
+	fog_volume := component_schema_find(&registry.components, "fog_volume")
+	if fog_volume != nil {
+		for field in ([]string{"color", "density", "height_falloff", "block_weather", "enabled"}) {
+			testing.expectf(t, component_schema_field_find(fog_volume, field) != nil, "missing fog_volume field %s", field)
+		}
+	}
 
 	for key in ([]string{"character_movement", "camera_rig", "ai_wander", "entity_spawner"}) {
 		testing.expectf(t, system_schema_find(&registry.systems, key) != nil, "missing system schema %s", key)
