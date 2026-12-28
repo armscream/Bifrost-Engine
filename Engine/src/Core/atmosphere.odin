@@ -727,6 +727,183 @@ weather_derive_optics :: proc(climate: Climate_Settings, out: ^Day_Weather) {
 	)
 }
 
+// Weather_Overrides applies explicit field overrides on top of a seeded day
+// sample. has_* flags let callers layer previews and env smoke knobs without
+// touching fields they did not set. Refresh derived optics afterwards.
+Weather_Overrides :: struct {
+	has_overcast:         bool,
+	overcast:             f32,
+	has_storm:            bool,
+	storm:                f32,
+	has_wind_speed:       bool,
+	wind_speed:           f32,
+	has_wind_direction:   bool,
+	wind_direction:       f32,
+	has_humidity:         bool,
+	humidity:             f32,
+	has_dust:             bool,
+	dust:                 f32,
+	has_precip_type:      bool,
+	precip_type:          Precip_Type,
+	has_precip_intensity: bool,
+	precip_intensity:     f32,
+}
+
+// weather_apply_overrides forces the drivers in ov onto weather and rebuilds
+// the precipitation phase split, accumulation and wetness targets. Shared by
+// the renderer's live smoke knobs (BF_GPU_WEATHER_*) and the editor preview.
+weather_apply_overrides :: proc(weather: ^Day_Weather, ov: Weather_Overrides) {
+	if ov.has_overcast do weather.overcast = clamp(ov.overcast, 0.0, 1.0)
+	if ov.has_storm do weather.storm_intensity = clamp(ov.storm, 0.0, 1.0)
+	if ov.has_wind_speed {
+		weather.wind_speed = max(ov.wind_speed, 0.0)
+		weather.wind_chill_c = weather_wind_chill_c(weather.ambient_temp_c, weather.wind_speed)
+	}
+	if ov.has_wind_direction do weather.wind_direction = ov.wind_direction
+	if ov.has_humidity do weather.humidity = clamp(ov.humidity, 0.0, 1.0)
+
+	phase_override := false
+	if ov.has_dust {
+		v := clamp(ov.dust, 0.0, 1.0)
+		weather.dust_intensity = v
+		if v > 0.0 {
+			weather.precip_type = .Dust
+			phase_override = true
+		} else if weather.precip_type == .Dust {
+			weather.precip_type = .None
+			phase_override = true
+		}
+	}
+
+	intensity_forced := ov.has_precip_intensity
+	forced_intensity := weather.precip_intensity
+	if ov.has_precip_intensity {
+		forced_intensity = clamp(ov.precip_intensity, 0.0, 1.0)
+		weather.precip_intensity = forced_intensity
+	}
+	type_forced := ov.has_precip_type
+	if ov.has_precip_type && u8(ov.precip_type) <= u8(Precip_Type.Dust) {
+		weather.precip_type = ov.precip_type
+	}
+	if type_forced || intensity_forced || phase_override {
+		weather.rain_intensity = 0
+		weather.snow_intensity = 0
+		switch weather.precip_type {
+		case .Rain:
+			weather.rain_intensity = forced_intensity
+			weather.dust_intensity = 0
+			weather.precip_intensity = forced_intensity
+		case .Snow:
+			weather.snow_intensity = forced_intensity
+			weather.dust_intensity = 0
+			weather.precip_intensity = forced_intensity
+		case .Sleet:
+			weather.rain_intensity = forced_intensity * 0.5
+			weather.snow_intensity = forced_intensity * 0.5
+			weather.dust_intensity = 0
+			weather.precip_intensity = forced_intensity
+		case .Dust:
+			if forced_intensity > 0.0 {
+				weather.dust_intensity = max(weather.dust_intensity, forced_intensity)
+			}
+			if weather.dust_intensity <= 0.0 do weather.dust_intensity = 1.0
+			weather.precip_intensity = max(forced_intensity, weather.dust_intensity)
+		case .None:
+			weather.dust_intensity = 0
+			weather.precip_intensity = 0
+		}
+		weather.rain_intensity = clamp(weather.rain_intensity, 0.0, 1.0)
+		weather.snow_intensity = clamp(weather.snow_intensity, 0.0, 1.0)
+		weather.precip_accum_rate = clamp(
+			0.65 * weather.rain_intensity + 0.35 * weather.snow_intensity, 0.0, 1.0)
+		weather.wetness_rate = WEATHER_WETNESS_RISE_RATE * weather.precip_accum_rate
+		if type_forced {
+			weather.snow_cover_equilibrium =
+				weather.precip_type == .Snow || weather.precip_type == .Sleet ? 1.0 : 0.0
+		}
+	}
+}
+
+// Weather_Preview_Settings is transient editor/harness state pushed through
+// the renderer service to scrub the weather clock and force a day or surface
+// cover without editing the map. Never serialized.
+Weather_Preview_Settings :: struct {
+	day_override:     bool,
+	overcast:         f32,
+	storm:            f32,
+	wind_speed:       f32,
+	wind_direction:   f32,
+	humidity:         f32,
+	dust:             f32,
+	precip_type:      Precip_Type,
+	precip_intensity: f32,
+	lightning:        f32,
+	lightning_seed:   u32,
+	cover_override:   bool,
+	wetness:          f32,
+	snow_cover:       f32,
+	dust_cover:       f32,
+	puddles:          f32,
+	time_override:    bool,
+	weather_time_s:   f32,
+}
+
+weather_preview_default :: proc() -> Weather_Preview_Settings {
+	return {}
+}
+
+weather_preview_overrides :: proc(preview: Weather_Preview_Settings) -> (ov: Weather_Overrides, ok: bool) {
+	if !preview.day_override do return ov, false
+	return Weather_Overrides{
+		has_overcast = true,
+		overcast = preview.overcast,
+		has_storm = true,
+		storm = preview.storm,
+		has_wind_speed = true,
+		wind_speed = preview.wind_speed,
+		has_wind_direction = true,
+		wind_direction = preview.wind_direction,
+		has_humidity = true,
+		humidity = preview.humidity,
+		has_dust = true,
+		dust = preview.dust,
+		has_precip_type = true,
+		precip_type = preview.precip_type,
+		has_precip_intensity = true,
+		precip_intensity = preview.precip_intensity,
+	}, true
+}
+
+// weather_preview_apply returns the day sample the viewport shows for the
+// authored climate and preview state, with optics refreshed.
+weather_preview_apply :: proc(
+	climate: Climate_Settings,
+	weather: Day_Weather,
+	preview: Weather_Preview_Settings,
+) -> Day_Weather {
+	out := weather
+	if ov, ok := weather_preview_overrides(preview); ok {
+		weather_apply_overrides(&out, ov)
+	}
+	weather_derive_optics(climate, &out)
+	return out
+}
+
+// weather_preview_time keeps scrubbed times non-negative and falls back to the
+// live wall clock when the scrub is off.
+weather_preview_time :: proc(preview: Weather_Preview_Settings, fallback: f32) -> f32 {
+	if !preview.time_override do return fallback
+	if !(preview.weather_time_s >= 0.0) do return 0.0
+	return preview.weather_time_s
+}
+
+// weather_next_day_seed advances the authored day selector, skipping 0 which
+// means "authored look, no generated day".
+weather_next_day_seed :: proc(seed: u64) -> u64 {
+	if seed == 0 || seed == ~u64(0) do return 1
+	return seed + 1
+}
+
 // weather_day_sample derives a reproducible day's weather from the map's
 // atmosphere seed inside the authored climate envelope. Seed 0 or a climate
 // with weather disabled keeps the authored look exact and only reports the

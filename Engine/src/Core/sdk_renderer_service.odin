@@ -286,6 +286,10 @@ Renderer_Service_ABI :: struct {
 	// solar arc on. Appended so older ABI offsets stay valid.
 	climate_settings:           proc(out: ^Climate_Settings),
 	set_climate_settings:       proc(settings: ^Climate_Settings),
+	// Transient editor/harness weather preview (clock scrub and forced drivers).
+	// Never serialized; appended so older ABI offsets stay valid.
+	weather_preview_settings:     proc(out: ^Weather_Preview_Settings),
+	set_weather_preview_settings: proc(settings: ^Weather_Preview_Settings),
 }
 
 @(private)
@@ -626,6 +630,20 @@ engine_renderer_set_climate_settings :: proc(settings: ^Climate_Settings) -> boo
 	svc := renderer_service()
 	if svc == nil || svc.set_climate_settings == nil do return false
 	svc.set_climate_settings(settings)
+	return true
+}
+
+engine_renderer_weather_preview_settings :: proc(out: ^Weather_Preview_Settings) -> bool {
+	svc := renderer_service()
+	if svc == nil || svc.weather_preview_settings == nil do return false
+	svc.weather_preview_settings(out)
+	return true
+}
+
+engine_renderer_set_weather_preview_settings :: proc(settings: ^Weather_Preview_Settings) -> bool {
+	svc := renderer_service()
+	if svc == nil || svc.set_weather_preview_settings == nil do return false
+	svc.set_weather_preview_settings(settings)
 	return true
 }
 

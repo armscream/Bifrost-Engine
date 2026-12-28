@@ -784,3 +784,146 @@ weather_derive_optics_refreshes_forced_dust_tint :: proc(t: ^testing.T) {
 	w0 := weather_day_sample(settings, climate)
 	testing.expect_value(t, w0.aerosol_tint, AEROSOL_TINT_NEUTRAL)
 }
+
+@(test)
+weather_overrides_force_phase_and_optics :: proc(t: ^testing.T) {
+	settings := atmosphere_settings_default()
+	settings.day_seed = 0x1234
+	climate := climate_settings_default()
+	w := weather_day_sample(settings, climate)
+	weather_apply_overrides(&w, Weather_Overrides{has_overcast = true, overcast = 5.0})
+	testing.expect_value(t, w.overcast, 1.0)
+
+	w.ambient_temp_c = 5.0
+	weather_apply_overrides(&w, Weather_Overrides{has_wind_speed = true, wind_speed = 20.0})
+	testing.expect_value(t, w.wind_speed, 20.0)
+	testing.expect(t, w.wind_chill_c < w.ambient_temp_c, "forced wind refreshes wind chill")
+
+	weather_apply_overrides(&w, Weather_Overrides{
+		has_precip_type = true,
+		precip_type = .Rain,
+		has_precip_intensity = true,
+		precip_intensity = 0.8,
+		has_storm = true,
+		storm = 0.7,
+		has_humidity = true,
+		humidity = 0.9,
+	})
+	testing.expect_value(t, w.precip_type, Precip_Type.Rain)
+	testing.expect(t, math.abs(w.rain_intensity - 0.8) < 1e-5)
+	testing.expect_value(t, w.snow_intensity, 0.0)
+	testing.expect_value(t, w.snow_cover_equilibrium, 0.0)
+	testing.expect(t, math.abs(w.precip_accum_rate - 0.52) < 1e-5)
+	testing.expect(
+		t,
+		math.abs(w.wetness_rate - WEATHER_WETNESS_RISE_RATE * w.precip_accum_rate) < 1e-6,
+	)
+
+	weather_apply_overrides(&w, Weather_Overrides{
+		has_precip_type = true,
+		precip_type = .Snow,
+		has_precip_intensity = true,
+		precip_intensity = 0.6,
+	})
+	testing.expect_value(t, w.precip_type, Precip_Type.Snow)
+	testing.expect_value(t, w.rain_intensity, 0.0)
+	testing.expect(t, math.abs(w.snow_intensity - 0.6) < 1e-5)
+	testing.expect_value(t, w.snow_cover_equilibrium, 1.0)
+	testing.expect(t, math.abs(w.precip_accum_rate - 0.21) < 1e-5)
+
+	dust := weather_day_sample(settings, climate)
+	weather_apply_overrides(&dust, Weather_Overrides{
+		has_precip_type = true,
+		precip_type = .Dust,
+		has_precip_intensity = true,
+		precip_intensity = 0.9,
+		has_dust = true,
+		dust = 0.9,
+		has_humidity = true,
+		humidity = 0.2,
+		has_storm = true,
+		storm = 0.0,
+	})
+	weather_derive_optics(climate, &dust)
+	testing.expect_value(t, dust.precip_type, Precip_Type.Dust)
+	testing.expect(t, dust.dust_intensity >= 0.9)
+	testing.expect_value(t, dust.precip_accum_rate, 0.0)
+	testing.expect(
+		t,
+		dust.aerosol_tint[2] > dust.aerosol_tint[0] + 0.25,
+		"forced dust refreshes the ochre extinction",
+	)
+
+	none := dust
+	weather_apply_overrides(&none, Weather_Overrides{
+		has_precip_type = true,
+		precip_type = .None,
+		has_dust = true,
+		dust = 0.0,
+	})
+	testing.expect_value(t, none.precip_type, Precip_Type.None)
+	testing.expect_value(t, none.dust_intensity, 0.0)
+	testing.expect_value(t, none.precip_intensity, 0.0)
+	testing.expect_value(t, none.precip_accum_rate, 0.0)
+}
+
+@(test)
+weather_preview_apply_and_time_helpers :: proc(t: ^testing.T) {
+	settings := atmosphere_settings_default()
+	settings.day_seed = 0x9876
+	climate := climate_settings_default()
+	base := weather_day_sample(settings, climate)
+	preview := weather_preview_default()
+	_, ok := weather_preview_overrides(preview)
+	testing.expect(t, !ok, "preview defaults leave the seeded day untouched")
+	testing.expect_value(t, weather_preview_apply(climate, base, preview), base)
+	testing.expect_value(t, weather_preview_time(preview, 12.5), 12.5)
+
+	preview.time_override = true
+	preview.weather_time_s = 33.0
+	testing.expect_value(t, weather_preview_time(preview, 12.5), 33.0)
+	preview.weather_time_s = -4.0
+	testing.expect_value(t, weather_preview_time(preview, 12.5), 0.0)
+
+	forced_preview := weather_preview_default()
+	forced_preview.day_override = true
+	forced_preview.overcast = 0.95
+	forced_preview.storm = 0.8
+	forced_preview.wind_speed = 22.0
+	forced_preview.wind_direction = 1.25
+	forced_preview.humidity = 0.9
+	forced_preview.dust = 0.0
+	forced_preview.precip_type = .Snow
+	forced_preview.precip_intensity = 0.75
+	ov, has_ov := weather_preview_overrides(forced_preview)
+	testing.expect(t, has_ov && ov.has_precip_type && ov.has_wind_speed)
+	forced := weather_preview_apply(climate, base, forced_preview)
+	testing.expect_value(t, forced.overcast, 0.95)
+	testing.expect_value(t, forced.storm_intensity, 0.8)
+	testing.expect_value(t, forced.wind_speed, 22.0)
+	testing.expect_value(t, forced.wind_direction, 1.25)
+	testing.expect_value(t, forced.humidity, 0.9)
+	testing.expect_value(t, forced.precip_type, Precip_Type.Snow)
+	testing.expect(t, math.abs(forced.snow_intensity - 0.75) < 1e-5)
+	testing.expect_value(t, forced.rain_intensity, 0.0)
+	testing.expect_value(t, forced.dust_intensity, 0.0)
+	testing.expect_value(t, forced.snow_cover_equilibrium, 1.0)
+
+	dust_preview := forced_preview
+	dust_preview.precip_type = .Dust
+	dust_preview.dust = 0.85
+	dust_preview.precip_intensity = 0.85
+	dust_preview.humidity = 0.15
+	dust := weather_preview_apply(climate, base, dust_preview)
+	testing.expect_value(t, dust.precip_type, Precip_Type.Dust)
+	testing.expect(t, dust.dust_intensity >= 0.85)
+	testing.expect(
+		t,
+		dust.aerosol_tint[2] > dust.aerosol_tint[0] + 0.25,
+		"preview dust derives the ochre tint",
+	)
+
+	testing.expect_value(t, weather_next_day_seed(0), u64(1))
+	testing.expect_value(t, weather_next_day_seed(41), u64(42))
+	testing.expect_value(t, weather_next_day_seed(~u64(0)), u64(1))
+}
