@@ -583,6 +583,12 @@ CLIMATE_BIOME_AEROSOL_TINT := [CLIMATE_BIOME_COUNT][3]f32{
 	{0.98, 1.00, 1.02}, // Wetland
 }
 
+// Airborne dust carries its own ochre extinction so a dust day reads sandy even
+// in biomes whose background aerosol tint is neutral. Blue is extinguished
+// hardest, red warmest.
+@(private = "file")
+CLIMATE_DUST_AEROSOL_TINT := [3]f32{0.70, 0.93, 1.48}
+
 // climate_season_factor maps the season axis to a temperature multiplier:
 // Spring ramps 0..1, Summer 1..0, Autumn 0..-1, Winter -1..0 as phase advances.
 @(private = "file")
@@ -661,6 +667,59 @@ weather_wind_chill_c :: proc(ambient_temp_c, wind_speed_ms: f32) -> f32 {
 	return 13.12 + 0.6215 * ambient_temp_c - 11.37 * v + 0.3965 * ambient_temp_c * v
 }
 
+// weather_derive_optics recomputes the atmosphere multipliers, visibility and
+// aerosol tint from the Day_Weather drivers and the climate envelope. Split out
+// of weather_day_sample so live tuning overrides (forced dust or precipitation)
+// can refresh the derived fields without re-rolling the day.
+weather_derive_optics :: proc(climate: Climate_Settings, out: ^Day_Weather) {
+	normals := climate_normals(climate)
+	murky := clamp(0.50 * out.haze + 0.30 * out.overcast + 0.20 * out.ground_fog, 0.0, 1.0)
+	visibility := clamp(1.0 - 0.85 * murky, 0.10, 1.0)
+	out.visibility = clamp(visibility * (1.0 - 0.30 * out.storm_intensity), 0.08, 1.0)
+	out.height_fog_blend_scale = 1.0 - 0.60 * out.froxel_fog
+
+	// Haze and dust blend the biome's aerosol hue into the spectral extinction;
+	// airborne dust also carries its own ochre tint so a sandstorm reads as sand
+	// even where the biome's background aerosol is neutral.
+	aerosol_strength := clamp(0.55 * out.haze + 0.90 * out.dust_intensity, 0.0, 1.0)
+	dust_strength := clamp(out.dust_intensity, 0.0, 1.0)
+	for c in 0 ..< 3 {
+		biome_tint := 1.0 + (normals.aerosol_tint[c] - 1.0) * aerosol_strength
+		dust_tint := 1.0 + (CLIMATE_DUST_AEROSOL_TINT[c] - 1.0) * dust_strength
+		out.aerosol_tint[c] = biome_tint + (dust_tint - biome_tint) * (0.60 * dust_strength)
+	}
+
+	out.rayleigh_scale = 0.92 + 0.16 * (1.0 - murky)
+	out.mie_scale = 0.80 + 1.30 * murky + 0.60 * out.dust_intensity
+	out.ozone_scale = 0.85 + 0.30 * (1.0 - murky)
+	out.haze_add = clamp(0.80 * out.haze + 0.20 * murky + 1.10 * out.dust_intensity, 0.0, 4.0)
+	out.sun_scale = clamp(
+		0.80 + 0.22 * (1.0 - out.overcast) + 0.10 * (1.0 - murky) - 0.30 * out.dust_intensity,
+		0.55, 1.20,
+	)
+	out.fog_density_scale = 0.40 + 0.75 * out.overcast + 1.00 * out.ground_fog + 0.25 * out.haze +
+		0.35 * out.storm_intensity
+	// Additive floor so maps with negligible authored fog still get visible
+	// ground mist / froxel fog on seeded foggy days.
+	out.fog_density_add = 0.040 * out.ground_fog + 0.012 * out.froxel_fog +
+		0.030 * out.storm_intensity
+	out.fog_falloff_scale = 1.0 + 1.8 * out.ground_fog
+	out.fog_base_height_add = 5.0 * out.ground_fog
+	out.froxel_density_scale = 0.45 + 0.85 * out.froxel_fog + 0.35 * out.ground_fog + 0.20 * out.overcast +
+		0.25 * out.storm_intensity
+	// Damp, humid, foggy and overcast days scatter the key light more strongly
+	// and more forward toward the viewer (stronger Tyndall halo / shafts).
+	out.fog_sun_scatter_scale = clamp(
+		0.75 + 0.65 * out.humidity + 0.45 * out.ground_fog + 0.25 * out.haze +
+		0.20 * out.overcast + 0.25 * out.dust_intensity,
+		0.60, 2.20,
+	)
+	out.fog_anisotropy_add = clamp(
+		0.08 * out.humidity + 0.13 * out.ground_fog + 0.05 * out.haze + 0.04 * out.dust_intensity,
+		0.0, 0.30,
+	)
+}
+
 // weather_day_sample derives a reproducible day's weather from the map's
 // atmosphere seed inside the authored climate envelope. Seed 0 or a climate
 // with weather disabled keeps the authored look exact and only reports the
@@ -718,15 +777,12 @@ weather_day_sample :: proc(settings: Atmosphere_Settings, climate: Climate_Setti
 		0.35 * humidity + 0.55 * climate_roll(weather_unit(seed, 5), normals.haze_mean), 0.0, 1.0,
 	)
 	murky := clamp(0.50 * haze + 0.30 * overcast + 0.20 * ground_fog, 0.0, 1.0)
-	visibility := clamp(1.0 - 0.85 * murky, 0.10, 1.0)
 
 	out.overcast = overcast
 	out.humidity = humidity
 	out.haze = haze
-	out.visibility = visibility
 	out.ground_fog = ground_fog
 	out.froxel_fog = froxel_fog
-	out.height_fog_blend_scale = 1.0 - 0.60 * froxel_fog
 
 	wind_angle := settings.wind_direction + (weather_unit(seed, 6) - 0.5) * 1.6
 	wind_gust := weather_smoothstep(0.10, 0.92, climate_roll(weather_unit(seed, 7), normals.wind_mean))
@@ -754,7 +810,6 @@ weather_day_sample :: proc(settings: Atmosphere_Settings, climate: Climate_Setti
 	// Storms ramp gusts and close visibility beyond the calm-day rolls.
 	out.wind_speed = clamp(out.wind_speed * (1.0 + 0.30 * out.storm_intensity), 0.0, 120.0)
 	out.wind_chill_c = weather_wind_chill_c(out.ambient_temp_c, out.wind_speed)
-	out.visibility = clamp(visibility * (1.0 - 0.30 * out.storm_intensity), 0.08, 1.0)
 
 	precip := Precip_Type.None
 	precip_intensity := f32(0)
@@ -813,43 +868,7 @@ weather_day_sample :: proc(settings: Atmosphere_Settings, climate: Climate_Setti
 	snow_settle := 1.0 - weather_smoothstep(-1.0, 3.0, ambient_temp_c)
 	out.snow_cover_equilibrium = clamp(out.snow_intensity * 1.25 * snow_settle, 0.0, 1.0)
 
-	// Haze and dust blend the biome's aerosol hue into the spectral extinction;
-	// the neutral seed keeps the tint white. Dust also thickens the aerosol veil
-	// so sandstorms tint the sun and horizon.
-	aerosol_strength := clamp(0.55 * haze + 0.90 * out.dust_intensity, 0.0, 1.0)
-	for c in 0 ..< 3 {
-		out.aerosol_tint[c] = 1.0 + (normals.aerosol_tint[c] - 1.0) * aerosol_strength
-	}
-
-	out.rayleigh_scale = 0.92 + 0.16 * (1.0 - murky)
-	out.mie_scale = 0.80 + 1.30 * murky + 0.60 * out.dust_intensity
-	out.ozone_scale = 0.85 + 0.30 * (1.0 - murky)
-	out.haze_add = clamp(0.80 * haze + 0.20 * murky + 1.10 * out.dust_intensity, 0.0, 4.0)
-	out.sun_scale = clamp(
-		0.80 + 0.22 * (1.0 - overcast) + 0.10 * (1.0 - murky) - 0.10 * out.dust_intensity,
-		0.65, 1.20,
-	)
-	out.fog_density_scale = 0.40 + 0.75 * overcast + 1.00 * ground_fog + 0.25 * haze +
-		0.35 * out.storm_intensity
-	// Additive floor so maps with negligible authored fog still get visible
-	// ground mist / froxel fog on seeded foggy days.
-	out.fog_density_add = 0.040 * ground_fog + 0.012 * froxel_fog +
-		0.030 * out.storm_intensity
-	out.fog_falloff_scale = 1.0 + 1.8 * ground_fog
-	out.fog_base_height_add = 5.0 * ground_fog
-	out.froxel_density_scale = 0.45 + 0.85 * froxel_fog + 0.35 * ground_fog + 0.20 * overcast +
-		0.25 * out.storm_intensity
-	// Damp, humid, foggy and overcast days scatter the key light more strongly
-	// and more forward toward the viewer (stronger Tyndall halo / shafts).
-	out.fog_sun_scatter_scale = clamp(
-		0.75 + 0.65 * humidity + 0.45 * ground_fog + 0.25 * haze +
-		0.20 * overcast + 0.25 * out.dust_intensity,
-		0.60, 2.20,
-	)
-	out.fog_anisotropy_add = clamp(
-		0.08 * humidity + 0.13 * ground_fog + 0.05 * haze + 0.04 * out.dust_intensity,
-		0.0, 0.30,
-	)
+	weather_derive_optics(climate, &out)
 
 	moon_phase := weather_unit(seed, 8)
 	moon_lit := 0.5 - 0.5 * math.cos(moon_phase * 2.0 * f32(math.PI))
@@ -893,9 +912,10 @@ WEATHER_DRIFT_SNOW_HEIGHT_MAX :: f32(3.0)
 WEATHER_DRIFT_DUST_HEIGHT_MIN :: f32(10.0)
 WEATHER_DRIFT_DUST_HEIGHT_MAX :: f32(30.0)
 WEATHER_DRIFT_FALLOFF_RATIO :: f32(2.5)
-WEATHER_DRIFT_DUST_DENSITY :: f32(0.085)
-WEATHER_DRIFT_SNOW_DENSITY :: f32(0.030)
+WEATHER_DRIFT_DUST_DENSITY :: f32(0.050)
+WEATHER_DRIFT_SNOW_DENSITY :: f32(0.110)
 WEATHER_SQUALL_DENSITY :: f32(0.050)
+WEATHER_RAIN_SPRAY_DENSITY :: f32(0.055)
 WEATHER_SQUALL_HEIGHT :: f32(90.0)
 
 // Curl noise added to the advected drift flow used by froxel temporal

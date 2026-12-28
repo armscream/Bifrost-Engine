@@ -716,3 +716,28 @@ weather_flow_and_bolt_geometry_are_deterministic :: proc(t: ^testing.T) {
 	testing.expect(t, b1.lean >= -1.0 && b1.lean <= 1.0)
 	testing.expect(t, weather_lightning_bolt(0x12345678) != b1, "different strikes seed different bolts")
 }
+
+@(test)
+weather_derive_optics_refreshes_forced_dust_tint :: proc(t: ^testing.T) {
+	settings := atmosphere_settings_default()
+	settings.day_seed = 0x1234
+	climate := climate_settings_default()
+	w := weather_day_sample(settings, climate)
+	w.precip_type = .Dust
+	w.precip_intensity = 1.0
+	w.dust_intensity = 1.0
+	w.overcast = 0.2
+	w.humidity = 0.2
+	weather_derive_optics(climate, &w)
+	testing.expect(
+		t,
+		w.aerosol_tint[2] > w.aerosol_tint[0] + 0.25,
+		"forced dust gains ochre extinction even in a neutral biome",
+	)
+	testing.expect(t, w.haze_add > 0.9, "dust thickens the aerosol veil")
+	testing.expect(t, w.visibility > 0.0 && w.visibility <= 1.0)
+
+	settings.day_seed = 0
+	w0 := weather_day_sample(settings, climate)
+	testing.expect_value(t, w0.aerosol_tint, AEROSOL_TINT_NEUTRAL)
+}
