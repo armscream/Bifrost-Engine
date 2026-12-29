@@ -31,8 +31,11 @@ Capture and artifact inspection work without elevation.
 .PARAMETER AllowUnauthenticated
 Start the Workflow server with --allow-unauthenticated instead of a token.
 
+.PARAMETER Profile
+Server profile: workflow (default, Zed MCP) or native (extended GPU Trace / crash tools).
+
 .PARAMETER Port
-TCP port to listen on. Defaults to 7661.
+TCP port to listen on. Defaults to 7661 for workflow, 7662 for native.
 
 .PARAMETER AuthFile
 Override the private token file path.
@@ -53,9 +56,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/ngfx_mcp/start-ngfx-
 #>
 [CmdletBinding()]
 param(
+    [ValidateSet('workflow', 'native')]
+    [string]$Profile = 'workflow',
     [switch]$AllowUnauthenticated,
-    [ValidateRange(1, 65535)]
-    [int]$Port = 7661,
+    [ValidateRange(0, 65535)]
+    [int]$Port = 0,
     [string]$AuthFile,
     [switch]$PrepareOnly,
     [switch]$Stop,
@@ -64,6 +69,10 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+
+if ($Port -eq 0) {
+    $Port = if ($Profile -eq 'native') { 7662 } else { 7661 }
+}
 
 function Test-IsElevated {
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -225,22 +234,24 @@ function Ensure-PrivateAuthFile([string]$Path) {
     }
 }
 
-if (-not $AuthFile) {
-    if (-not $env:LOCALAPPDATA) {
-        throw 'LOCALAPPDATA is not set; pass -AuthFile explicitly.'
+if ($Profile -eq 'workflow') {
+    if (-not $AuthFile) {
+        if (-not $env:LOCALAPPDATA) {
+            throw 'LOCALAPPDATA is not set; pass -AuthFile explicitly.'
+        }
+        $AuthFile = Join-Path $env:LOCALAPPDATA 'NVIDIA\NgfxMcp\private-auth\workflow.secret'
+    } elseif (-not [System.IO.Path]::IsPathRooted($AuthFile)) {
+        $AuthFile = Join-Path (Get-Location).Path $AuthFile
     }
-    $AuthFile = Join-Path $env:LOCALAPPDATA 'NVIDIA\NgfxMcp\private-auth\workflow.secret'
-} elseif (-not [System.IO.Path]::IsPathRooted($AuthFile)) {
-    $AuthFile = Join-Path (Get-Location).Path $AuthFile
 }
 
 if ($Elevate -and -not (Test-IsElevated)) {
-    $extraArgs = @()
-    if ($AllowUnauthenticated) {
+    $extraArgs = @('-Profile', $Profile)
+    if ($AllowUnauthenticated -and $Profile -eq 'workflow') {
         $extraArgs += '-AllowUnauthenticated'
     }
     $extraArgs += @('-Port', "$Port")
-    if ($AuthFile) {
+    if ($Profile -eq 'workflow' -and $AuthFile) {
         $extraArgs += @('-AuthFile', ('"' + $AuthFile + '"'))
     }
     if ($PrepareOnly) {
@@ -272,7 +283,7 @@ if ($Stop) {
     } catch {
         if (-not (Test-IsElevated)) {
             Write-Host 'The server is running elevated; requesting elevation to stop it...'
-            Invoke-SelfElevated @('-Stop', '-Port', "$Port") $true
+            Invoke-SelfElevated @('-Profile', $Profile, '-Stop', '-Port', "$Port") $true
             exit 0
         }
         throw
@@ -285,21 +296,26 @@ $ngfx = Find-NgfxMcp
 $endpoint = "http://127.0.0.1:$Port/mcp"
 
 if ($PrepareOnly) {
-    if ($AllowUnauthenticated) {
+    if ($AllowUnauthenticated -and $Profile -eq 'workflow') {
         throw '-PrepareOnly cannot be combined with -AllowUnauthenticated.'
     }
-    Ensure-PrivateAuthFile $AuthFile
     Write-Host "Nsight Graphics MCP executable: $ngfx"
-    Write-Host "Auth token file: $AuthFile"
+    Write-Host "Profile: $Profile"
+    if ($Profile -eq 'workflow') {
+        Ensure-PrivateAuthFile $AuthFile
+        Write-Host "Auth token file: $AuthFile"
+    }
     Write-Host "Endpoint: $endpoint"
-    Write-Host 'Zed user settings entry:'
-    Write-Host '  "context_servers": {'
-    Write-Host '    "nsight-graphics-workflow": {'
-    Write-Host "      `"url`": `"$endpoint`","
-    Write-Host '      "headers": { "Authorization": "Bearer <token from the file above>" },'
-    Write-Host '      "timeout": 180000'
-    Write-Host '    }'
-    Write-Host '  }'
+    if ($Profile -eq 'workflow') {
+        Write-Host 'Zed user settings entry:'
+        Write-Host '  "context_servers": {'
+        Write-Host '    "nsight-graphics-workflow": {'
+        Write-Host "      `"url`": `"$endpoint`","
+        Write-Host '      "headers": { "Authorization": "Bearer <token from the file above>" },'
+        Write-Host '      "timeout": 180000'
+        Write-Host '    }'
+        Write-Host '  }'
+    }
     exit 0
 }
 
@@ -310,17 +326,20 @@ if (Test-TcpPortOpen $Port) {
     exit 0
 }
 
-$serverArgs = @('--profile', 'workflow', '--transport', 'http', '--port', "$Port")
-if ($AllowUnauthenticated) {
-    Write-Warning 'Starting Nsight Graphics MCP without bearer authentication on 127.0.0.1. ngfx_mutate will be unavailable.'
-    $serverArgs += '--allow-unauthenticated'
-} else {
-    Ensure-PrivateAuthFile $AuthFile
-    $serverArgs += @('--auth-token-file', $AuthFile)
-    Write-Host "Auth token file: $AuthFile"
+$serverArgs = @('--profile', $Profile, '--transport', 'http', '--port', "$Port")
+if ($Profile -eq 'workflow') {
+    if ($AllowUnauthenticated) {
+        Write-Warning 'Starting Nsight Graphics MCP without bearer authentication on 127.0.0.1. ngfx_mutate will be unavailable.'
+        $serverArgs += '--allow-unauthenticated'
+    } else {
+        Ensure-PrivateAuthFile $AuthFile
+        $serverArgs += @('--auth-token-file', $AuthFile)
+        Write-Host "Auth token file: $AuthFile"
+    }
 }
 
 Write-Host "Executable: $ngfx"
+Write-Host "Profile: $Profile"
 Write-Host "MCP endpoint: $endpoint"
 Write-Host 'Press Ctrl+C to stop the server.'
 

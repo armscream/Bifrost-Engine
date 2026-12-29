@@ -18,8 +18,13 @@ for Bifrost Engine.
   (64 lowercase hex characters, private ACL).
 - Profile: **Workflow** (14 `ngfx_*` tools). Zed 1.31 sends MCP `2025-11-25` or
   `2025-06-18`; Nsight's Native profile requires MCP `2026-07-28` with `server/discover`
-  and rejects `initialize`, so do **not** configure Native for Zed. See
-  `references/native-profile.md` only if the user asks about the 73-tool Native catalog.
+  and rejects `initialize`, so do **not** configure Native for Zed. Native is used through
+  the direct scripts in `scripts/ngfx_mcp/` (see `references/native-profile.md`).
+- Native HTTP server (for occupancy metrics/PC sampling) is separate: start it with the
+  task **`Nsight Graphics MCP: Start Native server (elevated / PC sampling)`** or
+  `... start-ngfx-mcp.ps1 -Profile native -Elevate` on `http://127.0.0.1:7662/mcp`; stop
+  with the matching Stop Native task. Native client scripts spawn stdio offline or use
+  `--url http://127.0.0.1:7662/mcp` when elevated collection is needed.
 - The server process must be running or the tools are unavailable. For automation use
   `scripts/ngfx_mcp/ngfx_client.py` / `trace_harness.py` directly (see section 3); they
   bypass Zed's HTTP session. Start the server from Zed with the task
@@ -104,8 +109,16 @@ Build from the repo root (`rune.exe` lives in `Project/`):
   images/buffers appear in `resources` and named shaders/each debug-info source in
   `shader_sources` (includes expand the source count).
 - Put captures/traces in `repro_out/` (gitignored) and pass absolute paths to the tools.
-- Bifrost does not currently produce Nsight Aftermath `.nv-gpudmp` dumps; only open a
-  dump when the user provides one.
+- **Aftermath GPU crash dumps (opt-in):** set `BF_GPU_AFTERMATH=1` to enable
+  `VK_NV_device_diagnostics_config` (shader debug info, resource tracking, automatic
+  checkpoints, shader error reporting) plus `VK_NV_device_diagnostic_checkpoints` (pass
+  name markers). Dumps write to `<exe_dir>/aftermath_dumps/` by default (override
+  `BF_GPU_AFTERMATH_DUMP_DIR`) as `bf_crash_<pid>_<n>.nv-gpudmp` plus `shader-<id>.nvdbg`.
+  `GFSDK_Aftermath_Lib.x64.dll` is auto-discovered from the Nsight install or beside the
+  exe; override `BF_GPU_AFTERMATH_DLL`. Keep this off for benchmarks/production; Debug
+  builds provide the best shader source mapping. A real crash dump was written and parsed
+  through Workflow MCP; `shader_debug_info` reported `nvidiaDebugInfoAvailable=true` but
+  `sourceMappingAvailable=false` in that test even with the `.nvdbg` beside the dump.
 
 ## 3. Standard workflows
 
@@ -205,10 +218,9 @@ Observed on Nsight 2026.4.1 with the Debug build (RTX 3080):
   not report PC sampling; that trace had `samples = 0` and `occupancy = null` for every
   shader row. `shader_profiler_hotspots` and `shader_sources` were supported-empty
   (0 rows).
-- No occupancy-named row appeared in the default trace `metrics` set. Warps-active and
-  CTA-active counters are occupancy-adjacent proxies only; do not report them as true
-  occupancy. The Native catalog has explicit metric-catalog/shader-profile tools, but
-  Zed 1.31 cannot use it (section 1).
+- No occupancy-named row appeared in the default Workflow trace `metrics` set. Use the
+  Native catalog (below) for hardware occupancy metrics and PC sampling; warps-active and
+  CTA-active proxies in Workflow traces are not a substitute for Native occupancy values.
 
 ### Deterministic trace harness, summaries and baseline diffs
 
@@ -256,11 +268,58 @@ Observed on the Vulkan target:
 - Zed tasks are provided for **GPU Trace Debug build**, **GPU Trace Release build (labels)**,
   and **Summarize latest trace**.
 
+### Native profile: occupancy metrics and PC sampling
+
+Use Native when the user needs occupancy, warp stalls, or source-level shader hotspots
+(Workflow default trace PC sampling is off). Native speaks MCP `2026-07-28`; use the direct
+client scripts, not Zed.
+
+- Offline inspection (stdio, no elevation):
+  ```sh
+  python scripts/ngfx_mcp/native_trace.py inspect repro_out/nsight/debug-smoke/trace.ngfx-gputrace --print-markdown
+  ```
+  Queries hardware metrics from `gpu_trace.get_metric_catalog` / `get_metric_data`
+  (`SM Warp Occupancy`, `Active Threads Per Warp`, per-stage warps, warp-stall occupancy
+  contributors), shader catalog summary, and source-mapped `hotspots_global` + stall reasons
+  when PC samples exist. Outputs `<trace>.native.json` / `.native.md` by default.
+- PC-sampling collection requires the elevated Native HTTP server:
+  ```powershell
+  powershell -NoProfile -ExecutionPolicy Bypass -File scripts/ngfx_mcp/start-ngfx-mcp.ps1 -Profile native -Elevate
+  ```
+  ```sh
+  python scripts/ngfx_mcp/native_trace.py collect --profile Debug --label native-pc-debug \
+      --warmup-frames 60 --url http://127.0.0.1:7662/mcp --force
+  ```
+  Auto-selects the architecture/metric set (`Ampere GA10x` + `Throughput Metrics` on RTX
+  3080), sets `real_time_shader_profiler=true`, copies `trace.ngfx-gputrace` and writes
+  `native_summary.json/md` + `metadata.json` under `repro_out/nsight/<label>/`. Debug builds
+  give source files/hotspots; Release traces have no source mapping unless shader debug info
+  was compiled in. `per_line_active_threads_per_warp` is target-rejected with a warning
+  (SASS counters require a replayer). Verified ~38.6k PC samples in one frame and occupancy
+  values such as Pixel Warps 21.7%, CS SM Warp Occupancy 7.2% (Release) / 3.98% + 4.51%
+  (Debug).
+- Zed task **Native PC-sample trace (Release)** runs the collect command; data output is
+  `repro_out/nsight/native-pc-task/`.
+
 ### Aftermath crash dumps
 
-Only when the user supplies a `.nv-gpudmp`: call `ngfx_get_aftermath_status`, then
-`ngfx_open_aftermath_dump` with `{"dumpPath": "...", "openInNsightGraphics": false}`
-(plus any shader search paths the user has), then describe/schema/query the artifact.
+Bifrost writes dumps when launched with `BF_GPU_AFTERMATH=1` (see section 2). Inspect a
+dump (or the newest under `repro_out` / `Project/bin`) with Workflow MCP:
+
+```sh
+python scripts/ngfx_mcp/aftermath_report.py --latest
+python scripts/ngfx_mcp/aftermath_report.py Project/bin/Debug/aftermath_dumps/bf_crash_1.nv-gpudmp --print-markdown
+```
+
+The script calls `ngfx_get_aftermath_status`, `ngfx_open_aftermath_dump` with the dump
+directory as shader debug-info/binary search path (`openInNsightGraphics: false`), then
+queries all schema fields for `crash_summary`, `page_faults`, `shader_faults`,
+`crash_markers`, `diagnostic_checkpoints`, `shader_debug_info`, `resource_accesses`, and
+`aftermath_open_results`. It writes `<dump>.aftermath.json` and `.aftermath.md`. Example real
+dump: Vulkan `gpu_page_fault`, `deviceState=Error_DMA_PageFault`, read fault at
+`0xfdceb000`, shader `compute_01` stage Compute, PC `0x00001410`. If the user supplies a
+dump elsewhere, pass its path directly. Zed task **Inspect latest Aftermath dump** wraps
+`--latest`.
 
 ### Controlled shader mutation (`ngfx_mutate`)
 
@@ -291,8 +350,12 @@ changes project files or the live application.
 - `references/native-profile.md` - Native catalog (73 tools, MCP `2026-07-28`) details
   for clients other than Zed 1.31.
 - `scripts/ngfx_mcp/ngfx_client.py` - direct stdlib MCP client used by the scripts.
+- `scripts/ngfx_mcp/ngfx_native_client.py` - Native MCP `2026-07-28` stdio/HTTP client.
 - `scripts/ngfx_mcp/trace_summary.py` - summary (`summarize`/`latest`) and baseline `diff`.
-- `scripts/ngfx_mcp/trace_harness.py` - one-shot elevated GPU Trace + metadata + summary/diff.
+- `scripts/ngfx_mcp/trace_harness.py` - Workflow elevated GPU Trace + metadata + summary/diff.
+- `scripts/ngfx_mcp/native_trace.py` - Native occupancy/shader-profiler inspection and
+  PC-sampling trace collection.
+- `scripts/ngfx_mcp/aftermath_report.py` - Aftermath `.nv-gpudmp` report via Workflow MCP.
 - Vendor docs are installed beside the server, e.g.
   `C:\Program Files\NVIDIA Corporation\Nsight Graphics <version>\host\windows-desktop-nomad-x64\docs\ngfx-mcp\`
   (`README.md`, `McpWorkflowReference.md`, `McpArgusMode.md`, `McpAgentReference.md`).

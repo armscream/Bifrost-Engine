@@ -68,9 +68,14 @@ Other query args:
 ## Recovery notes
 
 - Automation helpers live in `scripts/ngfx_mcp/`: `ngfx_client.py`, `trace_summary.py`
-  (`summarize` / `latest` / `diff`), and `trace_harness.py` (elevated trace + copied
-  artifact + metadata + optional baseline diff). They use direct stdlib HTTP, not Zed's
-  session, and issue calls sequentially.
+  (`summarize` / `latest` / `diff`), `trace_harness.py` (elevated trace + copied
+  artifact + metadata + optional baseline diff), `native_trace.py` (Native occupancy/
+  PC-sampling inspect and collect), and `aftermath_report.py` (open/summarize a
+  `.nv-gpudmp`). They use direct stdlib HTTP/stdio, not Zed's session, and issue calls
+  sequentially.
+- Bifrost can now generate Aftermath dumps itself when started with `BF_GPU_AFTERMATH=1`;
+  dumps and `.nvdbg` files land in `<exe_dir>/aftermath_dumps`. Pass that directory as
+  `shaderDebugInfoSearchPaths` to `ngfx_open_aftermath_dump`.
 
 - `requires_online_replay` is a Native-catalog pattern; in Workflow, prefer offline
   metadata/schema/query evidence and report when live replay is needed.

@@ -33,6 +33,44 @@
     "allow_concurrent_runs": true
   },
   {
+    "label": "Nsight Graphics MCP: Start Native server (elevated / PC sampling)",
+    "command": "powershell.exe",
+    "args": [
+      "-NoProfile",
+      "-ExecutionPolicy",
+      "Bypass",
+      "-File",
+      "$ZED_WORKTREE_ROOT/scripts/ngfx_mcp/start-ngfx-mcp.ps1",
+      "-Profile",
+      "native",
+      "-Elevate"
+    ],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "reveal": "no_focus",
+    "hide": "never",
+    "use_new_terminal": true,
+    "allow_concurrent_runs": true
+  },
+  {
+    "label": "Nsight Graphics MCP: Stop Native server",
+    "command": "powershell.exe",
+    "args": [
+      "-NoProfile",
+      "-ExecutionPolicy",
+      "Bypass",
+      "-File",
+      "$ZED_WORKTREE_ROOT/scripts/ngfx_mcp/start-ngfx-mcp.ps1",
+      "-Profile",
+      "native",
+      "-Stop"
+    ],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "reveal": "no_focus",
+    "hide": "on_success",
+    "use_new_terminal": true,
+    "allow_concurrent_runs": true
+  },
+  {
     "label": "Nsight Graphics MCP: GPU Trace Debug build",
     "command": "python",
     "args": [
@@ -69,6 +107,41 @@
     "hide": "never",
     "use_new_terminal": true,
     "allow_concurrent_runs": false
+  },
+  {
+    "label": "Nsight Graphics MCP: Native PC-sample trace (Release)",
+    "command": "python",
+    "args": [
+      "scripts/ngfx_mcp/native_trace.py",
+      "collect",
+      "--profile",
+      "Release",
+      "--label",
+      "native-pc-task",
+      "--warmup-frames",
+      "60",
+      "--url",
+      "http://127.0.0.1:7662/mcp",
+      "--force"
+    ],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "reveal": "always",
+    "hide": "never",
+    "use_new_terminal": true,
+    "allow_concurrent_runs": false
+  },
+  {
+    "label": "Nsight Graphics MCP: Inspect latest Aftermath dump",
+    "command": "python",
+    "args": [
+      "scripts/ngfx_mcp/aftermath_report.py",
+      "--latest"
+    ],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "reveal": "always",
+    "hide": "never",
+    "use_new_terminal": true,
+    "allow_concurrent_runs": true
   },
   {
     "label": "Nsight Graphics MCP: Summarize latest trace",

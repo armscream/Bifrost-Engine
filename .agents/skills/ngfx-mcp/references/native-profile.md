@@ -32,3 +32,38 @@ usable from Zed 1.31.0:
 Use Native only with a client that supports its protocol revision. The vendor docs are
 installed at:
 `<Nsight Graphics install>\host\windows-desktop-nomad-x64\docs\ngfx-mcp\McpAgentReference.md`.
+
+## Working Bifrost integration
+
+Zed still cannot connect to Native, so direct clients are provided:
+
+- `scripts/ngfx_mcp/ngfx_native_client.py` - stdio (default) or HTTP MCP `2026-07-28`
+  client with `server/discover` and catalog dispatch. Env: `NGFX_MCP_EXE` (server path),
+  `NGFX_NATIVE_URL` (HTTP endpoint).
+- `scripts/ngfx_mcp/native_trace.py inspect <trace>` - offline analysis: hardware
+  metric catalog/value queries for occupancy/warp metrics, shader catalog summary,
+  and PC-sampling hotspots/source/stalls when samples exist.
+- `scripts/ngfx_mcp/native_trace.py collect ...` - GPU Trace with PC sampling. Requires
+  an elevated Native HTTP server (driver privilege):
+  ```sh
+  powershell -NoProfile -ExecutionPolicy Bypass -File scripts/ngfx_mcp/start-ngfx-mcp.ps1 -Profile native -Elevate
+  python scripts/ngfx_mcp/native_trace.py collect --profile Debug --label pc-debug \
+      --warmup-frames 60 --url http://127.0.0.1:7662/mcp
+  ```
+
+Observed on 2026.4.1 / RTX 3080 (`Ampere GA10x`, `Throughput Metrics`):
+
+- `get_metric_catalog query=key_metric_groups` includes `SM Warp Occupancy` and
+  `Active Threads Per Warp`; `get_metric_data query=value` returns hardware occupancy
+  percentages (e.g. Pixel Warps, CS SM Warp Occupancy, Unallocated Warps, per-stage
+  shader warps, and warp-stall occupancy contributors) even without PC sampling.
+- `trace_configuration.architectures[].real_time_shader_profiler=true` (plus
+  `metric_set: "Throughput Metrics"`) enables PC sampling. A one-frame trace produced
+  ~38.6k samples. `per_line_active_threads_per_warp` is rejected by the target with a
+  warning (SASS counters need a replayer).
+- Debug builds (shader debug info enabled) give `source_files`, source-mapped
+  `hotspots_global` records with file/line and stall-reason percentages. Release
+  traces have no source names unless shader debug info was compiled in.
+- `gpu_trace.get_shader_profile query=hotspots_global` returned zero records on a
+  Release trace without shader debug info even though samples existed; prefer Debug for
+  source-level hotspots and use the stage occupancy metrics regardless.
