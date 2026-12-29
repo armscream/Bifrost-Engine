@@ -481,8 +481,9 @@ Atmosphere_Settings :: struct {
 	// / animation wind field.
 	wind_direction:    f32,
 	wind_speed:        f32,
-	// Deterministic daily weather seed. 0 keeps the authored sliders exact;
-	// non-zero derives overcast, visibility, fog, clouds, moon and wind.
+	// Deterministic daily weather seed and day index. 0 keeps the authored
+	// sliders exact; non-zero derives overcast, visibility, fog, clouds, moon
+	// phase and wind. Consecutive day seeds advance the moon phase.
 	day_seed:          u64,
 }
 

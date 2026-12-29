@@ -151,6 +151,33 @@ atmosphere_sun_transmittance :: proc(
 	return {math.exp(-od[0]), math.exp(-od[1]), math.exp(-od[2])}
 }
 
+// atmosphere_sun_twilight_transmittance extends the direct transmittance just
+// past the horizon: it clamps to a shallow sunset elevation for the colour and
+// fades smoothly to zero at the end of civil twilight instead of cutting off at
+// the geometric horizon.
+ATMOSPHERE_TWILIGHT_END :: f32(-0.12)
+
+atmosphere_sun_twilight_transmittance :: proc(
+	dir: [3]f32,
+	settings: Atmosphere_Settings,
+	aerosol_tint: [3]f32,
+) -> [3]f32 {
+	l := math.sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2])
+	if !(l > 1e-5) do return {0, 0, 0}
+	d := [3]f32{dir[0] / l, dir[1] / l, dir[2] / l}
+	if d[1] >= 0.01 do return atmosphere_sun_transmittance(d, settings, aerosol_tint)
+	if d[1] <= ATMOSPHERE_TWILIGHT_END do return {0, 0, 0}
+	// Keep the low-sun reddening colour at the clamped horizon elevation.
+	horiz := math.sqrt(d[0] * d[0] + d[2] * d[2])
+	if !(horiz > 1e-5) do return {0, 0, 0}
+	y := f32(0.01)
+	scale := math.sqrt(1.0 - y * y) / horiz
+	clamped := [3]f32{d[0] * scale, y, d[2] * scale}
+	tr := atmosphere_sun_transmittance(clamped, settings, aerosol_tint)
+	fade := weather_smoothstep(ATMOSPHERE_TWILIGHT_END, 0.0, d[1])
+	return {tr[0] * fade, tr[1] * fade, tr[2] * fade}
+}
+
 // atmosphere_resolve_sun returns the frame's key light for the active sky mode.
 // Procedural mode derives direction and transmittance-tinted radiance from the
 // map's time_of_day; HDRI/Hybrid keep the baked environment sun. `ambient` is
@@ -167,7 +194,7 @@ atmosphere_resolve_sun :: proc(
 	radiance = env_radiance
 	if sky_mode == .Procedural {
 		dir = atmosphere_sun_direction(settings, climate)
-		tr := atmosphere_sun_transmittance(dir, settings, aerosol_tint)
+		tr := atmosphere_sun_twilight_transmittance(dir, settings, aerosol_tint)
 		scale := ATMOSPHERE_SUN_KEY_LUMINANCE * max(settings.sun_intensity, 0.0)
 		radiance = {tr[0] * scale, tr[1] * scale, tr[2] * scale}
 	}
@@ -239,6 +266,21 @@ atmosphere_sky_ambient_with_overcast :: proc(
 	}
 	k := ATMOSPHERE_SUN_KEY_LUMINANCE * 0.24 * max(settings.sun_intensity, 0.0) * day *
 		(1.0 + 0.25 * veil)
+	// Dim the ambient by the transmitted sun luminance so a low, heavily
+	// attenuated overcast sun does not leave terrain brighter than the sky.
+	tr_dir := sun_dir
+	if tr_dir[1] < 0.02 {
+		horiz := math.sqrt(tr_dir[0] * tr_dir[0] + tr_dir[2] * tr_dir[2])
+		if horiz > 1e-5 {
+			scale := math.sqrt(f32(1.0 - 0.02 * 0.02)) / horiz
+			tr_dir = {tr_dir[0] * scale, 0.02, tr_dir[2] * scale}
+		} else {
+			tr_dir = {0.0, 1.0, 0.0}
+		}
+	}
+	tr := atmosphere_sun_transmittance(tr_dir, settings, aerosol_tint)
+	tr_lum := 0.2126 * tr[0] + 0.7152 * tr[1] + 0.0722 * tr[2]
+	k *= clamp(tr_lum / 0.7, 0.06, 1.0)
 	return {col[0] * k, col[1] * k, col[2] * k}
 }
 
@@ -430,7 +472,7 @@ WEATHER_SNOW_COVER_MAX :: f32(0.85)
 WEATHER_DUST_COVER_MAX :: f32(0.55)
 WEATHER_WETNESS_RISE_RATE :: f32(0.080)
 WEATHER_WETNESS_DRY_RATE :: f32(0.030)
-WEATHER_PUDDLE_RISE_RATE :: f32(0.008)
+WEATHER_PUDDLE_RISE_RATE :: f32(0.020)
 WEATHER_PUDDLE_DRAIN_RATE :: f32(0.005)
 WEATHER_SNOW_ACCUM_RATE :: f32(0.012)
 WEATHER_SNOW_MELT_RATE :: f32(0.010)
@@ -538,6 +580,73 @@ weather_unit :: proc(seed: u64, stream: u64) -> f32 {
 	return f32(x >> 40) * (1.0 / 16777216.0)
 }
 
+// Weather fronts span several days so adjacent days share the same air mass
+// instead of re-rolling a completely new day at midnight.
+WEATHER_FRONT_DAYS :: u64(5)
+
+@(private = "file")
+weather_roll :: proc(day: u64, day_frac: f32, stream: u64, salt: u64) -> f32 {
+	cell := day / WEATHER_FRONT_DAYS
+	t := (f32(day % WEATHER_FRONT_DAYS) + day_frac) / f32(WEATHER_FRONT_DAYS)
+	t = t * t * (3.0 - 2.0 * t)
+	lo := weather_unit(cell, stream ~ salt)
+	hi := weather_unit(cell + 1, stream ~ salt)
+	return lo + (hi - lo) * t
+}
+
+// Synodic lunar month in days; moon phase advances one full cycle per month.
+ATMOSPHERE_MOON_SYNODIC_DAYS :: f64(29.530588)
+
+// weather_moon_phase_at maps a day index and sub-day fraction to the 0..1 moon
+// phase so consecutive days advance the phase continuously instead of re-rolling
+// it from the day seed.
+weather_moon_phase_at :: proc(day: u64, day_frac: f32) -> f32 {
+	d := f64(day) + f64(day_frac)
+	p := 0.5 + d / ATMOSPHERE_MOON_SYNODIC_DAYS
+	return f32(p - math.floor_f64(p))
+}
+
+// One in-game day per ATMOSPHERE_DAY_CYCLE_SECONDS real seconds (1 real minute
+// per in-game hour at the default).
+ATMOSPHERE_DAY_CYCLE_SECONDS :: f32(24.0 * 60.0)
+// Days per season for the continuous day-night/season clock.
+CLIMATE_SEASON_DAYS :: f32(30.0)
+
+// climate_advance_days moves the season forward by a number of days, wrapping
+// into the next season as the phase passes 1.
+climate_advance_days :: proc(climate: ^Climate_Settings, days: f32) -> bool {
+	if climate == nil || !(days > 0.0) do return false
+	total := clamp(climate.season_phase, 0.0, 1.0) + days / CLIMATE_SEASON_DAYS
+	season := int(climate.season)
+	if season < 0 || season >= CLIMATE_SEASON_COUNT do season = int(Climate_Season.Summer)
+	for total >= 1.0 {
+		total -= 1.0
+		season = (season + 1) % CLIMATE_SEASON_COUNT
+	}
+	climate.season = Climate_Season(season)
+	climate.season_phase = clamp(total, 0.0, 1.0)
+	return true
+}
+
+// atmosphere_advance_clock advances the solar clock and rolls the day seed and
+// season when it crosses midnight. day_rolled reports a day boundary crossing.
+atmosphere_advance_clock :: proc(
+	atmo: ^Atmosphere_Settings,
+	climate: ^Climate_Settings,
+	dt: f32,
+	day_cycle_seconds: f32 = ATMOSPHERE_DAY_CYCLE_SECONDS,
+) -> (day_rolled: bool) {
+	if atmo == nil || !(dt > 0.0) || !(day_cycle_seconds > 0.0) do return false
+	atmo.time_of_day += dt * (24.0 / day_cycle_seconds)
+	for atmo.time_of_day >= 24.0 {
+		atmo.time_of_day -= 24.0
+		atmo.day_seed = weather_next_day_seed(atmo.day_seed)
+		day_rolled = true
+		if climate != nil do climate_advance_days(climate, 1.0)
+	}
+	return day_rolled
+}
+
 @(private = "file")
 weather_smoothstep :: proc(edge0, edge1, x: f32) -> f32 {
 	t := clamp((x - edge0) / (edge1 - edge0), 0.0, 1.0)
@@ -547,8 +656,8 @@ weather_smoothstep :: proc(edge0, edge1, x: f32) -> f32 {
 // Climate model. The authored Climate_Settings become day-independent normals;
 // the seeded day sample then draws inside those bounds so the seed can only
 // choose a day the climate allows (no snow in a hot desert, dust only in arid
-// windy weather). Streams 1..9 keep the original uniform roll layout and the
-// default Temperate climate at 45 degrees reproduces it exactly.
+// windy weather). Weather rolls evolve over WEATHER_FRONT_DAYS so consecutive
+// days share an air mass instead of re-rolling overnight.
 
 CLIMATE_TEMPERATURE_LAPSE_C_PER_M :: f32(0.0065)
 // Reference cloud base of the neutral Temperate profile; cloud-layer altitude
@@ -1028,7 +1137,9 @@ weather_next_day_seed :: proc(seed: u64) -> u64 {
 // weather_day_sample derives a reproducible day's weather from the map's
 // atmosphere seed inside the authored climate envelope. Seed 0 or a climate
 // with weather disabled keeps the authored look exact and only reports the
-// climate mean temperature and snow line.
+// climate mean temperature and snow line. Generated days blend smoothly across
+// midnight and take their moon phase from weather_moon_phase_at, so the
+// contiguous day clock advances the lunar phase one step per day.
 weather_day_sample :: proc(settings: Atmosphere_Settings, climate: Climate_Settings) -> Day_Weather {
 	normals := climate_normals(climate)
 	diurnal_phase := settings.time_of_day / 24.0
@@ -1068,25 +1179,30 @@ weather_day_sample :: proc(settings: Atmosphere_Settings, climate: Climate_Setti
 	}
 	if settings.day_seed == 0 || !climate.weather_enabled {
 		out.authored = true
+		moon_phase := weather_moon_phase_at(settings.day_seed, diurnal_phase)
+		moon_lit := 0.5 - 0.5 * math.cos(moon_phase * 2.0 * f32(math.PI))
+		out.moon_phase = moon_phase
+		out.moon_intensity = clamp(0.20 + 0.95 * moon_lit, 0.05, 1.35)
 		return out
 	}
 
-	seed := settings.day_seed
+	day := settings.day_seed
+	salt: u64
 	if climate.world_seed != 0 {
-		seed = weather_hash64(seed ~ weather_hash64(climate.world_seed + 0x434C494D41544500))
+		salt = weather_hash64(climate.world_seed + 0x434C494D41544500)
 	}
-	overcast := weather_smoothstep(0.15, 0.92, climate_roll(weather_unit(seed, 1), normals.cloud_cover))
+	overcast := weather_smoothstep(0.15, 0.92, climate_roll(weather_roll(day, diurnal_phase, 1, salt), normals.cloud_cover))
 	humidity := clamp(
-		0.55 * climate_roll(weather_unit(seed, 2), normals.humidity) + 0.45 * overcast, 0.0, 1.0,
+		0.55 * climate_roll(weather_roll(day, diurnal_phase, 2, salt), normals.humidity) + 0.45 * overcast, 0.0, 1.0,
 	)
-	fog_roll := weather_smoothstep(0.30, 0.85, climate_roll(weather_unit(seed, 3), normals.fog_mean))
+	fog_roll := weather_smoothstep(0.30, 0.85, climate_roll(weather_roll(day, diurnal_phase, 3, salt), normals.fog_mean))
 	ground_fog := clamp((humidity - 0.30) / 0.55, 0.0, 1.0) * fog_roll
 	froxel_fog := clamp(
-		0.45 * weather_unit(seed, 4) + 0.40 * overcast + 0.30 * humidity - 0.10,
+		0.45 * weather_roll(day, diurnal_phase, 4, salt) + 0.40 * overcast + 0.30 * humidity - 0.10,
 		0.0, 1.0,
 	)
 	haze := clamp(
-		0.35 * humidity + 0.55 * climate_roll(weather_unit(seed, 5), normals.haze_mean), 0.0, 1.0,
+		0.35 * humidity + 0.55 * climate_roll(weather_roll(day, diurnal_phase, 5, salt), normals.haze_mean), 0.0, 1.0,
 	)
 	murky := clamp(0.50 * haze + 0.30 * overcast + 0.20 * ground_fog, 0.0, 1.0)
 
@@ -1101,17 +1217,19 @@ weather_day_sample :: proc(settings: Atmosphere_Settings, climate: Climate_Setti
 	out.ground_fog = ground_fog
 	out.froxel_fog = froxel_fog
 
-	wind_angle := settings.wind_direction + (weather_unit(seed, 6) - 0.5) * 1.6
-	wind_gust := weather_smoothstep(0.10, 0.92, climate_roll(weather_unit(seed, 7), normals.wind_mean))
-	wind_factor := (0.25 + 1.35 * wind_gust + 0.30 * overcast) * normals.wind_scale
+	wind_angle := settings.wind_direction + (weather_roll(day, diurnal_phase, 6, salt) - 0.5) * 1.6
+	wind_gust := weather_smoothstep(0.10, 0.92, climate_roll(weather_roll(day, diurnal_phase, 7, salt), normals.wind_mean))
+	// Gusty rolls stay the driver, with overcast lifting the baseline so heavy
+	// cloud days tend to be windier without every cloudy day becoming a gale.
+	wind_factor := (0.25 + 1.35 * wind_gust + (0.25 + 0.35 * wind_gust) * overcast) * normals.wind_scale
 	out.wind_direction = wind_angle
 	out.wind_speed = clamp(settings.wind_speed * wind_factor, 0.0, 120.0)
 
 	// Temperature: a three-uniform sum approximates a normal draw so most days
 	// sit near the climate mean with occasional warm/cold extremes.
-	temperature_z := weather_unit(seed, WEATHER_STREAM_TEMP_A) +
-		weather_unit(seed, WEATHER_STREAM_TEMP_B) +
-		weather_unit(seed, WEATHER_STREAM_TEMP_C) - 1.5
+	temperature_z := weather_roll(day, diurnal_phase, WEATHER_STREAM_TEMP_A, salt) +
+		weather_roll(day, diurnal_phase, WEATHER_STREAM_TEMP_B, salt) +
+		weather_roll(day, diurnal_phase, WEATHER_STREAM_TEMP_C, salt) - 1.5
 	// Diurnal wave: minimum near 03:00, maximum near 15:00, scaled by the
 	// climate's dry/clear diurnal range.
 	diurnal_wave := math.sin((diurnal_phase - 0.375) * 2.0 * math.PI)
@@ -1119,29 +1237,41 @@ weather_day_sample :: proc(settings: Atmosphere_Settings, climate: Climate_Setti
 		0.5 * normals.diurnal_range_c * diurnal_wave
 	out.ambient_temp_c = ambient_temp_c
 	out.dew_point_c = weather_dew_point_c(ambient_temp_c, humidity)
-	front_swing := (weather_unit(seed, WEATHER_STREAM_WIND_FRONT) - 0.5) * 2.0 * normals.wind_temp_swing_c
+	front_swing := (weather_roll(day, diurnal_phase, WEATHER_STREAM_WIND_FRONT, salt) - 0.5) * 2.0 * normals.wind_temp_swing_c
 	wind_influence := clamp(out.wind_speed / 18.0, 0.10, 1.0)
 	out.wind_temp_c = ambient_temp_c + front_swing * wind_influence
 	out.wind_chill_c = weather_wind_chill_c(ambient_temp_c, out.wind_speed)
 
-	storm_roll := weather_unit(seed, WEATHER_STREAM_STORM)
+	storm_roll := weather_roll(day, diurnal_phase, WEATHER_STREAM_STORM, salt)
+	// Storms need a thick cloud deck and a humid air mass, then the independent
+	// storm roll decides whether that overcast actually turns convective.
 	out.storm_intensity = clamp(
-		weather_smoothstep(0.55, 1.0, overcast) * normals.storm_prob * 2.5 * (0.45 + 0.55 * storm_roll),
+		weather_smoothstep(0.50, 0.95, overcast) * normals.storm_prob * 3.0 *
+		(0.25 + 0.75 * storm_roll) * (0.60 + 0.40 * humidity),
 		0.0, 1.0,
 	)
 	// Storms ramp gusts and close visibility beyond the calm-day rolls.
-	out.wind_speed = clamp(out.wind_speed * (1.0 + 0.30 * out.storm_intensity), 0.0, 120.0)
+	out.wind_speed = clamp(out.wind_speed * (1.0 + 0.45 * out.storm_intensity), 0.0, 120.0)
 	out.wind_chill_c = weather_wind_chill_c(out.ambient_temp_c, out.wind_speed)
 
 	precip := Precip_Type.None
 	precip_intensity := f32(0)
 	cloud_temp_c := ambient_temp_c - CLIMATE_TEMPERATURE_LAPSE_C_PER_M *
 		max(out.cloud_base_m - max(climate.elevation_m, 0.0), 0.0)
-	if weather_unit(seed, WEATHER_STREAM_PRECIP) < normals.precip_prob {
+	// Rain is likelier under a thick deck and in convective storms, but the
+	// independent precip roll still leaves some overcast days dry.
+	precip_chance := clamp(
+		normals.precip_prob * (0.35 + 0.85 * overcast) + 0.55 * out.storm_intensity,
+		0.0, 1.0,
+	)
+	if weather_roll(day, diurnal_phase, WEATHER_STREAM_PRECIP, salt) < precip_chance {
+		// Full-strength scaling from the seed: light drizzle through downpour.
+		// Overcast and storm severity lift how heavy a seeded rain can get.
+		severity := clamp(0.20 + 0.55 * overcast + 0.45 * out.storm_intensity, 0.0, 1.0)
 		precip_intensity = clamp(
-			0.20 + 0.80 * weather_smoothstep(
-				0.20, 0.85, weather_unit(seed, WEATHER_STREAM_PRECIP_INTENSITY),
-			) + 0.30 * out.storm_intensity + 0.15 * overcast,
+			0.05 + 0.95 * weather_smoothstep(
+				0.15, 0.78, weather_roll(day, diurnal_phase, WEATHER_STREAM_PRECIP_INTENSITY, salt),
+			) * severity + 0.25 * out.storm_intensity,
 			0.0, 1.0,
 		)
 		// Phase by surface and cloud-base temperature: snow aloft can still melt
@@ -1162,17 +1292,17 @@ weather_day_sample :: proc(settings: Atmosphere_Settings, climate: Climate_Setti
 		if (precip == .Rain || precip == .Sleet) && out.storm_intensity >= 0.15 &&
 		   cloud_temp_c <= -1.0 {
 			hail_chance := (out.storm_intensity - 0.15) * 1.5
-			if weather_unit(seed, WEATHER_STREAM_HAIL) < hail_chance {
+			if weather_roll(day, diurnal_phase, WEATHER_STREAM_HAIL, salt) < hail_chance {
 				precip = .Hail
 			}
 		}
 	}
-	if precip == .None && weather_unit(seed, WEATHER_STREAM_DUST) < normals.dust_prob {
+	if precip == .None && weather_roll(day, diurnal_phase, WEATHER_STREAM_DUST, salt) < normals.dust_prob {
 		dust_gate := weather_smoothstep(0.45, 0.85, wind_gust)
 		if dust_gate > 0.0 {
 			precip = .Dust
 			precip_intensity = clamp(
-				dust_gate * (0.4 + 0.6 * weather_unit(seed, WEATHER_STREAM_DUST_INTENSITY)),
+				dust_gate * (0.4 + 0.6 * weather_roll(day, diurnal_phase, WEATHER_STREAM_DUST_INTENSITY, salt)),
 				0.0, 1.0,
 			)
 		}
@@ -1205,9 +1335,9 @@ weather_day_sample :: proc(settings: Atmosphere_Settings, climate: Climate_Setti
 
 	weather_derive_optics(climate, &out)
 
-	moon_phase := weather_unit(seed, 8)
+	moon_phase := weather_moon_phase_at(day, diurnal_phase)
 	moon_lit := 0.5 - 0.5 * math.cos(moon_phase * 2.0 * f32(math.PI))
-	moon_clarity := weather_unit(seed, 9)
+	moon_clarity := weather_roll(day, diurnal_phase, 9, salt)
 	out.moon_phase = moon_phase
 	out.moon_intensity = clamp(
 		(0.20 + 0.95 * moon_lit) * (0.55 + 0.65 * moon_clarity) *
@@ -1220,12 +1350,12 @@ weather_day_sample :: proc(settings: Atmosphere_Settings, climate: Climate_Setti
 	for i in 0 ..< 3 {
 		base := settings.cloud_layers[i]
 		offset := u64(20 + i * 8)
-		r_cov := weather_unit(seed, offset + 0)
-		r_dens := weather_unit(seed, offset + 1)
-		r_scale := weather_unit(seed, offset + 2)
-		r_speed := weather_unit(seed, offset + 3)
-		r_alt := weather_unit(seed, offset + 4)
-		r_time := weather_unit(seed, offset + 5)
+		r_cov := weather_roll(day, diurnal_phase, offset + 0, salt)
+		r_dens := weather_roll(day, diurnal_phase, offset + 1, salt)
+		r_scale := weather_roll(day, diurnal_phase, offset + 2, salt)
+		r_speed := weather_roll(day, diurnal_phase, offset + 3, salt)
+		r_alt := weather_roll(day, diurnal_phase, offset + 4, salt)
+		r_time := weather_roll(day, diurnal_phase, offset + 5, salt)
 		coverage := base.coverage * (0.78 + 0.44 * r_cov) +
 			overcast * (1.0 - base.coverage) * layer_weights[i] * (0.65 + 0.60 * r_cov)
 		out.cloud_coverage[i] = clamp(coverage, 0.0, 1.0)
@@ -1536,9 +1666,12 @@ weather_lightning_slice_chance :: proc(weather: Day_Weather, position: [3]f32, t
 	if !(storm > 0.01) do return 0.0
 	// Lightning stays a convective rain/hail feature: snow, sleet and dust storms stay dark.
 	if weather.precip_type != .Rain && weather.precip_type != .Hail do return 0.0
-	if !(max(weather.rain_intensity, weather.precip_intensity) > 0.001) do return 0.0
+	rain_intensity := max(weather.rain_intensity, weather.hail_intensity)
+	if !(rain_intensity > 0.001) do return 0.0
 	cell := weather_storm_cell_from_wind(weather_wind_vec2(weather), position[0], position[2], time)
-	gate := storm * (0.20 + 0.80 * cell)
+	// Heavy rain drives strikes; drizzle under a weak storm stays mostly quiet.
+	heavy := clamp(rain_intensity * 1.4, 0.0, 1.0)
+	gate := storm * heavy * (0.20 + 0.80 * cell)
 	if !(gate > 0.001) do return 0.0
 	return gate * WEATHER_LIGHTNING_SLICE_RATE
 }
@@ -1838,21 +1971,27 @@ atmosphere_moon_direction :: proc(sun_dir: [3]f32) -> [3]f32 {
 }
 
 ATMOSPHERE_MOON_AMBIENT_COLOR :: [3]f32{0.28, 0.36, 0.58}
-ATMOSPHERE_MOON_AMBIENT_SCALE :: f32(1.55)
+ATMOSPHERE_MOON_AMBIENT_SCALE :: f32(0.75)
 // Mirrors BF_ATMO_MOON_CURVE / BF_ATMO_MOON_FLOOR in Atmosphere.glsl: the
 // compressed moon factor keeps cloud-veiled and gibbous nights readable under
 // a fixed gameplay exposure and keeps CPU ambient, GPU moon key, night sky,
 // fog and precipitation on one illumination curve.
-ATMOSPHERE_MOON_CURVE :: f32(0.45)
+ATMOSPHERE_MOON_CURVE :: f32(0.65)
 // New-moon / heavily overcast nights still need a low moonlit sky fill so
 // geometry does not collapse to black while precipitation stays visible.
-ATMOSPHERE_MOON_AMBIENT_MIN :: f32(0.30)
+ATMOSPHERE_MOON_AMBIENT_MIN :: f32(0.17)
+// Dense cloud cover blocks the moon from lighting the ground; mirrors
+// BF_ATMO_MOON_OVERCAST_FLOOR in Atmosphere.glsl.
+ATMOSPHERE_MOON_OVERCAST_FLOOR :: f32(0.30)
 
 // atmosphere_moon_illum is the shared moon illumination factor used by the
-// GPU moon key/ambient/sky/fog/precip paths.
-atmosphere_moon_illum :: proc(weather: Day_Weather) -> f32 {
+// GPU moon key/ambient/sky/fog/precip paths. `overcast` is the effective 0..1
+// cloud cover and dims the moon beyond the seeded moon_intensity.
+atmosphere_moon_illum :: proc(weather: Day_Weather, overcast: f32) -> f32 {
 	m := max(weather.moon_intensity, 0.0)
-	return max(math.pow(m, ATMOSPHERE_MOON_CURVE), ATMOSPHERE_MOON_AMBIENT_MIN)
+	illum := max(math.pow(m, ATMOSPHERE_MOON_CURVE), ATMOSPHERE_MOON_AMBIENT_MIN)
+	dim := 1.0 - (1.0 - ATMOSPHERE_MOON_OVERCAST_FLOOR) * clamp(overcast, 0.0, 1.0)
+	return illum * dim
 }
 
 // atmosphere_moon_ambient is the cool night fill that keeps procedural moons
@@ -1860,7 +1999,13 @@ atmosphere_moon_illum :: proc(weather: Day_Weather) -> f32 {
 // against bf_atmo_moon_radiance and bf_atmo_night_sky in Atmosphere.glsl so
 // direct moon, sky ambient, fog and precipitation share one night exposure.
 atmosphere_moon_ambient :: proc(weather: Day_Weather) -> [3]f32 {
-	k := ATMOSPHERE_MOON_AMBIENT_SCALE * atmosphere_moon_illum(weather)
+	return atmosphere_moon_ambient_with_overcast(weather, weather.overcast)
+}
+
+// atmosphere_moon_ambient_with_overcast is the shared ambient path including
+// the effective overcast (weather driver or closed authored cloud deck).
+atmosphere_moon_ambient_with_overcast :: proc(weather: Day_Weather, overcast: f32) -> [3]f32 {
+	k := ATMOSPHERE_MOON_AMBIENT_SCALE * atmosphere_moon_illum(weather, overcast)
 	return {
 		ATMOSPHERE_MOON_AMBIENT_COLOR[0] * k,
 		ATMOSPHERE_MOON_AMBIENT_COLOR[1] * k,

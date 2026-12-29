@@ -1146,6 +1146,120 @@ weather_runtime_state_helpers_expose_local_weather :: proc(t: ^testing.T) {
 }
 
 @(test)
+weather_storm_features_correlate_with_overcast :: proc(t: ^testing.T) {
+	settings := atmosphere_settings_default()
+	climate := climate_settings_default()
+	overcast_days: int
+	stormy_overcast: int
+	// Counts and sums for the overcast buckets.
+	high_wind: f32
+	high_wind_n: int
+	low_wind: f32
+	low_wind_n: int
+	high_rain: f32
+	high_rain_n: int
+	low_rain: f32
+	low_rain_n: int
+	for i in 1 ..= 2048 {
+		settings.day_seed = u64(i) * 0x9E3779B97F4A7C15
+		w := weather_day_sample(settings, climate)
+		if w.overcast > 0.70 {
+			overcast_days += 1
+			if w.storm_intensity > 0.05 do stormy_overcast += 1
+			high_wind += w.wind_speed; high_wind_n += 1
+			if w.rain_intensity > 0.0 {
+				high_rain += w.rain_intensity; high_rain_n += 1
+			}
+		} else if w.overcast < 0.35 {
+			low_wind += w.wind_speed; low_wind_n += 1
+			if w.rain_intensity > 0.0 {
+				low_rain += w.rain_intensity; low_rain_n += 1
+			}
+		}
+	}
+	testing.expect(t, overcast_days > 0 && stormy_overcast > 0, "some thick overcast turns stormy")
+	testing.expect(t, stormy_overcast < overcast_days, "overcast does not always mean a storm")
+	testing.expect(t, high_wind_n > 0 && low_wind_n > 0)
+	testing.expect(t, high_wind / f32(high_wind_n) > low_wind / f32(low_wind_n), "heavy overcast is windier")
+	testing.expect(t, high_rain_n > 0 && low_rain_n > 0)
+	testing.expect(t, high_rain / f32(high_rain_n) > low_rain / f32(low_rain_n), "heavy overcast rains harder")
+
+	light := Day_Weather {
+		storm_intensity  = 0.5,
+		precip_type      = .Rain,
+		rain_intensity   = 0.15,
+		precip_intensity = 0.15,
+		wind_speed       = 10.0,
+		wind_direction   = 0.4,
+	}
+	heavy := light
+	heavy.rain_intensity = 0.9
+	heavy.precip_intensity = 0.9
+	pos := [3]f32{120.0, 0.0, -60.0}
+	light_strikes := 0
+	heavy_strikes := 0
+	for i in 0 ..< 960 {
+		sample_time := f32(i) * WEATHER_LIGHTNING_SLICE_S + 0.01
+		if weather_lightning_at(light, pos, sample_time).intensity > 0.0 do light_strikes += 1
+		if weather_lightning_at(heavy, pos, sample_time).intensity > 0.0 do heavy_strikes += 1
+	}
+	testing.expect(t, light_strikes > 0 && heavy_strikes > light_strikes * 2,
+		"lightning favours heavy rain")
+}
+
+@(test)
+weather_precip_intensity_spans_drizzle_to_downpour :: proc(t: ^testing.T) {
+	settings := atmosphere_settings_default()
+	climate := Climate_Settings {
+		biome           = .Tropical,
+		season          = .Summer,
+		latitude_deg    = 5.0,
+		weather_enabled = true,
+	}
+	min_i: f32 = 1.0
+	max_i: f32 = 0.0
+	for i in 1 ..= 2048 {
+		settings.day_seed = u64(i) * 0x9E3779B97F4A7C15
+		w := weather_day_sample(settings, climate)
+		if w.precip_intensity <= 0.0 do continue
+		if w.precip_intensity < min_i do min_i = w.precip_intensity
+		if w.precip_intensity > max_i do max_i = w.precip_intensity
+	}
+	testing.expect(t, min_i < 0.4, "the seed can produce light rain")
+	testing.expect(t, max_i > 0.85, "the seed can produce heavy rain")
+}
+
+@(test)
+weather_moon_ambient_dims_under_overcast :: proc(t: ^testing.T) {
+	weather := Day_Weather{moon_intensity = 1.0}
+	clear := atmosphere_moon_ambient_with_overcast(weather, 0.0)
+	cloudy := atmosphere_moon_ambient_with_overcast(weather, 1.0)
+	testing.expect(t, clear[0] > 0.0)
+	testing.expect(t, cloudy[0] > 0.0 && cloudy[0] < clear[0] * 0.5,
+		"heavy overcast dims the night ambient")
+}
+
+@(test)
+atmosphere_twilight_sun_fades_smoothly_below_horizon :: proc(t: ^testing.T) {
+	settings := atmosphere_settings_default()
+	prev := f32(1.0)
+	for y in ([5]f32{0.01, -0.01, -0.04, -0.08, -0.11}) {
+		horiz := math.sqrt(1.0 - y * y)
+		dir := [3]f32{0.6 * horiz, y, 0.8 * horiz}
+		tr := atmosphere_sun_twilight_transmittance(dir, settings, AEROSOL_TINT_NEUTRAL)
+		lum := 0.2126 * tr[0] + 0.7152 * tr[1] + 0.0722 * tr[2]
+		testing.expect(t, lum <= prev + 1e-6, "twilight sun radiance dims monotonically below the horizon")
+		testing.expect(t, tr[0] >= tr[1] && tr[1] >= tr[2], "low sun reddens smoothly")
+		prev = lum
+	}
+	deep_y := f32(-0.13)
+	deep_h := math.sqrt(1.0 - deep_y * deep_y)
+	deep := [3]f32{0.6 * deep_h, deep_y, 0.8 * deep_h}
+	ended := atmosphere_sun_twilight_transmittance(deep, settings, AEROSOL_TINT_NEUTRAL)
+	testing.expect(t, ended[0] == 0.0 && ended[1] == 0.0 && ended[2] == 0.0)
+}
+
+@(test)
 weather_dew_point_and_diurnal_phase_track_climate :: proc(t: ^testing.T) {
 	settings := atmosphere_settings_default()
 	settings.day_seed = 0x5A17
@@ -1168,4 +1282,81 @@ weather_dew_point_and_diurnal_phase_track_climate :: proc(t: ^testing.T) {
 	settings.day_seed = 0
 	authored := weather_day_sample(settings, climate)
 	testing.expect_value(t, authored.ambient_temp_c, climate_normals(climate).temp_mean_c)
+}
+
+@(private = "file")
+weather_test_phase_delta :: proc(a, b: f32) -> f32 {
+	d := abs(a - b)
+	return min(d, 1.0 - d)
+}
+
+@(test)
+weather_moon_phase_advances_with_the_day :: proc(t: ^testing.T) {
+	step := f32(1.0 / ATMOSPHERE_MOON_SYNODIC_DAYS)
+	p0 := weather_moon_phase_at(0, 0.0)
+	p1 := weather_moon_phase_at(1, 0.0)
+	p2 := weather_moon_phase_at(2, 0.0)
+	testing.expect(t, p0 >= 0.0 && p0 < 1.0)
+	testing.expect(t, math.abs(p1 - p0 - step) < 1e-5, "consecutive days advance the moon phase")
+	testing.expect(t, math.abs(p2 - p1 - step) < 1e-5)
+
+	// The phase is continuous across midnight and stays wrapped into 0..1.
+	before := weather_moon_phase_at(4, 0.9999)
+	after := weather_moon_phase_at(5, 0.0)
+	testing.expect(t, weather_test_phase_delta(before, after) < 1e-4)
+	wrapped := weather_moon_phase_at(1000, 0.0)
+	testing.expect(t, wrapped >= 0.0 && wrapped < 1.0)
+
+	settings := atmosphere_settings_default()
+	settings.time_of_day = 12.0
+	climate := climate_settings_default()
+	settings.day_seed = 1
+	day1 := weather_day_sample(settings, climate)
+	settings.day_seed = 2
+	day2 := weather_day_sample(settings, climate)
+	testing.expect(t, weather_test_phase_delta(day1.moon_phase, day2.moon_phase) > step * 0.5)
+}
+
+@(test)
+weather_is_continuous_across_midnight :: proc(t: ^testing.T) {
+	settings := atmosphere_settings_default()
+	climate := climate_settings_default()
+	settings.day_seed = 42
+	settings.time_of_day = 23.9995
+	before := weather_day_sample(settings, climate)
+	settings.day_seed = 43
+	settings.time_of_day = 0.0005
+	after := weather_day_sample(settings, climate)
+	testing.expect(t, math.abs(before.overcast - after.overcast) < 0.01)
+	testing.expect(t, math.abs(before.humidity - after.humidity) < 0.01)
+	testing.expect(t, math.abs(before.wind_speed - after.wind_speed) < 0.05)
+	testing.expect(t, math.abs(before.ambient_temp_c - after.ambient_temp_c) < 0.1)
+	testing.expect(t, weather_test_phase_delta(before.moon_phase, after.moon_phase) < 1e-4)
+}
+
+@(test)
+atmosphere_clock_rolls_day_seed_and_season :: proc(t: ^testing.T) {
+	settings := atmosphere_settings_default()
+	settings.time_of_day = 23.99
+	settings.day_seed = 10
+	climate := climate_settings_default()
+	climate.season = .Summer
+	climate.season_phase = 0.99
+	hours_to_midnight := f32(0.02)
+	dt := (hours_to_midnight / 24.0) * ATMOSPHERE_DAY_CYCLE_SECONDS
+	rolled := atmosphere_advance_clock(&settings, &climate, dt)
+	testing.expect(t, rolled, "crossing midnight rolls the day")
+	testing.expect_value(t, settings.day_seed, u64(11))
+	testing.expect(t, math.abs(settings.time_of_day - 0.01) < 1e-3)
+	testing.expect_value(t, climate.season, Climate_Season.Autumn)
+	testing.expect(t, math.abs(climate.season_phase - (0.99 + 1.0 / CLIMATE_SEASON_DAYS - 1.0)) < 1e-4)
+
+	// A small step inside the day advances time without rolling the seed.
+	settings = atmosphere_settings_default()
+	settings.time_of_day = 12.0
+	settings.day_seed = 0
+	climate = climate_settings_default()
+	rolled = atmosphere_advance_clock(&settings, &climate, 1.0)
+	testing.expect(t, !rolled && settings.day_seed == 0)
+	testing.expect(t, settings.time_of_day > 12.0)
 }

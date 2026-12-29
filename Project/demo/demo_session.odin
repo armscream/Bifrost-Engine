@@ -33,6 +33,9 @@ DEMO_RPC_PLAYER_SPAWNED :: u32(2)
 DEMO_RPC_PLAYER_INPUT :: u32(3)
 DEMO_RPC_TOGGLE_ORIENTATION :: u32(4)
 DEMO_RPC_DAY_SEED :: u32(5)
+// Day clock sync payload: current seed (8), next day seed (8), solar time (4),
+// climate season (1), season phase (4), has-climate flag (1), 2 bytes pad.
+DEMO_DAY_SYNC_SIZE :: 28
 
 Demo_Session_Role :: enum u8 {
 	None,
@@ -50,6 +53,14 @@ Demo_Player_Input :: struct {
 	move:       mth.Vec3,
 	jump:       bool,
 	last_frame: u64,
+}
+
+Demo_Day_Clock :: struct {
+	day_seed:      u64,
+	next_day_seed: u64,
+	time_of_day:   f32,
+	climate:       Core.Climate_Settings,
+	has_climate:   bool,
 }
 
 Demo_Session_State :: struct {
@@ -75,6 +86,7 @@ Demo_Session_State :: struct {
 	server_inputs:        map[u32]Demo_Player_Input,
 	server_frame:         u64,
 	day_seed:             u64,
+	next_day_seed:        u64,
 	day_seed_known:       bool,
 	server_spawn_slot:    u32,
 	client_player:        Core.Entity_Handle,
@@ -164,6 +176,7 @@ project_demo_session_clear_runtime_state :: proc() {
 	st.server_frame = 0
 	st.server_spawn_slot = 0
 	st.day_seed = 0
+	st.next_day_seed = 0
 	st.day_seed_known = false
 	st.remote_spawn_position = {}
 	st.has_remote_spawn_position = false
@@ -253,27 +266,76 @@ project_demo_get_f32_le :: proc(buf: []u8) -> f32 {
 }
 
 @(private = "file")
-project_demo_session_read_day_seed :: proc() -> (seed: u64, ok: bool) {
-	atmo: Core.Atmosphere_Settings
-	if Core.engine_renderer_atmosphere_settings(&atmo) do return atmo.day_seed, true
-	if Core.engine_mapdb_atmosphere_settings(&atmo) do return atmo.day_seed, true
-	return 0, false
+project_demo_encode_day_clock :: proc(payload: []u8, clock: Demo_Day_Clock) {
+	project_demo_put_u64_le(payload[0:8], clock.day_seed)
+	project_demo_put_u64_le(payload[8:16], clock.next_day_seed)
+	project_demo_put_f32_le(payload[16:20], clock.time_of_day)
+	payload[20] = u8(clock.climate.season)
+	project_demo_put_f32_le(payload[21:25], clock.climate.season_phase)
+	payload[25] = clock.has_climate ? 1 : 0
+	payload[26] = 0
+	payload[27] = 0
 }
 
 @(private = "file")
-project_demo_session_apply_day_seed :: proc(seed: u64) {
+project_demo_decode_day_clock :: proc(payload: []u8) -> (clock: Demo_Day_Clock, ok: bool) {
+	if len(payload) < DEMO_DAY_SYNC_SIZE do return clock, false
+	clock.day_seed = project_demo_get_u64_le(payload[0:8])
+	clock.next_day_seed = project_demo_get_u64_le(payload[8:16])
+	clock.time_of_day = project_demo_get_f32_le(payload[16:20])
+	season := payload[20]
+	if season >= u8(Core.CLIMATE_SEASON_COUNT) do return clock, false
+	clock.climate.season = Core.Climate_Season(season)
+	clock.climate.season_phase = clamp(project_demo_get_f32_le(payload[21:25]), 0.0, 1.0)
+	clock.has_climate = payload[25] != 0
+	if !(clock.time_of_day >= 0.0 && clock.time_of_day < 24.0) do return clock, false
+	if math.is_nan(clock.climate.season_phase) || math.is_inf(clock.climate.season_phase) do return clock, false
+	return clock, true
+}
+
+@(private = "file")
+project_demo_session_read_day_clock :: proc() -> (clock: Demo_Day_Clock, ok: bool) {
+	atmo: Core.Atmosphere_Settings
+	if Core.engine_renderer_atmosphere_settings(&atmo) {
+		ok = true
+	} else if Core.engine_mapdb_atmosphere_settings(&atmo) {
+		ok = true
+	}
+	if !ok do return clock, false
+	clock.day_seed = atmo.day_seed
+	clock.next_day_seed = Core.weather_next_day_seed(atmo.day_seed)
+	clock.time_of_day = atmo.time_of_day
+	climate: Core.Climate_Settings
+	if Core.engine_renderer_climate_settings(&climate) {
+		clock.climate = climate
+		clock.has_climate = true
+	}
+	return clock, true
+}
+
+@(private = "file")
+project_demo_session_apply_day_clock :: proc(clock: Demo_Day_Clock) {
 	atmo: Core.Atmosphere_Settings
 	if !Core.engine_renderer_atmosphere_settings(&atmo) do return
-	if atmo.day_seed == seed do return
-	atmo.day_seed = seed
+	atmo.day_seed = clock.day_seed
+	atmo.time_of_day = clock.time_of_day
 	_ = Core.engine_renderer_set_atmosphere_settings(&atmo)
+	if clock.has_climate {
+		climate: Core.Climate_Settings
+		if !Core.engine_renderer_climate_settings(&climate) do climate = Core.climate_settings_default()
+		climate.season = clock.climate.season
+		climate.season_phase = clock.climate.season_phase
+		_ = Core.engine_renderer_set_climate_settings(&climate)
+	}
 }
 
 @(private = "file")
 project_demo_session_send_day_seed :: proc(client: u32) -> bool {
 	st := &PROJECT_DEMO_SESSION
-	payload: [8]u8
-	project_demo_put_u64_le(payload[:], st.day_seed)
+	clock := Demo_Day_Clock{day_seed = st.day_seed, next_day_seed = st.next_day_seed}
+	if live, ok := project_demo_session_read_day_clock(); ok do clock = live
+	payload: [DEMO_DAY_SYNC_SIZE]u8
+	project_demo_encode_day_clock(payload[:], clock)
 	return Core.engine_replication_rpc_send_to_client(DEMO_RPC_DAY_SEED, client, payload[:])
 }
 
@@ -281,18 +343,42 @@ project_demo_session_send_day_seed :: proc(client: u32) -> bool {
 project_demo_session_host_sync_day_seed :: proc() {
 	st := &PROJECT_DEMO_SESSION
 	if st.role != .Hosting do return
-	seed, ok := project_demo_session_read_day_seed()
+	clock, ok := project_demo_session_read_day_clock()
 	if !ok do return
 	if !st.day_seed_known {
-		st.day_seed = seed
+		st.day_seed = clock.day_seed
+		st.next_day_seed = clock.next_day_seed
 		st.day_seed_known = true
 		return
 	}
-	if seed == st.day_seed do return
-	st.day_seed = seed
-	payload: [8]u8
-	project_demo_put_u64_le(payload[:], seed)
+	if clock.day_seed == st.day_seed && clock.next_day_seed == st.next_day_seed do return
+	st.day_seed = clock.day_seed
+	st.next_day_seed = clock.next_day_seed
+	payload: [DEMO_DAY_SYNC_SIZE]u8
+	project_demo_encode_day_clock(payload[:], clock)
 	_ = Core.engine_replication_rpc_send_multicast(DEMO_RPC_DAY_SEED, payload[:])
+}
+
+// project_demo_session_tick_day_clock runs the contiguous day-night cycle while a
+// level is being played. The day seed advances with the lunar phase and season
+// state on every midnight crossing; the host replicates the seed pair to clients.
+@(private = "file")
+project_demo_session_tick_day_clock :: proc() {
+	if PROJECT_MAIN_MENU.active || PROJECT_GAME_MENU.active do return
+	if !Core.engine_map_is_active(DEMO_MAP_NAME) do return
+	dt := PROJECT_DEMO_FRAME_DT
+	if !(dt > 0.0) do return
+	atmo: Core.Atmosphere_Settings
+	if !Core.engine_renderer_atmosphere_settings(&atmo) do return
+	climate: Core.Climate_Settings
+	have_climate := Core.engine_renderer_climate_settings(&climate)
+	_ = Core.atmosphere_advance_clock(&atmo, have_climate ? &climate : nil, dt)
+	_ = Core.engine_renderer_set_atmosphere_settings(&atmo)
+	if have_climate do _ = Core.engine_renderer_set_climate_settings(&climate)
+	if PROJECT_DEMO_SKY.override {
+		PROJECT_DEMO_SKY.time_of_day = atmo.time_of_day
+		PROJECT_DEMO_SKY.day_seed = atmo.day_seed
+	}
 }
 
 @(private = "file")
@@ -443,8 +529,9 @@ project_demo_session_rpc_join :: proc(message: ^Core.Replication_RPC_Message) ->
 	entity, exists := st.server_players[client]
 	if exists && Core.engine_ecs_entity_is_alive(entity) {
 		if !st.day_seed_known {
-			if seed, ok := project_demo_session_read_day_seed(); ok {
-				st.day_seed = seed
+			if clock, ok := project_demo_session_read_day_clock(); ok {
+				st.day_seed = clock.day_seed
+				st.next_day_seed = clock.next_day_seed
 				st.day_seed_known = true
 			}
 		}
@@ -472,8 +559,9 @@ project_demo_session_rpc_join :: proc(message: ^Core.Replication_RPC_Message) ->
 	transform: Core.Map_DB_Transform
 	if Core.engine_ecs_get_transform(entity, &transform) do position = transform.position
 	if !st.day_seed_known {
-		if seed, ok := project_demo_session_read_day_seed(); ok {
-			st.day_seed = seed
+		if clock, ok := project_demo_session_read_day_clock(); ok {
+			st.day_seed = clock.day_seed
+			st.next_day_seed = clock.next_day_seed
 			st.day_seed_known = true
 		}
 	}
@@ -570,11 +658,13 @@ project_demo_session_rpc_player_spawned :: proc(message: ^Core.Replication_RPC_M
 @(private = "file")
 project_demo_session_rpc_day_seed :: proc(message: ^Core.Replication_RPC_Message) -> bool {
 	st := &PROJECT_DEMO_SESSION
-	if st.role != .Client || len(message.payload) != 8 do return false
-	seed := project_demo_get_u64_le(message.payload)
-	st.day_seed = seed
+	if st.role != .Client do return false
+	clock, ok := project_demo_decode_day_clock(message.payload)
+	if !ok do return false
+	st.day_seed = clock.day_seed
+	st.next_day_seed = clock.next_day_seed
 	st.day_seed_known = true
-	project_demo_session_apply_day_seed(seed)
+	project_demo_session_apply_day_clock(clock)
 	return true
 }
 
@@ -899,8 +989,9 @@ project_demo_session_start_host :: proc() {
 		return
 	}
 	st.role = .Hosting
-	if seed, ok := project_demo_session_read_day_seed(); ok {
-		st.day_seed = seed
+	if clock, ok := project_demo_session_read_day_clock(); ok {
+		st.day_seed = clock.day_seed
+		st.next_day_seed = clock.next_day_seed
 		st.day_seed_known = true
 	}
 	project_demo_session_host_clear_static_replication()
@@ -1144,6 +1235,7 @@ project_demo_session_tick :: proc() {
 		st.pending_connect = false
 		project_demo_session_start_client()
 	}
+	project_demo_session_tick_day_clock()
 	if st.role == .Hosting {
 		project_demo_session_host_sync_day_seed()
 		project_demo_session_host_view_sync()

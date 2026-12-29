@@ -66,6 +66,10 @@ Demo_Session_Test_State :: struct {
 	atmosphere:             Core.Atmosphere_Settings,
 	atmosphere_set_calls:   int,
 	atmosphere_set_value:   Core.Atmosphere_Settings,
+	climate_available:      bool,
+	climate:                Core.Climate_Settings,
+	climate_set_calls:      int,
+	climate_set_value:      Core.Climate_Settings,
 	connect_client_result:  bool,
 	connect_client_calls:   int,
 	stop_calls:             int,
@@ -458,6 +462,19 @@ demo_session_test_set_atmosphere_settings :: proc(settings: ^Core.Atmosphere_Set
 }
 
 @(private = "file")
+demo_session_test_climate_settings :: proc(out: ^Core.Climate_Settings) {
+	if out != nil && DEMO_SESSION_TEST.climate_available do out^ = DEMO_SESSION_TEST.climate
+}
+
+@(private = "file")
+demo_session_test_set_climate_settings :: proc(settings: ^Core.Climate_Settings) {
+	if settings == nil do return
+	DEMO_SESSION_TEST.climate_set_calls += 1
+	DEMO_SESSION_TEST.climate_set_value = settings^
+	if DEMO_SESSION_TEST.climate_available do DEMO_SESSION_TEST.climate = settings^
+}
+
+@(private = "file")
 demo_session_test_active_map_name :: proc() -> string {
 	return ""
 }
@@ -517,6 +534,8 @@ demo_session_test_services_begin :: proc(svc: ^Demo_Session_Test_Services) -> bo
 		active_world             = demo_session_test_renderer_active_world,
 		atmosphere_settings      = demo_session_test_atmosphere_settings,
 		set_atmosphere_settings  = demo_session_test_set_atmosphere_settings,
+		climate_settings         = demo_session_test_climate_settings,
+		set_climate_settings     = demo_session_test_set_climate_settings,
 	}
 	svc.map_abi = Core.Map_DB_Service_ABI{
 		active_map_name = demo_session_test_active_map_name,
@@ -758,10 +777,18 @@ demo_session_day_seed_rpc_replicates_seed_to_renderer :: proc(t: ^testing.T) {
 	DEMO_SESSION_TEST.atmosphere = Core.atmosphere_settings_default()
 	DEMO_SESSION_TEST.atmosphere.day_seed = 7
 	DEMO_SESSION_TEST.atmosphere.wind_direction = 2.5
+	DEMO_SESSION_TEST.climate_available = true
+	DEMO_SESSION_TEST.climate = Core.climate_settings_default()
 
-	payload: [8]u8
+	payload: [DEMO_DAY_SYNC_SIZE]u8
 	seed := u64(0x1122334455667788)
-	demo_session_test_put_u64_le(payload[:], seed)
+	next_seed := u64(seed + 1)
+	demo_session_test_put_u64_le(payload[0:8], seed)
+	demo_session_test_put_u64_le(payload[8:16], next_seed)
+	demo_session_test_put_f32_le(payload[16:20], 21.5)
+	payload[20] = u8(Core.Climate_Season.Autumn)
+	demo_session_test_put_f32_le(payload[21:25], 0.4)
+	payload[25] = 1
 	message := Core.Replication_RPC_Message{
 		id      = DEMO_RPC_DAY_SEED,
 		target  = .Client,
@@ -770,14 +797,19 @@ demo_session_day_seed_rpc_replicates_seed_to_renderer :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, handler(&message, nil))
 	testing.expect_value(t, PROJECT_DEMO_SESSION.day_seed, seed)
+	testing.expect_value(t, PROJECT_DEMO_SESSION.next_day_seed, next_seed)
 	testing.expect_value(t, PROJECT_DEMO_SESSION.day_seed_known, true)
 	testing.expect_value(t, DEMO_SESSION_TEST.atmosphere_set_calls, 1)
 	testing.expect_value(t, DEMO_SESSION_TEST.atmosphere_set_value.day_seed, seed)
+	testing.expect_value(t, DEMO_SESSION_TEST.atmosphere_set_value.time_of_day, f32(21.5))
 	testing.expect_value(t, DEMO_SESSION_TEST.atmosphere_set_value.wind_direction, f32(2.5))
+	testing.expect_value(t, DEMO_SESSION_TEST.climate_set_calls, 1)
+	testing.expect_value(t, DEMO_SESSION_TEST.climate_set_value.season, Core.Climate_Season.Autumn)
+	testing.expect_value(t, DEMO_SESSION_TEST.climate_set_value.season_phase, f32(0.4))
 
 	// Malformed payloads and non-client roles are rejected.
 	testing.expect(t, !handler(&Core.Replication_RPC_Message{
-		id = DEMO_RPC_DAY_SEED, target = .Client, payload = payload[:7],
+		id = DEMO_RPC_DAY_SEED, target = .Client, payload = payload[:DEMO_DAY_SYNC_SIZE - 1],
 	}, nil))
 	PROJECT_DEMO_SESSION.role = .Hosting
 	testing.expect(t, !handler(&message, nil))

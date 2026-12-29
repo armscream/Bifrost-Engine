@@ -6,6 +6,8 @@
 package demo
 
 import "core:fmt"
+import "core:math/rand"
+import "core:time"
 import Core "../../Engine/src/Core"
 
 Demo_UI_Panel :: enum u8 {
@@ -205,11 +207,17 @@ project_ui_parse_day_seed :: proc(text: string) -> (seed: u64, ok: bool) {
 }
 
 project_ui_next_day_seed :: proc(seed: u64) -> u64 {
-	// splitmix64: consecutive seeds land on unrelated days.
-	x := seed + 0x9E3779B97F4A7C15
-	x = (x ~ (x >> 30)) * 0xBF58476D1CE4E5B9
-	x = (x ~ (x >> 27)) * 0x94D049BB133111EB
-	return x ~ (x >> 31)
+	return Core.weather_next_day_seed(seed)
+}
+
+// project_ui_random_day_seed picks an unrelated non-zero day seed for the RAND
+// button; weather_next_day_seed is the deterministic midnight rollover and
+// would only step the value by one on each click.
+project_ui_random_day_seed :: proc(seed: u64) -> u64 {
+	value := rand.uint64() ~ (u64(time.tick_now()._nsec) * 0x9E3779B97F4A7C15)
+	if value == 0 || value == seed do value ~= 0x9E3779B97F4A7C15
+	if value == 0 do value = 1
+	return value
 }
 
 project_ui_slider_time_value :: proc(x, x0, x1: f32) -> f32 {
@@ -580,7 +588,7 @@ project_ui_seed_field_row :: proc(
 	}
 	if rand_hover {
 		project_menu_ui_cancel_seed_edit()
-		project_ui_set_day_seed(project_ui_next_day_seed(seed))
+		project_ui_set_day_seed(project_ui_random_day_seed(seed))
 		return
 	}
 	if field_hover {
@@ -646,7 +654,7 @@ project_ui_draw_options_panel :: proc(
 	project_ui_seed_field_row(layer, row, atmo.day_seed, mx, my, clicked)
 	y += row_h + 14
 	hint_a := "Seed 0 keeps the authored look; non-zero varies the day's weather."
-	hint_b := "Drag the slider for solar time."
+	hint_b := "The day cycles automatically; drag to set solar time."
 	hint_c := "Click the seed to type digits, Enter applies, Esc cancels."
 	project_ui_text(
 		layer,
