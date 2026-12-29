@@ -75,6 +75,65 @@ compile_shaders :: proc(profile: rbs.Profile) {
 	}
 
 	run_shaders_parallel(&discovered, profile)
+	prune_stale_shader_outputs(profile, &discovered)
+}
+
+// prune_stale_shader_outputs removes .spv files under <profile.output>/shaders
+// that no longer have a discovered source. Moving or deleting a shader would
+// otherwise leave an orphaned artifact that the runtime can resolve from a
+// different shader root.
+@(private="file")
+prune_stale_shader_outputs :: proc(profile: rbs.Profile, discovered: ^Discover_Result) {
+	expected := make(map[string]bool, context.allocator)
+	defer delete(expected)
+	for i in 0 ..< discovered.count {
+		expected[shader_output_key(discovered.infos[i].output)] = true
+	}
+
+	root := strings.join({profile.output, "shaders"}, "/")
+	defer delete(root)
+	if !os.exists(root) do return
+	abs_root := absolute_path(root)
+	defer delete(abs_root)
+	prune_stale_shader_dir(abs_root, "shaders", expected)
+}
+
+@(private="file")
+prune_stale_shader_dir :: proc(dir: string, rel_prefix: string, expected: map[string]bool) {
+	entries, err := rbs.read_dir_entries_fast(dir, context.allocator)
+	if err != nil do return
+	defer {
+		for e in entries do os.file_info_delete(e, context.allocator)
+		delete(entries)
+	}
+
+	for e in entries {
+		child, join_err := filepath.join({dir, e.name}, context.allocator)
+		if join_err != nil do continue
+		rel := strings.concatenate({rel_prefix, "/", e.name}, context.allocator)
+
+		#partial switch e.type {
+		case .Directory:
+			prune_stale_shader_dir(child, rel, expected)
+		case .Regular:
+			if strings.has_suffix(strings.to_lower(e.name, context.temp_allocator), ".spv") &&
+			   !(shader_output_key(rel) in expected) {
+				if os.remove(child) == nil {
+					fmt.printfln("  [shaders] pruned stale %s", rel)
+				}
+			}
+		}
+
+		delete(rel)
+		delete(child)
+	}
+}
+
+@(private="file")
+shader_output_key :: proc(path: string) -> string {
+	slashed, slashed_allocated := strings.replace_all(path, "\\", "/")
+	defer if slashed_allocated do delete(slashed)
+	return strings.to_lower(slashed, context.temp_allocator)
 }
 
 // to_forward_slash replaces backslashes with forward slashes.
