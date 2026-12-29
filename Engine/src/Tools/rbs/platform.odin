@@ -166,7 +166,7 @@ get_extension :: proc(os: runtime.Odin_OS_Type, mode: runtime.Odin_Build_Mode_Ty
             ext, ext_err = get_unix_ext(mode)
         case .Darwin:
             ext, ext_err = get_mac_ext(mode)
-        case .Unknown:
+        case .Unknown, .UEFI:
             ext_err = .Invalid_Extension
     }
 

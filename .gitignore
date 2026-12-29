@@ -16,9 +16,12 @@ Project/config/editor.toml.tmp
 *.bmap
 *.txt
 *.ps1
+!scripts/ngfx_mcp/*.ps1
+*.py
+!scripts/ngfx_mcp/*.py
+__pycache__/
 *.envcache
 *.log
-*.py
 *.png
 *.bin
 *.spv

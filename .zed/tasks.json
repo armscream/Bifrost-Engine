@@ -1,0 +1,103 @@
+[
+  {
+    "label": "Nsight Graphics MCP: Start Workflow server",
+    "command": "powershell.exe",
+    "args": [
+      "-NoProfile",
+      "-ExecutionPolicy",
+      "Bypass",
+      "-File",
+      "$ZED_WORKTREE_ROOT/scripts/ngfx_mcp/start-ngfx-mcp.ps1"
+    ],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "reveal": "no_focus",
+    "hide": "never",
+    "use_new_terminal": true,
+    "allow_concurrent_runs": true
+  },
+  {
+    "label": "Nsight Graphics MCP: Start Workflow server (elevated / GPU Trace)",
+    "command": "powershell.exe",
+    "args": [
+      "-NoProfile",
+      "-ExecutionPolicy",
+      "Bypass",
+      "-File",
+      "$ZED_WORKTREE_ROOT/scripts/ngfx_mcp/start-ngfx-mcp.ps1",
+      "-Elevate"
+    ],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "reveal": "no_focus",
+    "hide": "never",
+    "use_new_terminal": true,
+    "allow_concurrent_runs": true
+  },
+  {
+    "label": "Nsight Graphics MCP: GPU Trace Debug build",
+    "command": "python",
+    "args": [
+      "scripts/ngfx_mcp/trace_harness.py",
+      "--profile",
+      "Debug",
+      "--label",
+      "debug-task",
+      "--warmup-sec",
+      "5",
+      "--force"
+    ],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "reveal": "always",
+    "hide": "never",
+    "use_new_terminal": true,
+    "allow_concurrent_runs": false
+  },
+  {
+    "label": "Nsight Graphics MCP: GPU Trace Release build (labels)",
+    "command": "python",
+    "args": [
+      "scripts/ngfx_mcp/trace_harness.py",
+      "--profile",
+      "Release",
+      "--label",
+      "release-task",
+      "--warmup-sec",
+      "5",
+      "--force"
+    ],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "reveal": "always",
+    "hide": "never",
+    "use_new_terminal": true,
+    "allow_concurrent_runs": false
+  },
+  {
+    "label": "Nsight Graphics MCP: Summarize latest trace",
+    "command": "python",
+    "args": [
+      "scripts/ngfx_mcp/trace_summary.py",
+      "latest",
+      "--print-markdown"
+    ],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "reveal": "always",
+    "hide": "on_success",
+    "use_new_terminal": true,
+    "allow_concurrent_runs": true
+  },
+  {
+    "label": "Nsight Graphics MCP: Stop Workflow server",
+    "command": "powershell.exe",
+    "args": [
+      "-NoProfile",
+      "-ExecutionPolicy",
+      "Bypass",
+      "-File",
+      "$ZED_WORKTREE_ROOT/scripts/ngfx_mcp/start-ngfx-mcp.ps1",
+      "-Stop"
+    ],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "reveal": "no_focus",
+    "hide": "on_success",
+    "allow_concurrent_runs": true
+  }
+]

@@ -74,7 +74,8 @@ Compile_Options :: struct {
 	include_roots:     []string,
 	include_resolver:  Include_Resolver,
 	compiler_hint_path: string,
-	allocator:         runtime.Allocator,
+	generate_debug_info: bool,
+	allocator:          runtime.Allocator,
 }
 
 Compile_Status :: enum {
@@ -125,6 +126,7 @@ API :: struct {
 	set_target_spirv:           proc "c" (rawptr, u32),
 	add_macro_definition:       proc "c" (rawptr, rawptr, c.size_t, rawptr, c.size_t),
 	set_include_callbacks:      proc "c" (rawptr, rawptr, rawptr, rawptr),
+	set_generate_debug_info:    proc "c" (rawptr),
 	compile_into_spv:           proc "c" (rawptr, cstring, c.size_t, c.int, cstring, cstring, rawptr) -> rawptr,
 	result_release:             proc "c" (rawptr),
 	result_get_status:          proc "c" (rawptr) -> c.int,
@@ -212,6 +214,10 @@ load_api :: proc(lib: dynlib.Library, api: ^API) -> bool {
 		addr, found := dynlib.symbol_address(lib, e.symbol)
 		if !found || addr == nil do return false
 		(^rawptr)(e.dst)^ = addr
+	}
+	// Optional: older shaderc builds lack debug-info support.
+	if addr, found := dynlib.symbol_address(lib, "shaderc_compile_options_set_generate_debug_info"); found && addr != nil {
+		(^rawptr)(&api.set_generate_debug_info)^ = addr
 	}
 	return true
 }
@@ -548,6 +554,9 @@ compile_spirv :: proc(opts: Compile_Options) -> Compile_Result {
 	API_VALUE.set_target_env(options, 0, env_version)
 	if opts.target.spirv_version != 0 {
 		API_VALUE.set_target_spirv(options, opts.target.spirv_version)
+	}
+	if opts.generate_debug_info && API_VALUE.set_generate_debug_info != nil {
+		API_VALUE.set_generate_debug_info(options)
 	}
 
 	add_defines(options, opts.defines)

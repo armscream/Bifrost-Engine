@@ -103,6 +103,7 @@ shaderc_compile_shader :: proc(
 	shader: Shader_Info,
 	output_abs: string,
 	compiler_path: string,
+	generate_debug_info: bool,
 ) -> (ok: bool, available: bool) {
 	if shaderc_disabled_by_env() {
 		warn_shaderc_unavailable_once()
@@ -131,8 +132,9 @@ shaderc_compile_shader :: proc(
 		include_resolver   = shader_compiler.Include_Resolver{
 			resolve = rcp_resolve_include,
 		},
-		compiler_hint_path = compiler_path,
-		allocator          = context.allocator,
+		compiler_hint_path  = compiler_path,
+		generate_debug_info = generate_debug_info,
+		allocator           = context.allocator,
 	})
 
 	switch result.status {

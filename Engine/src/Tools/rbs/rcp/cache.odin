@@ -34,12 +34,12 @@ CACHE_KEY_VERSION :: "3"
 // modification times: a content-identical file that was merely touched (git
 // checkout, Syncthing sync, backup restore) must not trigger a recompile.
 // Output existence covers a deleted or never-written artifact.
-shader_cache_check :: proc(path, output: string) -> (digest: []byte, is_current: bool) {
+shader_cache_check :: proc(path, output: string, variant := "") -> (digest: []byte, is_current: bool) {
 	digest = hash_source_with_includes(path)
 	if len(digest) == 0 do return digest, false
 	if !os.exists(output) do return digest, false
 
-	entry, ok := cache_entry_path(path, output)
+	entry, ok := cache_entry_path(path, output, variant)
 	if !ok do return digest, false
 	defer delete(entry)
 
@@ -52,7 +52,7 @@ shader_cache_check :: proc(path, output: string) -> (digest: []byte, is_current:
 
 // shader_cache_store records `digest` as the current content signature for
 // (path, output). Call only after the compile succeeded and the .spv exists.
-shader_cache_store :: proc(path, output: string, digest: []byte) {
+shader_cache_store :: proc(path, output: string, digest: []byte, variant := "") {
 	if len(digest) == 0 do return
 
 	// Several workers may race to create the directory; an existing one is
@@ -61,7 +61,7 @@ shader_cache_store :: proc(path, output: string, digest: []byte) {
 		_ = os.make_directory(CACHE_DIR)
 	}
 
-	entry, ok := cache_entry_path(path, output)
+	entry, ok := cache_entry_path(path, output, variant)
 	if !ok do return
 	defer delete(entry)
 
@@ -93,10 +93,15 @@ digest_to_hex :: proc(digest: []byte, allocator := context.allocator) -> string 
 }
 
 @(private="file")
-cache_blob_path :: proc(digest: []byte) -> (string, bool) {
+cache_blob_path :: proc(digest: []byte, variant := "") -> (string, bool) {
 	hex := digest_to_hex(digest)
 	defer delete(hex)
-	path, err := filepath.join({CACHE_DIR, "spv", CACHE_KEY_VERSION, hex}, context.allocator)
+	if variant == "" {
+		path, err := filepath.join({CACHE_DIR, "spv", CACHE_KEY_VERSION, hex}, context.allocator)
+		if err != nil do return "", false
+		return path, true
+	}
+	path, err := filepath.join({CACHE_DIR, "spv", CACHE_KEY_VERSION, variant, hex}, context.allocator)
 	if err != nil do return "", false
 	return path, true
 }
@@ -114,10 +119,10 @@ ensure_parent_directory :: proc(path: string) -> bool {
 
 // shader_cache_store_blob copies an existing .spv into the shared blob cache.
 // Failures are ignored: the blob cache is an optimisation, not correctness.
-shader_cache_store_blob :: proc(output: string, digest: []byte) {
+shader_cache_store_blob :: proc(output: string, digest: []byte, variant := "") {
 	if len(digest) == 0 do return
 
-	blob, ok := cache_blob_path(digest)
+	blob, ok := cache_blob_path(digest, variant)
 	if !ok do return
 	defer delete(blob)
 
@@ -132,10 +137,10 @@ shader_cache_store_blob :: proc(output: string, digest: []byte) {
 // shader_cache_restore copies a cached SPIR-V blob to `output` when one exists
 // for `digest`. Returns true when the output was restored and the per-output
 // entry was updated.
-shader_cache_restore :: proc(path, output: string, digest: []byte) -> bool {
+shader_cache_restore :: proc(path, output: string, digest: []byte, variant := "") -> bool {
 	if len(digest) == 0 do return false
 
-	blob, ok := cache_blob_path(digest)
+	blob, ok := cache_blob_path(digest, variant)
 	if !ok do return false
 	defer delete(blob)
 
@@ -146,14 +151,14 @@ shader_cache_restore :: proc(path, output: string, digest: []byte) -> bool {
 	if !ensure_parent_directory(output) do return false
 	if os.write_entire_file(output, data) != nil do return false
 
-	shader_cache_store(path, output, digest)
+	shader_cache_store(path, output, digest, variant)
 	return true
 }
 
 // cache_entry_path maps (source, output) to its cache file.
 @(private="file")
-cache_entry_path :: proc(path, output: string) -> (string, bool) {
-	key := fmt.aprintf("%s|%s|%s", path, output, CACHE_KEY_VERSION)
+cache_entry_path :: proc(path, output: string, variant := "") -> (string, bool) {
+	key := variant == "" ? fmt.aprintf("%s|%s|%s", path, output, CACHE_KEY_VERSION) : fmt.aprintf("%s|%s|%s|%s", path, output, CACHE_KEY_VERSION, variant)
 	defer delete(key)
 	key_hash := hash.hash_string(.Insecure_MD5, key)
 	defer delete(key_hash)

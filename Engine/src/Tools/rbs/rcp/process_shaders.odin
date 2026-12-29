@@ -134,6 +134,23 @@ Process_Status :: enum {
     Failed,   // the compiler ran but did not produce usable output
 }
 
+// shader_debug_info_enabled emits SPIR-V debug info for profiles compiled with
+// -debug (Debug/Editor) or when BF_GPU_SHADER_DEBUG_INFO overrides the default.
+// Debug info lets Nsight map shader instructions back to GLSL source.
+@(private="file")
+shader_debug_info_enabled :: proc(p: rbs.Profile) -> bool {
+    if value, ok := os.lookup_env_alloc("BF_GPU_SHADER_DEBUG_INFO", context.allocator); ok {
+        defer delete(value, context.allocator)
+        if len(value) > 0 {
+            return !(value == "0" || value == "off" || value == "false" || value == "FALSE")
+        }
+    }
+    for flag in strings.fields(p.flags, context.temp_allocator) {
+        if flag == "-debug" do return true
+    }
+    return false
+}
+
 // process_shader compiles one shader to SPIR-V under
 // `<profile.output>/<shader.output>`. The content cache (cache.odin)
 // short-circuits when the source + include digest and the .spv are both
@@ -147,13 +164,16 @@ process_shader :: proc(
     output_abs := strings.join({p.output, shader.output}, "/")
     defer delete(output_abs)
 
-    digest, is_current := shader_cache_check(shader.path, output_abs)
+    debug_info := shader_debug_info_enabled(p)
+    variant := debug_info ? "g" : ""
+
+    digest, is_current := shader_cache_check(shader.path, output_abs, variant)
     if is_current {
         delete(digest)
         return .Cached
     }
 
-    if shader_cache_restore(shader.path, output_abs, digest) {
+    if shader_cache_restore(shader.path, output_abs, digest, variant) {
         delete(digest)
         return .Cached
     }
@@ -161,7 +181,7 @@ process_shader :: proc(
     compiled := false
     switch shader.format {
     case .SPIR_V:
-        compiled = process_spirv(p, shader, output_abs, compiler)
+        compiled = process_spirv(p, shader, output_abs, compiler, debug_info)
     }
 
     if !compiled {
@@ -169,8 +189,8 @@ process_shader :: proc(
         return .Failed
     }
 
-    shader_cache_store_blob(output_abs, digest)
-    shader_cache_store(shader.path, output_abs, digest)
+    shader_cache_store_blob(output_abs, digest, variant)
+    shader_cache_store(shader.path, output_abs, digest, variant)
     delete(digest)
     return .Compiled
 }
@@ -205,6 +225,7 @@ process_spirv :: proc(
     shader: Shader_Info,
     output_abs: string,
     compiler: string,
+    debug_info: bool,
 ) -> bool {
     log_processor(.Shader, shader.path, output_abs)
 
@@ -218,11 +239,11 @@ process_spirv :: proc(
 
     os.remove(output_abs)
 
-    if ok, available := shaderc_compile_shader(shader, output_abs, compiler); available {
+    if ok, available := shaderc_compile_shader(shader, output_abs, compiler, debug_info); available {
         return ok
     }
 
-    return process_spirv_external(p, shader, output_abs, compiler)
+    return process_spirv_external(p, shader, output_abs, compiler, debug_info)
 }
 
 // process_spirv_external runs glslangValidator on the source. `-V` selects
@@ -236,6 +257,7 @@ process_spirv_external :: proc(
     shader: Shader_Info,
     output_abs: string,
     compiler: string,
+    debug_info: bool,
 ) -> bool {
     _ = p
 
@@ -277,6 +299,7 @@ process_spirv_external :: proc(
     append(&argv_buf, compiler)
     append(&argv_buf, "-V")
     append(&argv_buf, "--target-env", "vulkan1.3")
+    if debug_info do append(&argv_buf, "-g")
     append(&argv_buf, "-S", stage_flag)
     append(&argv_buf, include_arg_module)
     append(&argv_buf, include_arg_ext)
