@@ -149,12 +149,14 @@ Demo_Scope_Motion_State :: struct {
 // the scope sway and the PVS model transform consume it instead of inverting
 // the matrix twice.
 Demo_Camera_Frame :: struct {
-	valid:     bool,
-	position:  [3]f32,
-	forward:   [3]f32,
-	right:     [3]f32,
-	up:        [3]f32,
-	view_proj: [16]f32,
+	valid:      bool,
+	position:   [3]f32,
+	forward:    [3]f32,
+	right:      [3]f32,
+	up:         [3]f32,
+	view_proj:  [16]f32,
+	tan_half_x: f32,
+	tan_half_y: f32,
 }
 
 @(private = "file")
@@ -208,13 +210,11 @@ NVG_PRESET_CYCLE := [?]Demo_Nvg_Preset {
 @(private = "file")
 project_nvg_plane_mask :: proc(center: [2]f32, radius: f32, softness: f32) -> (mask: Optics.Optics_Plane_Mask, ok: bool) {
 	if !CAMERA_FRAME.valid do return {}, false
-	aspect := project_nvg_render_aspect()
 	dist := f32(0.5)
-	tan_half := f32(1.0) / max(abs(CAMERA_FRAME.view_proj[5]), 1.0e-4)
 	x_ndc := 2.0 * center[0] - 1.0
 	y_ndc := 1.0 - 2.0 * center[1]
-	off_r := x_ndc * dist * tan_half * aspect
-	off_u := y_ndc * dist * tan_half
+	off_r := x_ndc * dist * CAMERA_FRAME.tan_half_x
+	off_u := y_ndc * dist * CAMERA_FRAME.tan_half_y
 	pos := CAMERA_FRAME.position
 	fwd := CAMERA_FRAME.forward
 	rgt := CAMERA_FRAME.right
@@ -224,7 +224,7 @@ project_nvg_plane_mask :: proc(center: [2]f32, radius: f32, softness: f32) -> (m
 		pos[1] + fwd[1] * dist + rgt[1] * off_r + upv[1] * off_u,
 		pos[2] + fwd[2] * dist + rgt[2] * off_r + upv[2] * off_u,
 	}
-	half := radius * 2.0 * dist * tan_half
+	half := radius * 2.0 * dist * CAMERA_FRAME.tan_half_y
 	mask = Optics.optics_plane_mask_default()
 	mask.enabled = true
 	mask.nvg = true
@@ -688,13 +688,32 @@ project_camera_frame_update :: proc() -> bool {
 	right := mth.vec3_norm(mth.vec3_sub(right_pt, left_pt))
 	if mth.vec3_len(right) < 1e-5 do right = {1, 0, 0}
 	up := mth.vec3_norm(mth.vec3_cross(right, forward))
+
+	// Derive the projection half-extents from the unprojected screen axes at a
+	// fixed NDC depth, so they stay independent of camera pitch and yaw.
+	center_pt := mth.mat4_unproject_point(inverse, {0, 0, 0.5, 1})
+	edge_r := mth.mat4_unproject_point(inverse, {1, 0, 0.5, 1})
+	edge_u := mth.mat4_unproject_point(inverse, {0, 1, 0.5, 1})
+	center_d := mth.vec3_sub(center_pt, cam_pos)
+	depth := center_d[0] * forward[0] + center_d[1] * forward[1] + center_d[2] * forward[2]
+	right_d := mth.vec3_sub(edge_r, center_pt)
+	up_d := mth.vec3_sub(edge_u, center_pt)
+	tan_half_x := (right_d[0] * right[0] + right_d[1] * right[1] + right_d[2] * right[2]) / max(depth, 1e-4)
+	tan_half_y := (up_d[0] * up[0] + up_d[1] * up[1] + up_d[2] * up[2]) / max(depth, 1e-4)
+	if !(depth > 1e-4) || !(tan_half_x > 1e-4) || !(tan_half_y > 1e-4) ||
+	   math.is_inf(tan_half_x) || math.is_inf(tan_half_y) {
+		CAMERA_FRAME.valid = false
+		return false
+	}
 	CAMERA_FRAME = Demo_Camera_Frame{
-		valid     = true,
-		position  = cam_pos,
-		forward   = forward,
-		right     = right,
-		up        = up,
-		view_proj = view_proj_arr,
+		valid      = true,
+		position   = cam_pos,
+		forward    = forward,
+		right      = right,
+		up         = up,
+		view_proj  = view_proj_arr,
+		tan_half_x = tan_half_x,
+		tan_half_y = tan_half_y,
 	}
 	return true
 }

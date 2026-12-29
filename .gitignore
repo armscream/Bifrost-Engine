@@ -2,6 +2,8 @@ Project/bin
 Project/rbs/.rcp-cache
 Project/rune.exe
 Project/artifacts
+build
+repro_out
 .kilo
 Tests
 Bifrost Engine.code-workspace
