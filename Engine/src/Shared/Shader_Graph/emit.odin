@@ -741,13 +741,13 @@ emit_surface_helpers :: proc(out: ^strings.Builder, has_eye: bool) {
 	fmt.sbprintln(out, "}")
 	fmt.sbprintln(out, "float bf_view_distance(vec3 world) {")
 	if has_eye {
-		fmt.sbprintln(out, "    return length(world - vec3(pc.eye_xy, pc.eye_z));")
+		fmt.sbprintln(out, "    return length(world - vec3(pc.params.eye_xy, pc.params.eye_z));")
 	} else {
 		fmt.sbprintln(out, "    return 0.0;")
 	}
 	fmt.sbprintln(out, "}")
 	if has_eye {
-		fmt.sbprintln(out, "vec3 bf_camera_pos() { return vec3(pc.eye_xy, pc.eye_z); }")
+		fmt.sbprintln(out, "vec3 bf_camera_pos() { return vec3(pc.params.eye_xy, pc.params.eye_z); }")
 	} else {
 		fmt.sbprintln(out, "vec3 bf_camera_pos() { return vec3(0.0); }")
 	}
@@ -967,15 +967,17 @@ emit_terrain_prologue :: proc(
 	if lighting {
 		// FrameContextBuffer / ShadowCascadeBuffer types come from TerrainLighting.
 	}
+	fmt.sbprintln(out, "layout(buffer_reference, std430) readonly restrict buffer TerrainParamsBuffer {")
+	fmt.sbprintln(out, "    vec2 eye_xy;")
+	fmt.sbprintln(out, "    float eye_z;")
+	fmt.sbprintln(out, "    uint debug_view;")
+	fmt.sbprintln(out, "    mat4 viewProj;")
+	fmt.sbprintln(out, "    vec4 material0;")
+	fmt.sbprintln(out, "    vec4 material1;")
+	fmt.sbprintln(out, "};")
 	fmt.sbprintln(out, "layout(push_constant) uniform PushConstants {")
 	fmt.sbprintln(out, "    TerrainRootBuffer terrain;")
-	fmt.sbprintln(out, "    vec2 eye_xy;")
-	fmt.sbprintln(out, "    mat4 viewProj;")
-	fmt.sbprintln(out, "    uint vertexCount;")
-	fmt.sbprintln(out, "    float eye_z;")
-	fmt.sbprintln(out, "    uvec2 pad2;") // x = terrain debug view ordinal
-	fmt.sbprintln(out, "    vec4 material0;") // xyz base colour, w grid spacing
-	fmt.sbprintln(out, "    vec4 material1;") // x grid strength, yzw sun direction
+	fmt.sbprintln(out, "    TerrainParamsBuffer params;")
 	fmt.sbprintln(out, "} pc;")
 	// Wind/clock helpers must follow the push-constant declaration: GLSL requires
 	// `pc` to be declared before any function body reads it.
@@ -1160,7 +1162,7 @@ emit_terrain_fragment :: proc(m: ^Material, allocator := context.allocator) -> s
 	fmt.sbprintln(&out, "    vec4 bf_bounds = pc.terrain.bounds;")
 	fmt.sbprintln(&out, "    if (v_world.x < bf_bounds.x || v_world.z < bf_bounds.y || v_world.x > bf_bounds.z || v_world.z > bf_bounds.w) discard;")
 	if has_pom {
-		fmt.sbprintln(&out, "    vec2 bf_uv = bf_pom(v_uv, vec3(pc.eye_xy, pc.eye_z), v_world);")
+		fmt.sbprintln(&out, "    vec2 bf_uv = bf_pom(v_uv, vec3(pc.params.eye_xy, pc.params.eye_z), v_world);")
 		// Gradients of the un-marched world UV: the textures are sampled at the
 		// marched UV, but mip selection must follow the pixel footprint, not the
 		// per-pixel march displacement (which spikes the implicit derivatives and
@@ -1275,7 +1277,7 @@ emit_terrain_fragment :: proc(m: ^Material, allocator := context.allocator) -> s
 	// Geometry debug views for the editor viewport, matching the static
 	// Terrain.frag branch so both surfaces respond the same way. Albedo (3) and
 	// Unlit (17) keep the gridded base colour.
-	fmt.sbprintln(&out, "    uint bf_dbg = pc.pad2.x;")
+	fmt.sbprintln(&out, "    uint bf_dbg = pc.params.debug_view;")
 	fmt.sbprintln(&out, "    if (bf_dbg != 0u && bf_dbg != 19u) {")
 	fmt.sbprintln(&out, "        vec3 bf_dbg_col = bf_base;")
 	fmt.sbprintln(&out, "        if (bf_dbg == 1u) bf_dbg_col = vec3(1.0);")
@@ -1321,7 +1323,7 @@ emit_terrain_fragment :: proc(m: ^Material, allocator := context.allocator) -> s
 	fmt.sbprintln(&out, "        bf_base *= 1.0 - clamp(bf_e.normal_depth.z, 0.0, 1.0) * bf_w * 0.25;")
 	fmt.sbprintln(&out, "    }")
 
-	fmt.sbprintln(&out, "    vec3 bf_V = normalize(vec3(pc.eye_xy.x, pc.eye_xy.y, pc.eye_z) - v_world);")
+	fmt.sbprintln(&out, "    vec3 bf_V = normalize(vec3(pc.params.eye_xy.x, pc.params.eye_xy.y, pc.params.eye_z) - v_world);")
 	fmt.sbprintln(&out, "    float bf_ndv = max(dot(bf_N, bf_V), 1e-4);")
 	fmt.sbprintln(&out, "    FrameContextBuffer bf_ctx = pc.terrain.frame_global_context_buffer_addr;")
 	fmt.sbprintln(&out, "    bf_weather_surface_response(bf_ctx.data, v_world, bf_N, bf_base, bf_roughness, bf_metallic);")
@@ -1371,7 +1373,7 @@ emit_terrain_thermal_fragment :: proc(m: ^Material, allocator := context.allocat
 	fmt.sbprintln(&out, "    vec4 bf_bounds = pc.terrain.bounds;")
 	fmt.sbprintln(&out, "    if (v_world.x < bf_bounds.x || v_world.z < bf_bounds.y || v_world.x > bf_bounds.z || v_world.z > bf_bounds.w) discard;")
 	if has_pom {
-		fmt.sbprintln(&out, "    vec2 bf_uv = bf_pom(v_uv, vec3(pc.eye_xy, pc.eye_z), v_world);")
+		fmt.sbprintln(&out, "    vec2 bf_uv = bf_pom(v_uv, vec3(pc.params.eye_xy, pc.params.eye_z), v_world);")
 		fmt.sbprintln(&out, "    bf_uv_dx = dFdx(v_uv);")
 		fmt.sbprintln(&out, "    bf_uv_dy = dFdy(v_uv);")
 	} else {
@@ -1430,7 +1432,7 @@ emit_terrain_depth_fragment :: proc(m: ^Material, allocator := context.allocator
 	fmt.sbprintln(&out, "    vec4 bf_bounds = pc.terrain.bounds;")
 	fmt.sbprintln(&out, "    if (v_world.x < bf_bounds.x || v_world.z < bf_bounds.y || v_world.x > bf_bounds.z || v_world.z > bf_bounds.w) discard;")
 	if has_pom {
-		fmt.sbprintln(&out, "    vec2 bf_uv = bf_pom(v_uv, vec3(pc.eye_xy, pc.eye_z), v_world);")
+		fmt.sbprintln(&out, "    vec2 bf_uv = bf_pom(v_uv, vec3(pc.params.eye_xy, pc.params.eye_z), v_world);")
 		fmt.sbprintln(&out, "    bf_uv_dx = dFdx(v_uv);")
 		fmt.sbprintln(&out, "    bf_uv_dy = dFdy(v_uv);")
 	} else {
