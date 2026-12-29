@@ -6,7 +6,9 @@ import "core:math"
 import "core:mem"
 import mth "BF_Math"
 
-RUNTIME_TERRAIN_MATERIALIZE_MAX_CELLS :: u32(2048)
+// Match the editor's tiled authoring cap so large worlds (e.g. the 10 km
+// StressField map at 2500 cells) still get a runtime physics collider.
+RUNTIME_TERRAIN_MATERIALIZE_MAX_CELLS :: u32(4096)
 RUNTIME_TERRAIN_STATE_SERVICE_NAME :: "Core.RuntimeTerrain"
 
 @(private)

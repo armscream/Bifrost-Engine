@@ -126,6 +126,12 @@ Scheduler_Service :: struct {
 		user_data: rawptr,
 	) -> bool,
 
+	unregister_pre_frame_hook: proc(
+		service: ^Scheduler_Service,
+		hook: Scheduler_Pre_Frame_Hook,
+		user_data: rawptr,
+	) -> bool,
+
 	parallel_for: proc(
 		service: ^Scheduler_Service,
 		begin: int,

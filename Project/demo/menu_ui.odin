@@ -21,6 +21,21 @@ DEMO_SKY_TIME_MIN :: f32(0.0)
 DEMO_SKY_TIME_MAX :: f32(24.0)
 DEMO_SKY_TIME_STEP :: f32(0.05)
 DEMO_SKY_SEED_MAX_DIGITS :: 20
+DEMO_ENV_TEMP_MIN :: Core.WEATHER_THERMAL_MIN_C
+DEMO_ENV_TEMP_MAX :: Core.WEATHER_THERMAL_MAX_C
+DEMO_ENV_TEMP_STEP :: f32(0.5)
+DEMO_ENV_WIND_MIN :: f32(0.0)
+DEMO_ENV_WIND_MAX :: f32(60.0)
+DEMO_ENV_WIND_STEP :: f32(0.5)
+DEMO_ENV_PRECIP_MIN :: f32(0.0)
+DEMO_ENV_PRECIP_MAX :: f32(1.0)
+DEMO_ENV_PRECIP_STEP :: f32(0.01)
+DEMO_ENV_SEASON_NAMES := [Core.CLIMATE_SEASON_COUNT]string{
+	"Spring",
+	"Summer",
+	"Autumn",
+	"Winter",
+}
 // SDL scancodes; Core.Input_Key only lists the keys the editor binds.
 DEMO_KEY_RETURN :: u32(40)
 DEMO_KEY_BACKSPACE :: u32(42)
@@ -30,7 +45,7 @@ Demo_Menu_UI_State :: struct {
 	graphics_page:          int,
 	graphics_dropdown_open: bool,
 	graphics_dropdown:      int,
-	time_slider_drag:       bool,
+	slider_drag:            bool,
 	seed_editing:           bool,
 	seed_edit_replace:      bool,
 	seed_edit_len:          int,
@@ -74,6 +89,21 @@ Demo_Sky_State :: struct {
 }
 
 PROJECT_DEMO_SKY: Demo_Sky_State
+
+// Options-panel environment overrides. Each field is an independent driver
+// override on top of the map/seed values; the reset button clears all of them.
+Demo_Env_Overrides :: struct {
+	season_override:      bool,
+	season:               Core.Climate_Season,
+	temperature_override: bool,
+	temperature_c:        f32,
+	wind_override:        bool,
+	wind_speed:           f32,
+	precip_override:      bool,
+	precip_intensity:     f32,
+}
+
+PROJECT_DEMO_ENV: Demo_Env_Overrides
 
 DEMO_OPTIONS_ZOOM_STEP :: f32(0.5)
 DEMO_OPTIONS_FOV_MIN :: f32(30.0)
@@ -183,7 +213,7 @@ project_menu_ui_cancel_rebind :: proc "contextless" () {
 	PROJECT_MENU_UI.rebind_action = ""
 	PROJECT_MENU_UI.graphics_dropdown_open = false
 	PROJECT_MENU_UI.graphics_dropdown = -1
-	PROJECT_MENU_UI.time_slider_drag = false
+	PROJECT_MENU_UI.slider_drag = false
 	PROJECT_MENU_UI.seed_editing = false
 	PROJECT_MENU_UI.seed_edit_replace = false
 	PROJECT_MENU_UI.seed_edit_len = 0
@@ -220,13 +250,11 @@ project_ui_random_day_seed :: proc(seed: u64) -> u64 {
 	return value
 }
 
-project_ui_slider_time_value :: proc(x, x0, x1: f32) -> f32 {
-	if x1 <= x0 do return DEMO_SKY_TIME_MIN
-	t := clamp((x - x0) / (x1 - x0), 0, 1)
-	v := DEMO_SKY_TIME_MIN + t * (DEMO_SKY_TIME_MAX - DEMO_SKY_TIME_MIN)
-	v = f32(int(v / DEMO_SKY_TIME_STEP + 0.5)) * DEMO_SKY_TIME_STEP
-	if v >= DEMO_SKY_TIME_MAX do v = DEMO_SKY_TIME_MAX - DEMO_SKY_TIME_STEP
-	return v
+project_ui_slider_value :: proc(x, x0, x1, min_v, max_v, step: f32) -> f32 {
+	t := clamp((x - x0) / max(x1 - x0, 1e-4), 0, 1)
+	v := min_v + t * (max_v - min_v)
+	if step > 0 do v = f32(int(v / step + 0.5)) * step
+	return clamp(v, min_v, max_v)
 }
 
 project_ui_wrap_time_of_day :: proc(hours: f32) -> f32 {
@@ -295,6 +323,7 @@ project_ui_set_day_seed :: proc(seed: u64) {
 }
 
 project_ui_apply_sky_override :: proc() {
+	project_ui_apply_env_overrides()
 	sky := &PROJECT_DEMO_SKY
 	if !sky.override do return
 	atmo: Core.Atmosphere_Settings
@@ -303,6 +332,73 @@ project_ui_apply_sky_override :: proc() {
 	atmo.time_of_day = sky.time_of_day
 	atmo.day_seed = sky.day_seed
 	_ = Core.engine_renderer_set_atmosphere_settings(&atmo)
+}
+
+project_ui_env_has_overrides :: proc() -> bool {
+	env := &PROJECT_DEMO_ENV
+	return env.season_override || env.temperature_override ||
+		env.wind_override || env.precip_override
+}
+
+project_ui_apply_env_overrides :: proc() {
+	env := &PROJECT_DEMO_ENV
+	if env.season_override {
+		climate: Core.Climate_Settings
+		if Core.engine_renderer_climate_settings(&climate) && climate.season != env.season {
+			climate.season = env.season
+			_ = Core.engine_renderer_set_climate_settings(&climate)
+		}
+	}
+	preview: Core.Weather_Preview_Settings
+	if !Core.engine_renderer_weather_preview_settings(&preview) {
+		preview = Core.weather_preview_default()
+	}
+	preview.has_temperature_override = env.temperature_override
+	preview.temperature_c = env.temperature_c
+	preview.has_wind_override = env.wind_override
+	preview.wind_speed = env.wind_speed
+	preview.has_precip_override = env.precip_override
+	preview.precip_intensity = env.precip_intensity
+	_ = Core.engine_renderer_set_weather_preview_settings(&preview)
+}
+
+project_ui_reset_env_overrides :: proc() {
+	PROJECT_DEMO_ENV = {}
+	climate := Core.climate_settings_default()
+	_ = Core.engine_mapdb_climate_settings(&climate)
+	_ = Core.engine_renderer_set_climate_settings(&climate)
+	preview: Core.Weather_Preview_Settings
+	if !Core.engine_renderer_weather_preview_settings(&preview) {
+		preview = Core.weather_preview_default()
+	}
+	preview.has_temperature_override = false
+	preview.has_wind_override = false
+	preview.has_precip_override = false
+	_ = Core.engine_renderer_set_weather_preview_settings(&preview)
+}
+
+project_ui_set_season :: proc(season: Core.Climate_Season) {
+	PROJECT_DEMO_ENV.season_override = true
+	PROJECT_DEMO_ENV.season = season
+	project_ui_apply_env_overrides()
+}
+
+project_ui_set_temperature_override :: proc(value: f32) {
+	PROJECT_DEMO_ENV.temperature_override = true
+	PROJECT_DEMO_ENV.temperature_c = clamp(value, DEMO_ENV_TEMP_MIN, DEMO_ENV_TEMP_MAX)
+	project_ui_apply_env_overrides()
+}
+
+project_ui_set_wind_override :: proc(value: f32) {
+	PROJECT_DEMO_ENV.wind_override = true
+	PROJECT_DEMO_ENV.wind_speed = clamp(value, DEMO_ENV_WIND_MIN, DEMO_ENV_WIND_MAX)
+	project_ui_apply_env_overrides()
+}
+
+project_ui_set_precip_override :: proc(value: f32) {
+	PROJECT_DEMO_ENV.precip_override = true
+	PROJECT_DEMO_ENV.precip_intensity = clamp(value, DEMO_ENV_PRECIP_MIN, DEMO_ENV_PRECIP_MAX)
+	project_ui_apply_env_overrides()
 }
 
 project_menu_ui_handle_key :: proc(key: u32) -> bool {
@@ -501,11 +597,13 @@ project_ui_number_row :: proc(
 }
 
 @(private = "file")
-project_ui_time_slider_row :: proc(
+project_ui_slider_row :: proc(
 	layer: Core.HUD_Layer_Handle,
 	row: Demo_Menu_Rect,
 	label: string,
 	value: f32,
+	min_v, max_v, step: f32,
+	value_text: string,
 	mx, my: f32,
 	clicked: bool,
 	dragging: ^bool,
@@ -523,22 +621,77 @@ project_ui_time_slider_row :: proc(
 	if dragging^ && !down do dragging^ = false
 	if clicked && interactive && down do dragging^ = true
 	if dragging^ && down {
-		next = project_ui_slider_time_value(mx, track_x0, track_x1)
+		next = project_ui_slider_value(mx, track_x0, track_x1, min_v, max_v, step)
 		changed = next != value
 	}
 
 	track_y := row.y + (row.h - 6) * 0.5
 	project_ui_rect(layer, Demo_Menu_Rect{track_x0, track_y, track_x1 - track_x0, 6}, {0.14, 0.20, 0.30, 1.0})
-	t := clamp((project_ui_wrap_time_of_day(next) - DEMO_SKY_TIME_MIN) / (DEMO_SKY_TIME_MAX - DEMO_SKY_TIME_MIN), 0, 1)
+	t := clamp((next - min_v) / max(max_v - min_v, 1e-4), 0, 1)
 	knob_x := track_x0 + (track_x1 - track_x0) * t
 	// Always queue the fill rect: HUD widgets are reconciled by index, so a
 	// conditional item would shift the rest of the panel's z-order.
 	project_ui_rect(layer, Demo_Menu_Rect{track_x0, track_y, max(knob_x - track_x0, 0), 6}, {0.28, 0.58, 0.92, 1.0})
 	project_ui_rect(layer, Demo_Menu_Rect{knob_x - 5, row.y + (row.h - 18) * 0.5, 10, 18}, {0.80, 0.90, 1.0, 1.0})
-	value_text := fmt.tprintf("%.2f h", next)
 	value_w := project_ui_text_width(value_text, 14)
 	project_ui_text(layer, value_text, row.x + row.w - 12 - value_w, row.y + 8, 14, {0.56, 0.82, 1.0, 1.0})
 	return next, changed
+}
+
+@(private = "file")
+project_ui_time_slider_row :: proc(
+	layer: Core.HUD_Layer_Handle,
+	row: Demo_Menu_Rect,
+	label: string,
+	value: f32,
+	mx, my: f32,
+	clicked: bool,
+	dragging: ^bool,
+) -> (next: f32, changed: bool) {
+	value_text := fmt.tprintf("%.2f h", value)
+	next, changed = project_ui_slider_row(
+		layer, row, label, value, DEMO_SKY_TIME_MIN, DEMO_SKY_TIME_MAX, DEMO_SKY_TIME_STEP,
+		value_text, mx, my, clicked, dragging,
+	)
+	if changed && next >= DEMO_SKY_TIME_MAX do next = DEMO_SKY_TIME_MAX - DEMO_SKY_TIME_STEP
+	return next, changed
+}
+
+@(private = "file")
+project_ui_season_row :: proc(
+	layer: Core.HUD_Layer_Handle,
+	row: Demo_Menu_Rect,
+	value: Core.Climate_Season,
+	mx, my: f32,
+	clicked: bool,
+) -> (next: Core.Climate_Season, changed: bool) {
+	next = value
+	hovered := project_main_menu_rect_contains(row, mx, my)
+	project_ui_rect(layer, row, hovered ? [4]f32{0.11, 0.17, 0.27, 1.0} : [4]f32{0.08, 0.12, 0.19, 1.0})
+	project_ui_text(layer, "Season", row.x + 12, row.y + 7, 15, {0.90, 0.94, 0.98, 1.0})
+
+	arrow_w := f32(28)
+	value_w := f32(92)
+	total_w := arrow_w * 2 + value_w + 8
+	start_x := row.x + row.w - 12 - total_w
+	prev_rect := Demo_Menu_Rect{start_x, row.y + 3, arrow_w, row.h - 6}
+	next_rect := Demo_Menu_Rect{start_x + arrow_w + value_w + 8, row.y + 3, arrow_w, row.h - 6}
+	prev_hover := project_main_menu_rect_contains(prev_rect, mx, my)
+	next_hover := project_main_menu_rect_contains(next_rect, mx, my)
+	project_ui_draw_button(layer, prev_rect, "<", prev_hover, true, false, 12)
+	project_ui_draw_button(layer, next_rect, ">", next_hover, true, false, 12)
+
+	count := Core.CLIMATE_SEASON_COUNT
+	idx := clamp(int(value), 0, count - 1)
+	name := DEMO_ENV_SEASON_NAMES[idx]
+	name_w := project_ui_text_width(name, 15)
+	text_x := start_x + arrow_w + 4 + (value_w - name_w) * 0.5
+	project_ui_text(layer, name, text_x, row.y + 6, 15, {0.56, 0.82, 1.0, 1.0})
+	if clicked {
+		if prev_hover do return Core.Climate_Season((idx + count - 1) % count), true
+		if next_hover do return Core.Climate_Season((idx + 1) % count), true
+	}
+	return value, false
 }
 
 @(private = "file")
@@ -607,19 +760,20 @@ project_ui_draw_options_panel :: proc(
 	mx, my: f32,
 	clicked: bool,
 ) {
-	row_h := f32(32)
-	y := panel.y + 64
+	row_h := f32(28)
+	row_gap := f32(6)
+	y := panel.y + 60
 	row_w := panel.w - 48
 	row := Demo_Menu_Rect{panel.x + 24, y, row_w, row_h}
 	if project_ui_toggle_row(layer, row, "Controls Hint", PROJECT_DEMO_OPTIONS.show_controls_hint, mx, my, clicked) {
 		PROJECT_DEMO_OPTIONS.show_controls_hint = !PROJECT_DEMO_OPTIONS.show_controls_hint
 	}
-	y += row_h + 8
+	y += row_h + row_gap
 	row = Demo_Menu_Rect{panel.x + 24, y, row_w, row_h}
 	if project_ui_toggle_row(layer, row, "Health Bars", PROJECT_DEMO_OPTIONS.show_health_bars, mx, my, clicked) {
 		PROJECT_DEMO_OPTIONS.show_health_bars = !PROJECT_DEMO_OPTIONS.show_health_bars
 	}
-	y += row_h + 8
+	y += row_h + row_gap
 	row = Demo_Menu_Rect{panel.x + 24, y, row_w, row_h}
 	zoom_text := fmt.tprintf("%.1fx", PROJECT_DEMO_OPTIONS.scope_zoom)
 	if dir := project_ui_number_row(layer, row, "Scope Zoom", zoom_text, mx, my, clicked); dir != 0 {
@@ -629,7 +783,7 @@ project_ui_draw_options_panel :: proc(
 			SCOPE_ZOOM_MAX,
 		)
 	}
-	y += row_h + 8
+	y += row_h + row_gap
 	row = Demo_Menu_Rect{panel.x + 24, y, row_w, row_h}
 	fov_text := fmt.tprintf("%.0f deg", PROJECT_DEMO_OPTIONS.field_of_view)
 	if dir := project_ui_number_row(layer, row, "Field of View", fov_text, mx, my, clicked); dir != 0 {
@@ -639,23 +793,92 @@ project_ui_draw_options_panel :: proc(
 			DEMO_OPTIONS_FOV_MAX,
 		)
 	}
-	y += row_h + 8
+	y += row_h + row_gap
 	atmo := Core.atmosphere_settings_default()
 	_ = Core.engine_renderer_atmosphere_settings(&atmo)
 	row = Demo_Menu_Rect{panel.x + 24, y, row_w, row_h}
 	if next, changed := project_ui_time_slider_row(
 		layer, row, "Time of Day", atmo.time_of_day, mx, my, clicked,
-		&PROJECT_MENU_UI.time_slider_drag,
+		&PROJECT_MENU_UI.slider_drag,
 	); changed {
 		project_ui_set_time_of_day(next)
 	}
-	y += row_h + 8
+	y += row_h + row_gap
 	row = Demo_Menu_Rect{panel.x + 24, y, row_w, row_h}
 	project_ui_seed_field_row(layer, row, atmo.day_seed, mx, my, clicked)
-	y += row_h + 14
-	hint_a := "Seed 0 keeps the authored look; non-zero varies the day's weather."
-	hint_b := "The day cycles automatically; drag to set solar time."
-	hint_c := "Click the seed to type digits, Enter applies, Esc cancels."
+	y += row_h + row_gap
+
+	// Live seeded values fill the sliders until an override takes over, so the
+	// panel opens showing the current temperatures and conditions.
+	live_temp := Core.climate_normals(Core.climate_settings_default()).temp_mean_c
+	live_wind := f32(0)
+	live_precip := f32(0)
+	state: Core.Weather_Runtime_State
+	if Core.engine_renderer_weather_state(&state) {
+		live_temp = state.weather.ambient_temp_c
+		live_wind = state.weather.wind_speed
+		// Dust is a wind-lifted driver, not precipitation for the slider.
+		live_precip = state.weather.precip_type == .Dust ? 0.0 : state.weather.precip_intensity
+	}
+	season := Core.Climate_Season.Summer
+	climate: Core.Climate_Settings
+	if Core.engine_renderer_climate_settings(&climate) do season = climate.season
+	if PROJECT_DEMO_ENV.season_override do season = PROJECT_DEMO_ENV.season
+	env := &PROJECT_DEMO_ENV
+
+	row = Demo_Menu_Rect{panel.x + 24, y, row_w, row_h}
+	if next, changed := project_ui_season_row(layer, row, season, mx, my, clicked); changed {
+		project_ui_set_season(next)
+	}
+	y += row_h + row_gap
+
+	temp_value := live_temp
+	if env.temperature_override do temp_value = env.temperature_c
+	temp_text := fmt.tprintf("%.1f C", temp_value)
+	row = Demo_Menu_Rect{panel.x + 24, y, row_w, row_h}
+	if next, changed := project_ui_slider_row(
+		layer, row, "Temperature", temp_value, DEMO_ENV_TEMP_MIN, DEMO_ENV_TEMP_MAX,
+		DEMO_ENV_TEMP_STEP, temp_text, mx, my, clicked, &PROJECT_MENU_UI.slider_drag,
+	); changed {
+		project_ui_set_temperature_override(next)
+	}
+	y += row_h + row_gap
+
+	wind_value := live_wind
+	if env.wind_override do wind_value = env.wind_speed
+	wind_text := fmt.tprintf("%.1f m/s", wind_value)
+	row = Demo_Menu_Rect{panel.x + 24, y, row_w, row_h}
+	if next, changed := project_ui_slider_row(
+		layer, row, "Wind", wind_value, DEMO_ENV_WIND_MIN, DEMO_ENV_WIND_MAX,
+		DEMO_ENV_WIND_STEP, wind_text, mx, my, clicked, &PROJECT_MENU_UI.slider_drag,
+	); changed {
+		project_ui_set_wind_override(next)
+	}
+	y += row_h + row_gap
+
+	precip_value := live_precip
+	if env.precip_override do precip_value = env.precip_intensity
+	precip_text := fmt.tprintf("%.2f", precip_value)
+	row = Demo_Menu_Rect{panel.x + 24, y, row_w, row_h}
+	if next, changed := project_ui_slider_row(
+		layer, row, "Precipitation", precip_value, DEMO_ENV_PRECIP_MIN, DEMO_ENV_PRECIP_MAX,
+		DEMO_ENV_PRECIP_STEP, precip_text, mx, my, clicked, &PROJECT_MENU_UI.slider_drag,
+	); changed {
+		project_ui_set_precip_override(next)
+	}
+	y += row_h + row_gap
+
+	row = Demo_Menu_Rect{panel.x + 24, y, row_w, row_h}
+	has_overrides := project_ui_env_has_overrides()
+	reset_hover := project_main_menu_rect_contains(row, mx, my)
+	project_ui_draw_button(layer, row, "RESET WEATHER OVERRIDES", reset_hover, has_overrides, false, 13)
+	if clicked && reset_hover && has_overrides {
+		project_ui_reset_env_overrides()
+	}
+	y += row_h + 8
+
+	hint_a := "Seed 0 keeps the authored look; time cycles automatically."
+	hint_b := "Click the seed to edit it; RESET restores seeded season and weather."
 	project_ui_text(
 		layer,
 		hint_a,
@@ -668,15 +891,7 @@ project_ui_draw_options_panel :: proc(
 		layer,
 		hint_b,
 		panel.x + (panel.w - project_ui_text_width(hint_b, 12)) * 0.5,
-		y + 18,
-		12,
-		{0.62, 0.68, 0.76, 1.0},
-	)
-	project_ui_text(
-		layer,
-		hint_c,
-		panel.x + (panel.w - project_ui_text_width(hint_c, 12)) * 0.5,
-		y + 36,
+		y + 17,
 		12,
 		{0.62, 0.68, 0.76, 1.0},
 	)

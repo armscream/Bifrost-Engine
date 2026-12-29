@@ -27,7 +27,7 @@ project_demo_hud_ensure_layer :: proc() {
 	st := &PROJECT_DEMO_HUD
 	if st.layer != Core.HUD_LAYER_INVALID do return
 	if !Core.engine_hud_available() do return
-	include := [1]string{"CCdemo"}
+	include := [2]string{"CCdemo", "StressField"}
 	st.layer = Core.engine_hud_layer_register(Core.HUD_Layer_Desc{
 		name              = "CCdemo.Controls",
 		map_scope_include = include[:],
@@ -121,7 +121,7 @@ project_demo_hud_system :: proc(_raw: rawptr) {
 	st := &PROJECT_DEMO_HUD
 	if st.layer == Core.HUD_LAYER_INVALID do return
 	Core.engine_hud_clear(st.layer)
-	if !Core.engine_map_is_active("CCdemo") do return
+	if !project_demo_map_is_active() do return
 	if PROJECT_MAIN_MENU.active do return
 	if PROJECT_GAME_MENU.active do return
 

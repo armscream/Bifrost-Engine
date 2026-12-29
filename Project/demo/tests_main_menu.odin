@@ -10,6 +10,7 @@ import mth "../../Engine/src/Core/BF_Math"
 @(test)
 demo_main_menu_save_list_allows_only_demo_map :: proc(t: ^testing.T) {
 	testing.expect(t, project_main_menu_save_allowed("CCdemo"))
+	testing.expect(t, project_main_menu_save_allowed("StressField"))
 	testing.expect(t, !project_main_menu_save_allowed("terraintest"))
 	testing.expect(t, !project_main_menu_save_allowed("Ccdemo"))
 	testing.expect(t, !project_main_menu_save_allowed(""))
@@ -112,12 +113,14 @@ demo_sky_panel_helpers_parse_seed_and_map_slider :: proc(t: ^testing.T) {
 	testing.expect(t, next != 0)
 	testing.expect(t, project_ui_next_day_seed(next) != next)
 
-	left := project_ui_slider_time_value(150, 150, 450)
+	left := project_ui_slider_value(150, 150, 450, DEMO_SKY_TIME_MIN, DEMO_SKY_TIME_MAX, DEMO_SKY_TIME_STEP)
 	testing.expect(t, abs(left) < 0.001)
-	mid := project_ui_slider_time_value(300, 150, 450)
+	mid := project_ui_slider_value(300, 150, 450, DEMO_SKY_TIME_MIN, DEMO_SKY_TIME_MAX, DEMO_SKY_TIME_STEP)
 	testing.expect(t, abs(mid - 12.0) < 0.001)
-	edge := project_ui_slider_time_value(450, 150, 450)
-	testing.expect(t, abs(edge - 23.95) < 0.001)
+	edge := project_ui_slider_value(450, 150, 450, DEMO_SKY_TIME_MIN, DEMO_SKY_TIME_MAX, DEMO_SKY_TIME_STEP)
+	testing.expect(t, abs(edge - 24.0) < 0.001)
+	temp := project_ui_slider_value(300, 150, 450, DEMO_ENV_TEMP_MIN, DEMO_ENV_TEMP_MAX, DEMO_ENV_TEMP_STEP)
+	testing.expect(t, abs(temp - (DEMO_ENV_TEMP_MIN + (DEMO_ENV_TEMP_MAX - DEMO_ENV_TEMP_MIN) * 0.5)) < 0.5)
 	testing.expect_value(t, project_ui_wrap_time_of_day(24.0), f32(0))
 	testing.expect_value(t, project_ui_wrap_time_of_day(-1.0), f32(23))
 }

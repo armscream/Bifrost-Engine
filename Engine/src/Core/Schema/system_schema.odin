@@ -177,7 +177,7 @@ system_schema_register_builtins :: proc(registry: ^System_Schema_Registry) {
 		required_components = []string{"transform", "character_mover", "character_move_intent"},
 		stage = .Update,
 		domain = .Game,
-		map_scope_include = []string{"CCdemo"},
+		map_scope_include = []string{"CCdemo", "StressField"},
 		runtime_system = "BF_ECS.CharacterMovement",
 		fields = []Core.Component_Field_Desc {
 			Core.component_field_f32("speed_scale", "Speed Scale", 1.0, 0, 10, 0.05),
@@ -192,7 +192,7 @@ system_schema_register_builtins :: proc(registry: ^System_Schema_Registry) {
 		required_components = []string{"transform"},
 		stage = .PostUpdate,
 		domain = .Game,
-		map_scope_include = []string{"CCdemo"},
+		map_scope_include = []string{"CCdemo", "StressField"},
 		runtime_system = "BF_ECS.CameraRig",
 		fields = []Core.Component_Field_Desc {},
 	})
@@ -205,7 +205,7 @@ system_schema_register_builtins :: proc(registry: ^System_Schema_Registry) {
 		required_components = []string{"transform", "character_mover", "character_move_intent"},
 		stage = .PreUpdate,
 		domain = .Game,
-		map_scope_include = []string{"CCdemo"},
+		map_scope_include = []string{"CCdemo", "StressField"},
 		runtime_system = "Project.AIWander",
 		fields = []Core.Component_Field_Desc {
 			Core.component_field_f32("radius", "Wander Radius", 10.0, 0.5, 500, 0.5),
@@ -225,7 +225,7 @@ system_schema_register_builtins :: proc(registry: ^System_Schema_Registry) {
 		required_components = []string{"transform"},
 		stage = .Update,
 		domain = .Game,
-		map_scope_include = []string{"CCdemo"},
+		map_scope_include = []string{"CCdemo", "StressField"},
 		runtime_system = "BF_ECS.EntitySpawner",
 		fields = []Core.Component_Field_Desc {
 			Core.component_field_string("target_archetype", "Target Archetype", .String, Core.SPAWNER_DEFAULT_TARGET_ARCHETYPE),
@@ -501,6 +501,65 @@ archetype_register_human_character :: proc(registry: ^Archetype_Registry) {
 	})
 }
 
+// archetype_register_ai_character registers the wanderer used by stress maps:
+// the shared character body components without player cameras, driven by the
+// ai_wander system.
+archetype_register_ai_character :: proc(registry: ^Archetype_Registry) {
+	if registry == nil || !registry.initialized do return
+
+	transform_fields := []Core.Component_Field_Value {
+		fv("position", Core.component_value_vec3({0, 0, 0})),
+		fv("rotation", Core.component_value_quat(quaternion(w = 1, x = 0, y = 0, z = 0))),
+		fv("scale", Core.component_value_vec3({1, 1, 1})),
+	}
+	render_fields := []Core.Component_Field_Value {
+		fv("model", Core.component_value_asset("models/Mesh.bmodel", .Model)),
+		fv("flags", Core.component_value_i32(23)),
+	}
+	mover_fields := []Core.Component_Field_Value {
+		fv("capsule_radius", Core.component_value_f32(0.35)),
+		fv("capsule_half_height", Core.component_value_f32(0.9)),
+		fv("move_speed", Core.component_value_f32(5.0)),
+		fv("turn_speed", Core.component_value_f32(18.0)),
+		fv("gravity_scale", Core.component_value_f32(1.0)),
+		fv("jump_speed", Core.component_value_f32(6.0)),
+		fv("step_height", Core.component_value_f32(0.35)),
+		fv("slope_limit", Core.component_value_f32(0.785398)),
+		fv("ground_snap", Core.component_value_f32(0.2)),
+		fv("orientation_mode", Core.component_value_i32(0)),
+	}
+	intent_fields := []Core.Component_Field_Value {
+		fv("move_dir", Core.component_value_vec3({0, 0, 0})),
+		fv("jump", Core.component_value_bool(false)),
+		fv("look_yaw", Core.component_value_f32(0)),
+		fv("look_pitch", Core.component_value_f32(0)),
+	}
+
+	archetype_register(registry, Archetype_Desc{
+		key = "ai-character",
+		display_name = "AI Character",
+		components = []Archetype_Component {
+			{type_key = "transform", fields = transform_fields},
+			{type_key = "render_model", fields = render_fields},
+			{type_key = "character_mover", fields = mover_fields},
+			{type_key = "character_move_intent", fields = intent_fields},
+		},
+		systems = []Archetype_System {
+			{type_key = "character_movement", enabled = true, config = []Core.Component_Field_Value {
+				fv("speed_scale", Core.component_value_f32(1.0)),
+			}},
+			{type_key = "ai_wander", enabled = true, config = []Core.Component_Field_Value {
+				fv("radius", Core.component_value_f32(24.0)),
+				fv("speed", Core.component_value_f32(0.55)),
+				fv("idle_min", Core.component_value_f32(1.5)),
+				fv("idle_max", Core.component_value_f32(4.5)),
+				fv("arrival_radius", Core.component_value_f32(0.5)),
+				fv("seed", Core.component_value_i32(0)),
+			}},
+		},
+	})
+}
+
 archetype_register_entity_spawn :: proc(registry: ^Archetype_Registry) {
 if registry == nil || !registry.initialized do return
 
@@ -557,6 +616,7 @@ schema_registry_init :: proc(
 	component_schema_register_builtins(&registry.components)
 	system_schema_register_builtins(&registry.systems)
 	archetype_register_human_character(&registry.archetypes)
+	archetype_register_ai_character(&registry.archetypes)
 	archetype_register_entity_spawn(&registry.archetypes)
 	registry.initialized = true
 	return true

@@ -85,7 +85,7 @@ PROJECT_MAIN_MENU := Demo_Main_Menu_State{
 }
 
 project_main_menu_save_allowed :: proc(name: string) -> bool {
-	return name == DEMO_MAP_NAME
+	return name == DEMO_MAP_NAME || name == DEMO_STRESS_MAP_NAME
 }
 
 project_main_menu_rect_contains :: proc(rect: Demo_Menu_Rect, x, y: f32) -> bool {

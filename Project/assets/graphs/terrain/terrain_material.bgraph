@@ -1,4 +1,4 @@
-graph version=1 kind="Terrain Material" zoom=0.83106184 pan=78.0893,-50.841377 grid=1 grid_size=20 grid_major=4 snap=0
+graph version=1 kind="Terrain Material" zoom=1.5587627 pan=111.329704,-68.20298 grid=1 grid_size=20 grid_major=4 snap=0
 meta key="atlas" value="1"
 meta key="virtual" value="1"
 kind name="Terrain Material" description="Terrain material dataflow" execution=0 allowed=""

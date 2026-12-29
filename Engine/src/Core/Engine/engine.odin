@@ -28,8 +28,26 @@ Rollback_Op :: struct {
 GLOBAL_APP_INTERFACE: ^Core.Engine_App_Interface
 
 
+// Points NVIDIA's shader disk cache at the executable's shader_cache
+// directory. The default per-app cache lives in the user profile; a stale or
+// corrupt entry there makes the driver's background compiler thread crash
+// while parsing cached shader data. Must run before any graphics library loads.
+@(private)
+configure_driver_shader_cache :: proc() {
+	if _, has := os.lookup_env_alloc("__GL_SHADER_DISK_CACHE_PATH", context.temp_allocator); has do return
+	exe_dir, err := os.get_executable_directory(context.temp_allocator)
+	if err != nil || exe_dir == "" do return
+	path, join_err := os.join_path({exe_dir, "shader_cache", "nvidia"}, context.temp_allocator)
+	if join_err != nil do return
+	_ = os.make_directory_all(path)
+	if set_err := os.set_env("__GL_SHADER_DISK_CACHE_PATH", path); set_err == nil {
+		log.infof("[Engine] NVIDIA driver shader cache: %s", path)
+	}
+}
+
 init :: proc(app: ^Core.Engine_App_Interface, run_editor: bool) -> bool {
 	context.logger = log.create_console_logger()
+	configure_driver_shader_cache()
 	Project_IO.inject_default_project_settings()
 
 	engine_state_init(context.allocator)

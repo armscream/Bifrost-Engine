@@ -229,7 +229,7 @@ project_demo_map_apply_spawner_runtime :: proc(for_client: bool) {
 
 project_demo_map_prepare :: proc() {
 	st := &PROJECT_DEMO_MAP
-	if !Core.engine_map_is_active(DEMO_MAP_NAME) do return
+	if !project_demo_map_is_active() do return
 	map_id := Core.engine_active_map_id()
 	if map_id != 0 && st.prepared_map_id == map_id do return
 	st.prepared_map_id = map_id

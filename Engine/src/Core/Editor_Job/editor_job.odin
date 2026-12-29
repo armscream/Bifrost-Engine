@@ -137,8 +137,17 @@ editor_job_destroy :: proc(job: ^Editor_Job) {
 		sync.atomic_store(&job.cancel, true)
 	}
 	editor_job_reap(job)
-	if job.service != nil && job.handle != Core.EXTERNAL_NODE_HANDLE_INVALID {
-		job.service.external_destroy(job.service, job.handle)
+	if job.service != nil {
+		// The pre-frame hook stores `job` as user data; leaving it registered
+		// after the owner frees the struct fires callbacks into freed memory.
+		if job.service.unregister_pre_frame_hook != nil {
+			_ = job.service.unregister_pre_frame_hook(
+				job.service, editor_job_pre_frame, rawptr(job),
+			)
+		}
+		if job.handle != Core.EXTERNAL_NODE_HANDLE_INVALID {
+			job.service.external_destroy(job.service, job.handle)
+		}
 	}
 	job.service = nil
 	job.system_name = nil

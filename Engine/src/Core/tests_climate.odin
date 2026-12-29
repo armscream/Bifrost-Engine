@@ -1099,6 +1099,32 @@ weather_preview_apply_and_time_helpers :: proc(t: ^testing.T) {
 		"preview dust derives the ochre tint",
 	)
 
+	// Independent driver overrides leave the rest of the seeded day intact.
+	driver_preview := weather_preview_default()
+	driver_preview.has_temperature_override = true
+	driver_preview.temperature_c = 4.0
+	driver_preview.has_wind_override = true
+	driver_preview.wind_speed = 12.0
+	driver_preview.has_precip_override = true
+	driver_preview.precip_intensity = 0.5
+	dry := base
+	dry.precip_type = .None
+	dry.precip_intensity = 0.0
+	dry.rain_intensity = 0.0
+	dry.snow_intensity = 0.0
+	dry.hail_intensity = 0.0
+	driven := weather_preview_apply(climate, dry, driver_preview)
+	testing.expect(t, math.abs(driven.ambient_temp_c - 4.0) < 1e-5)
+	testing.expect(t, math.abs(driven.wind_speed - 12.0) < 1e-5)
+	testing.expect(t, driven.wind_chill_c < driven.ambient_temp_c)
+	testing.expect_value(t, driven.precip_type, Precip_Type.Rain)
+	testing.expect(t, math.abs(driven.rain_intensity - 0.5) < 1e-5)
+	testing.expect_value(t, driven.overcast, base.overcast)
+	driver_preview.temperature_c = -5.0
+	frozen := weather_preview_apply(climate, dry, driver_preview)
+	testing.expect_value(t, frozen.precip_type, Precip_Type.Snow)
+	testing.expect(t, math.abs(frozen.snow_intensity - 0.5) < 1e-5)
+
 	testing.expect_value(t, weather_next_day_seed(0), u64(1))
 	testing.expect_value(t, weather_next_day_seed(41), u64(42))
 	testing.expect_value(t, weather_next_day_seed(~u64(0)), u64(1))

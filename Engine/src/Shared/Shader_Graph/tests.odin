@@ -87,7 +87,7 @@ test_emit_terrain_fragment_lighting_and_wind :: proc(t: ^testing.T) {
 	testing.expect(t, time_at > pc_at, "bf_time must follow the push-constant block")
 	// Ground snow/wetness response must run before lighting so it tunes albedo
 	// and roughness for both the graph material and the prototype surface.
-	weather_at := strings.index(glsl, "bf_weather_surface_response(bf_ctx.data, v_world, bf_N, bf_base, bf_roughness, bf_metallic)")
+	weather_at := strings.index(glsl, "float bf_water = bf_weather_surface_response(bf_ctx.data, v_world, bf_N, bf_base, bf_roughness, bf_metallic)")
 	direct_at := strings.index(glsl, "bf_terrain_direct(bf_ctx")
 	testing.expect(t, weather_at > pc_at, "bf_weather_surface_response must follow the push-constant block")
 	testing.expect(t, weather_at >= 0 && direct_at > weather_at, "weather response must precede direct lighting")

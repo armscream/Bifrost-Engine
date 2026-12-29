@@ -123,7 +123,7 @@ project_demo_animation_present_transform :: proc(
 project_demo_animation_tick :: proc() {
 	st := &PROJECT_DEMO_ANIMATION
 	if !st.initialized do return
-	if !Core.engine_map_is_active(DEMO_MAP_NAME) {
+	if !project_demo_map_is_active() {
 		project_demo_animation_prune(st)
 		return
 	}

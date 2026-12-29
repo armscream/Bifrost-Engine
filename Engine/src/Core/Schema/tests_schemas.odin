@@ -77,9 +77,10 @@ schema_registry_registers_builtins_and_archetype :: proc(t: ^testing.T) {
 	if movement != nil {
 		testing.expect_value(t, len(movement.required_components), 3)
 		testing.expect_value(t, movement.default_enabled, true)
-		testing.expect_value(t, len(movement.map_scope_include), 1)
-		if len(movement.map_scope_include) == 1 {
+		testing.expect_value(t, len(movement.map_scope_include), 2)
+		if len(movement.map_scope_include) == 2 {
 			testing.expect_value(t, movement.map_scope_include[0], "CCdemo")
+			testing.expect_value(t, movement.map_scope_include[1], "StressField")
 		}
 	}
 
@@ -100,6 +101,25 @@ schema_registry_registers_builtins_and_archetype :: proc(t: ^testing.T) {
 	testing.expect_value(t, camera_count, 2)
 	testing.expect(t, has_arm)
 	testing.expect_value(t, len(archetype.systems), 3)
+
+	ai_archetype := archetype_find(&registry.archetypes, "ai-character")
+	if ai_archetype == nil {
+		testing.fail(t)
+		return
+	}
+	ai_has_mover := false
+	ai_has_move := false
+	ai_has_wander := false
+	for c in ai_archetype.components {
+		if c.type_key == "character_mover" do ai_has_mover = true
+	}
+	for sys in ai_archetype.systems {
+		if sys.type_key == "character_movement" do ai_has_move = true
+		if sys.type_key == "ai_wander" && sys.enabled do ai_has_wander = true
+	}
+	testing.expect(t, ai_has_mover, "ai-character carries character_mover")
+	testing.expect(t, ai_has_move, "ai-character carries character_movement")
+	testing.expect(t, ai_has_wander, "ai-character carries ai_wander")
 
 	spawn_archetype := archetype_find(&registry.archetypes, "entity-spawn")
 	if spawn_archetype == nil {

@@ -10,6 +10,20 @@ import Core "../../Engine/src/Core"
 import mth "../../Engine/src/Core/BF_Math"
 
 DEMO_MAP_NAME :: "CCdemo"
+DEMO_STRESS_MAP_NAME :: "StressField"
+
+project_demo_stress_map_active :: proc() -> bool {
+	return Core.engine_map_is_active(DEMO_STRESS_MAP_NAME)
+}
+
+project_demo_map_is_active :: proc() -> bool {
+	return Core.engine_map_is_active(DEMO_MAP_NAME) || project_demo_stress_map_active()
+}
+
+project_demo_active_map_name :: proc() -> string {
+	if project_demo_stress_map_active() do return DEMO_STRESS_MAP_NAME
+	return DEMO_MAP_NAME
+}
 
 // Latest raw keyboard scancode seen by the PreUpdate player system this frame.
 // The HUD menus read it in PreRender for Escape handling and key rebinding.
@@ -27,7 +41,7 @@ project_demo_controls_allowed :: proc() -> bool {
 	if PROJECT_MAIN_MENU.active do return false
 	if PROJECT_GAME_MENU.active do return false
 	if PROJECT_DEMO_MAP.travel_in_flight do return false
-	if !Core.engine_map_is_active(DEMO_MAP_NAME) do return false
+	if !project_demo_map_is_active() do return false
 	return PROJECT_DEMO_CONTROL.possessed != Core.ENTITY_HANDLE_INVALID
 }
 
@@ -108,7 +122,7 @@ project_demo_try_acquire :: proc() -> bool {
 	if PROJECT_MAIN_MENU.active do return false
 	if PROJECT_GAME_MENU.active do return false
 	if PROJECT_DEMO_MAP.travel_in_flight do return false
-	if !Core.engine_map_is_active(DEMO_MAP_NAME) do return false
+	if !project_demo_map_is_active() do return false
 	st := &PROJECT_DEMO_CONTROL
 	controller := Core.engine_controller_local()
 	entity: Core.Entity_Handle
@@ -260,7 +274,7 @@ project_demo_control_tick :: proc() {
 	if st.possessed != Core.ENTITY_HANDLE_INVALID {
 		if !Core.engine_ecs_entity_is_alive(st.possessed) ||
 		   !Core.engine_controller_is_possessing(controller, st.possessed) ||
-		   !Core.engine_map_is_active(DEMO_MAP_NAME) {
+		   !project_demo_map_is_active() {
 			project_demo_release_possession()
 		}
 	}
@@ -271,6 +285,9 @@ project_demo_control_tick :: proc() {
 		}
 		if Core.engine_input_action_triggered(DEMO_INPUT_PLAYER, "Map.TravelTerrainTest") {
 			_ = project_demo_map_travel("terraintest")
+		}
+		if Core.engine_input_action_triggered(DEMO_INPUT_PLAYER, "Map.TravelStress") {
+			_ = project_demo_map_travel(DEMO_STRESS_MAP_NAME)
 		}
 	}
 

@@ -141,7 +141,7 @@ project_demo_session_host_config :: proc() -> Core.Session_Config {
 	config.mode = .Listen_Server
 	config.host = DEMO_SESSION_HOST_ADDRESS
 	if len(config.server_name) == 0 do config.server_name = DEMO_SESSION_HOST_NAME
-	config.map_key = DEMO_MAP_NAME
+	config.map_key = project_demo_active_map_name()
 	config.local_only = false
 	return config
 }
@@ -225,7 +225,7 @@ project_demo_session_request_host :: proc() {
 	if !st.initialized || st.role != .None || st.pending_host do return
 	st.error = .None
 	project_demo_session_close_join_ui()
-	if Core.engine_map_is_active(DEMO_MAP_NAME) {
+	if project_demo_map_is_active() {
 		PROJECT_MAIN_MENU.active = false
 		PROJECT_MAIN_MENU.loading = false
 		PROJECT_MAIN_MENU.load_error = false
@@ -365,7 +365,10 @@ project_demo_session_host_sync_day_seed :: proc() {
 @(private = "file")
 project_demo_session_tick_day_clock :: proc() {
 	if PROJECT_MAIN_MENU.active || PROJECT_GAME_MENU.active do return
-	if !Core.engine_map_is_active(DEMO_MAP_NAME) do return
+	if !project_demo_map_is_active() do return
+	// The stress field keeps its authored mid-day storm; letting the day clock
+	// advance would drift the seeded weather away from the map defaults.
+	if project_demo_stress_map_active() do return
 	dt := PROJECT_DEMO_FRAME_DT
 	if !(dt > 0.0) do return
 	atmo: Core.Atmosphere_Settings
@@ -975,7 +978,7 @@ project_demo_session_host_view_sync :: proc() {
 project_demo_session_start_host :: proc() {
 	st := &PROJECT_DEMO_SESSION
 	if st == nil || !st.initialized || st.role != .None do return
-	if Core.engine_map_is_active(DEMO_MAP_NAME) {
+	if project_demo_map_is_active() {
 		project_demo_map_prepare()
 	}
 	if !project_demo_session_install_hooks() {
@@ -996,7 +999,7 @@ project_demo_session_start_host :: proc() {
 	}
 	project_demo_session_host_clear_static_replication()
 	project_demo_session_host_view_sync()
-	log.infof("[Demo] hosting %s on %s:%d", DEMO_MAP_NAME, config.host, int(config.port))
+	log.infof("[Demo] hosting %s on %s:%d", project_demo_active_map_name(), config.host, int(config.port))
 }
 
 @(private = "file")
@@ -1227,7 +1230,7 @@ project_demo_session_tick :: proc() {
 		project_demo_session_close_join_ui()
 		if PROJECT_MAIN_MENU.page == .Join do PROJECT_MAIN_MENU.page = .Main
 	}
-	if st.pending_host && Core.engine_map_is_active(DEMO_MAP_NAME) {
+	if st.pending_host && project_demo_map_is_active() {
 		st.pending_host = false
 		project_demo_session_start_host()
 	}

@@ -13,12 +13,13 @@ import Core ".."
 Job_Test_State :: struct {
 	hook:      Core.Scheduler_Pre_Frame_Hook,
 	hook_user: rawptr,
-	created:   int,
-	waits:     int,
-	signals:   int,
-	resets:    int,
-	destroyed: int,
-	signaled:  bool,
+	created:     int,
+	waits:       int,
+	signals:     int,
+	resets:      int,
+	destroyed:   int,
+	unregisters: int,
+	signaled:    bool,
 }
 
 job_test_create :: proc(service: ^Core.Scheduler_Service) -> Core.External_Node_Handle {
@@ -70,6 +71,19 @@ job_test_register_hook :: proc(
 	return true
 }
 
+job_test_unregister_hook :: proc(
+	service: ^Core.Scheduler_Service,
+	hook: Core.Scheduler_Pre_Frame_Hook,
+	user_data: rawptr,
+) -> bool {
+	st := cast(^Job_Test_State)service.instance
+	if st.hook != hook || st.hook_user != user_data do return false
+	st.hook = nil
+	st.hook_user = nil
+	st.unregisters += 1
+	return true
+}
+
 @(private)
 job_test_service :: proc(state: ^Job_Test_State) -> Core.Scheduler_Service {
 	return Core.Scheduler_Service {
@@ -80,6 +94,7 @@ job_test_service :: proc(state: ^Job_Test_State) -> Core.Scheduler_Service {
 		external_reset                = job_test_reset,
 		external_wait_for_system_name = job_test_wait,
 		register_pre_frame_hook       = job_test_register_hook,
+		unregister_pre_frame_hook     = job_test_unregister_hook,
 	}
 }
 
@@ -183,6 +198,21 @@ test_editor_job_cancel_reaches_worker :: proc(t: ^testing.T) {
 	testing.expect(t, editor_job_cancelled(&job), "cancel flag is visible")
 	testing.expect(t, job_test_wait_done(&job), "cancelled job exits")
 	testing.expect(t, editor_job_consume(&job), "consume after cancel")
+}
+
+@(test)
+test_editor_job_destroy_unregisters_hook :: proc(t: ^testing.T) {
+	state: Job_Test_State
+	service := job_test_service(&state)
+
+	job: Editor_Job
+	testing.expect(t, editor_job_init(&job, &service, "Test.Consumer"), "init succeeds")
+	testing.expect(t, state.hook != nil, "hook registered on init")
+
+	editor_job_destroy(&job)
+	testing.expect_value(t, state.unregisters, 1)
+	testing.expect(t, state.hook == nil, "hook unregistered on destroy")
+	testing.expect_value(t, state.destroyed, 1)
 }
 
 @(test)

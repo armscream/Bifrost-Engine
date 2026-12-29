@@ -45,6 +45,7 @@ DEMO_INPUT_DEFAULT_BINDINGS := [?]Demo_Input_Binding {
 	{"Player.NVGFocusUp", u32(Core.Input_Key.Period), false},
 	{"Map.TravelCCdemo", u32(Core.Input_Key.F5), true},
 	{"Map.TravelTerrainTest", u32(Core.Input_Key.F6), true},
+	{"Map.TravelStress", u32(Core.Input_Key.F7), true},
 }
 
 DEMO_INPUT_BINDABLE_ACTIONS :: []string {
@@ -69,6 +70,7 @@ DEMO_INPUT_BINDABLE_ACTIONS :: []string {
 	"Player.NVGFocusUp",
 	"Map.TravelCCdemo",
 	"Map.TravelTerrainTest",
+	"Map.TravelStress",
 }
 
 Demo_Input_State :: struct {
@@ -139,6 +141,7 @@ project_demo_input_init :: proc() {
 	demo_input_register_action("Camera.Look", .Vec2)
 	demo_input_register_action("Map.TravelCCdemo", .Bool)
 	demo_input_register_action("Map.TravelTerrainTest", .Bool)
+	demo_input_register_action("Map.TravelStress", .Bool)
 
 	ctx := Core.engine_input_context_register(Core.Input_Context_Desc{
 		name     = DEMO_INPUT_CONTEXT_NAME,
@@ -278,6 +281,7 @@ project_demo_input_action_label :: proc(action: string) -> string {
 	case "Player.NVGFocusUp": return "Focus Up"
 	case "Map.TravelCCdemo": return "Travel: CCdemo"
 	case "Map.TravelTerrainTest": return "Travel: Terrain Test"
+	case "Map.TravelStress": return "Travel: Stress Field"
 	}
 	return action
 }

@@ -82,6 +82,12 @@ on_init :: proc() {
 		_ = Core.engine_register_system_dependency("Project.PlayerInput", "ECS.EntitySystemsPre")
 		_ = Core.engine_register_system_dependency("BF_Agent.NavUpdate", "ECS.EntitySystemsPre")
 		when !Core.RUN_HEADLESS {
+			// These systems all queue HUD layers and share menu state; BF_DAG runs
+			// same-stage systems with disjoint masks concurrently, so keep them in
+			// one ordered chain ahead of the UI frame.
+			_ = Core.engine_register_system_dependency("Project.DemoHUD", "Project.MainMenu")
+			_ = Core.engine_register_system_dependency("Project.MainMenu", "Project.GameMenu")
+			_ = Core.engine_register_system_dependency("Project.DemoAnimation", "BF_UI.Frame")
 			_ = Core.engine_register_system_dependency("Project.DemoHUD", "BF_UI.Frame")
 			_ = Core.engine_register_system_dependency("Project.MainMenu", "BF_UI.Frame")
 			_ = Core.engine_register_system_dependency("Project.GameMenu", "BF_UI.Frame")

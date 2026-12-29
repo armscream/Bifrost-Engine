@@ -2329,6 +2329,10 @@ pre_build :: proc(ctx: rbs.Context, profile: rbs.Profile) {
 			pre_build_bmap_baker(ctx, profile)
 		case "texture_baker":
 			pre_build_texture_baker(ctx, profile)
+		case "stress_map_gen":
+			pre_build_stress_map_gen(ctx, profile)
+		case "foliage_bake":
+			pre_build_foliage_bake(ctx, profile)
 		case:
 			pre_build_asset_converter(ctx, profile)
 		}
@@ -2378,6 +2382,32 @@ pre_build_bmap_baker :: proc(ctx: rbs.Context, profile: rbs.Profile) {
 pre_build_texture_baker :: proc(ctx: rbs.Context, profile: rbs.Profile) {
 	_ = ctx
 	build_texture_baker(profile)
+}
+
+
+// ============================================================================
+// STRESS MAP GEN PRE-BUILD
+// ============================================================================
+//
+// Builds Engine/src/Tools/stress_map_gen (offline StressField map + PCG graph
+// generator). See Project/rbs/stress_map_gen_build.odin.
+//
+pre_build_stress_map_gen :: proc(ctx: rbs.Context, profile: rbs.Profile) {
+	_ = ctx
+	build_stress_map_gen(profile)
+}
+
+
+// ============================================================================
+// FOLIAGE BAKE PRE-BUILD
+// ============================================================================
+//
+// Builds Engine/src/Tools/foliage_bake (offline .bspecies -> .bmodel/.bvar
+// baker). See Project/rbs/foliage_bake_build.odin.
+//
+pre_build_foliage_bake :: proc(ctx: rbs.Context, profile: rbs.Profile) {
+	_ = ctx
+	build_foliage_bake(profile)
 }
 
 
@@ -2607,6 +2637,50 @@ main :: proc() {
 			flags = "-vet -debug",
 			mode = .Executable,
 			name = "texture_baker",
+			output = ASSET_CONVERTER_OUTPUT_PATH,
+			arch = ODIN_ARCH,
+			os = ODIN_OS,
+		},
+	)
+
+	// ========================================================================
+	// STRESS_MAP_GEN profile (Engine/src/Tools/stress_map_gen)
+	// ========================================================================
+	//
+	// Offline StressField map + editable PCG graph generator. Output lands in
+	// ../bin/Tools. Run `rune build STRESS_MAP_GEN`, then
+	// `stress_map_gen.exe` from the repo root after `foliage_bake bake-combined`.
+	//
+	rbs.add_profile(
+		&ctx,
+		"STRESS_MAP_GEN",
+		{
+			entry = STRESS_MAP_GEN_PACKAGE,
+			flags = "-vet -vet-packages:main -debug",
+			mode = .Executable,
+			name = "stress_map_gen",
+			output = ASSET_CONVERTER_OUTPUT_PATH,
+			arch = ODIN_ARCH,
+			os = ODIN_OS,
+		},
+	)
+
+	// ========================================================================
+	// FOLIAGE_BAKE profile (Engine/src/Tools/foliage_bake)
+	// ========================================================================
+	//
+	// Offline .bspecies -> .bmodel/.bvar foliage baker. Output lands in
+	// ../bin/Tools. Run `rune build FOLIAGE_BAKE`, then
+	// `foliage_bake.exe bake-combined Project/import Project/assets/foliage/species/*.bspecies`.
+	//
+	rbs.add_profile(
+		&ctx,
+		"FOLIAGE_BAKE",
+		{
+			entry = FOLIAGE_BAKE_PACKAGE,
+			flags = "-vet -vet-packages:main -debug",
+			mode = .Executable,
+			name = "foliage_bake",
 			output = ASSET_CONVERTER_OUTPUT_PATH,
 			arch = ODIN_ARCH,
 			os = ODIN_OS,

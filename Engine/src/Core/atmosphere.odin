@@ -944,6 +944,8 @@ Weather_Overrides :: struct {
 	precip_type:          Precip_Type,
 	has_precip_intensity: bool,
 	precip_intensity:     f32,
+	has_temperature:      bool,
+	temperature_c:        f32,
 }
 
 // weather_apply_overrides forces the drivers in ov onto weather and rebuilds
@@ -964,6 +966,13 @@ weather_apply_overrides :: proc(weather: ^Day_Weather, ov: Weather_Overrides) {
 	if ov.has_humidity {
 		weather.humidity = clamp(ov.humidity, 0.0, 1.0)
 		weather.dew_point_c = weather_dew_point_c(weather.ambient_temp_c, weather.humidity)
+	}
+
+	if ov.has_temperature {
+		weather.ambient_temp_c = clamp(ov.temperature_c, WEATHER_THERMAL_MIN_C, WEATHER_THERMAL_MAX_C)
+		weather.wind_temp_c = weather.ambient_temp_c
+		weather.dew_point_c = weather_dew_point_c(weather.ambient_temp_c, weather.humidity)
+		weather.wind_chill_c = weather_wind_chill_c(weather.ambient_temp_c, weather.wind_speed)
 	}
 
 	dust_override := clamp(ov.dust, 0.0, 1.0)
@@ -992,6 +1001,13 @@ weather_apply_overrides :: proc(weather: ^Day_Weather, ov: Weather_Overrides) {
 		weather.precip_type = ov.precip_type
 	}
 	if type_forced || intensity_forced || phase_override {
+		// An intensity-only override needs a phase when the seeded day is dry;
+		// pick rain or snow from the current temperature so raising the slider
+		// always produces precipitation.
+		if intensity_forced && !type_forced && !phase_override &&
+		   (weather.precip_type == .None || weather.precip_type == .Dust) {
+			weather.precip_type = weather.ambient_temp_c <= 0.0 ? .Snow : .Rain
+		}
 		weather.rain_intensity = 0
 		weather.snow_intensity = 0
 		weather.hail_intensity = 0
@@ -1067,6 +1083,13 @@ Weather_Preview_Settings :: struct {
 	dust:             f32,
 	precip_type:      Precip_Type,
 	precip_intensity: f32,
+	// Independent driver overrides applied on top of the seeded day (party
+	// Options panel). Unlike day_override these only replace their own driver;
+	// the wind/precip values reuse wind_speed and precip_intensity.
+	has_temperature_override: bool,
+	temperature_c:            f32,
+	has_wind_override:        bool,
+	has_precip_override:      bool,
 	lightning:        f32,
 	lightning_seed:   u32,
 	cover_override:   bool,
@@ -1083,25 +1106,43 @@ weather_preview_default :: proc() -> Weather_Preview_Settings {
 }
 
 weather_preview_overrides :: proc(preview: Weather_Preview_Settings) -> (ov: Weather_Overrides, ok: bool) {
-	if !preview.day_override do return ov, false
-	return Weather_Overrides{
-		has_overcast = true,
-		overcast = preview.overcast,
-		has_storm = true,
-		storm = preview.storm,
-		has_wind_speed = true,
-		wind_speed = preview.wind_speed,
-		has_wind_direction = true,
-		wind_direction = preview.wind_direction,
-		has_humidity = true,
-		humidity = preview.humidity,
-		has_dust = true,
-		dust = preview.dust,
-		has_precip_type = true,
-		precip_type = preview.precip_type,
-		has_precip_intensity = true,
-		precip_intensity = preview.precip_intensity,
-	}, true
+	if preview.day_override {
+		ov = Weather_Overrides{
+			has_overcast = true,
+			overcast = preview.overcast,
+			has_storm = true,
+			storm = preview.storm,
+			has_wind_speed = true,
+			wind_speed = preview.wind_speed,
+			has_wind_direction = true,
+			wind_direction = preview.wind_direction,
+			has_humidity = true,
+			humidity = preview.humidity,
+			has_dust = true,
+			dust = preview.dust,
+			has_precip_type = true,
+			precip_type = preview.precip_type,
+			has_precip_intensity = true,
+			precip_intensity = preview.precip_intensity,
+		}
+	} else {
+		if preview.has_wind_override {
+			ov.has_wind_speed = true
+			ov.wind_speed = preview.wind_speed
+		}
+		if preview.has_precip_override {
+			ov.has_precip_intensity = true
+			ov.precip_intensity = preview.precip_intensity
+		}
+	}
+	if preview.has_temperature_override {
+		ov.has_temperature = true
+		ov.temperature_c = preview.temperature_c
+	}
+	ok = preview.day_override || preview.has_temperature_override ||
+		preview.has_wind_override || preview.has_precip_override
+	if !ok do return Weather_Overrides{}, false
+	return ov, true
 }
 
 // weather_preview_apply returns the day sample the viewport shows for the
@@ -1962,12 +2003,47 @@ atmosphere_night_factor :: proc(sun_dir: [3]f32) -> f32 {
 	return 1.0 - weather_smoothstep(-0.10, 0.12, sun_dir[1])
 }
 
-// atmosphere_moon_direction is the moon disc direction used by the sky and fog.
-atmosphere_moon_direction :: proc(sun_dir: [3]f32) -> [3]f32 {
-	m := [3]f32{-sun_dir[0], abs(sun_dir[1]) + 0.16, -sun_dir[2]}
-	l := math.sqrt(m[0] * m[0] + m[1] * m[1] + m[2] * m[2])
-	if !(l > 1e-5) do return {0, 1, 0}
-	return {m[0] / l, m[1] / l, m[2] / l}
+// atmosphere_moon_direction places the moon on its own lunar arc for the map's
+// latitude, season, time_of_day and moon phase. Phase 0 is the new moon
+// (coincident with the sun), 0.5 the full moon (opposite the sun) and the
+// intermediate phases shift the diurnal hour angle, so the moon rises and sets
+// through the geometric horizon like the sun instead of hovering above it.
+// Returns a unit world-space direction toward the moon (y < 0 below the
+// horizon).
+atmosphere_moon_direction :: proc(
+	settings: Atmosphere_Settings,
+	climate: Climate_Settings,
+	moon_phase: f32,
+) -> [3]f32 {
+	tod := settings.time_of_day
+	for tod < 0 do tod += 24.0
+	for tod >= 24 do tod -= 24.0
+
+	phase := moon_phase - math.floor(moon_phase)
+	phase_angle := phase * 2.0 * f32(math.PI)
+	lat := clamp(climate.latitude_deg, -90.0, 90.0) * (f32(math.PI) / 180.0)
+	// At full moon the moon sits opposite the sun on the ecliptic: negated
+	// declination and an hour angle half a turn away, which reduces to
+	// -sun_direction. At new moon it coincides with the sun.
+	decl := climate_solar_declination(climate) * math.cos(phase_angle)
+	hour_angle := (tod - 12.0) * (f32(math.PI) / 12.0) - phase_angle
+
+	sin_lat := math.sin(lat)
+	cos_lat := math.cos(lat)
+	sin_dec := math.sin(decl)
+	cos_dec := math.cos(decl)
+	cos_h := math.cos(hour_angle)
+
+	up := sin_lat * sin_dec + cos_lat * cos_dec * cos_h
+	east := -cos_dec * math.sin(hour_angle)
+	north := sin_dec * cos_lat - cos_dec * sin_lat * cos_h
+
+	cs := math.cos(settings.sun_azimuth)
+	sn := math.sin(settings.sun_azimuth)
+	dir := [3]f32{east * cs - north * sn, up, east * sn + north * cs}
+	l := math.sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2])
+	if l > 1e-5 do return {dir[0] / l, dir[1] / l, dir[2] / l}
+	return {0, 1, 0}
 }
 
 ATMOSPHERE_MOON_AMBIENT_COLOR :: [3]f32{0.28, 0.36, 0.58}

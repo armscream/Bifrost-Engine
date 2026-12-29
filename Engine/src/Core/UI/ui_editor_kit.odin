@@ -393,7 +393,7 @@ ui_editor_set_f32 :: proc(
 ui_editor_set_i64 :: proc(w: ^UI_Widget_Service, ctx: rawptr, widget: u64, value: i64) {
 	if widget == 0 do return
 	buf: [32]u8
-	text, _ := strconv.write_int(buf[:], value, 10)
+	text := strconv.write_int(buf[:], value, 10)
 	ui_editor_set_text(w, ctx, widget, text)
 }
 
