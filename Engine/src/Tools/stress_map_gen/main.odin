@@ -2,7 +2,7 @@
 //
 // Offline generator for the StressField demo map: a 10 km x 10 km terrain with
 // 80 m of height variation, animated modular forests (every tree species),
-// undergrowth (grass/fern/bush), roaming AI characters and a midday storm
+// undergrowth (grass/fern/bush), roaming AI characters and a clear midday
 // climate. Placement is authored with editable PCG `.bgraph` assets and the
 // `.blevel` sidecar keeps the generator records so the editor can open the map
 // and regenerate/edit every node.
@@ -43,6 +43,10 @@ TERRAIN_ORIGIN := [3]f32{-TERRAIN_SPAN * 0.5, 0, -TERRAIN_SPAN * 0.5}
 FOREST_GRAPH_SOURCE :: "assets/graphs/pcg/stress_forest.bgraph"
 UNDERGROWTH_GRAPH_SOURCE :: "assets/graphs/pcg/stress_undergrowth.bgraph"
 AI_GRAPH_SOURCE :: "assets/graphs/pcg/stress_ai_wanderers.bgraph"
+
+// Terrain material sources are re-emitted from this graph so the saved .bmap
+// always matches the current engine shader interface.
+TERRAIN_MATERIAL_GRAPH_SOURCE :: "assets/graphs/terrain/terrain_material.bgraph"
 
 FOREST_GRAPH_FILE :: "stress_forest.bgraph"
 UNDERGROWTH_GRAPH_FILE :: "stress_undergrowth.bgraph"
@@ -155,14 +159,15 @@ main :: proc() {
 	fmt.printfln("[stress_map_gen] terrain range %.2f..%.2f m, spawn height %.2f m",
 		terrain_min_height, terrain_max_height, spawn_height)
 
-	// --- Climate / atmosphere: default mid-day storm -------------------------
-	climate, atmo, storm := configure_storm_weather()
+	// --- Climate / atmosphere: clear midday day -------------------------------
+	climate, atmo, day := configure_clear_weather()
 	Level.level_tool_set_atmosphere(atmo)
 	Level.level_tool_set_climate(climate)
 	fmt.printfln(
-		"[stress_map_gen] weather seed=%d storm=%.2f overcast=%.2f precip=%.2f (%v) wind=%.1f m/s storm_humidity=%.2f",
-		atmo.day_seed, storm.storm_intensity, storm.overcast, storm.precip_intensity,
-		storm.precip_type, storm.wind_speed, storm.humidity,
+		"[stress_map_gen] weather seed=%d overcast=%.2f precip=%.2f (%v) wind=%.1f m/s " +
+		"ground_fog=%.2f froxel_fog=%.2f",
+		atmo.day_seed, day.overcast, day.precip_intensity, day.precip_type,
+		day.wind_speed, day.ground_fog, day.froxel_fog,
 	)
 
 	// --- Map document --------------------------------------------------------
@@ -193,8 +198,8 @@ main :: proc() {
 		doc.environment_hdr = strings.clone(ps.renderer_settings.environment_hdr, allocator)
 	}
 
-	// Reuse the template map's terrain material / post settings when available
-	// (CCdemo ships the authored soil material and exposure look).
+	// Reuse the template map's terrain look values and post settings when
+	// available (CCdemo ships the authored soil base colour and exposure look).
 	template_doc: MapDB.Map_DB_Document
 	template_loaded := false
 	defer if template_loaded do MapDB.map_db_destroy(&template_doc)
@@ -205,7 +210,6 @@ main :: proc() {
 			delete(data, allocator)
 			if res.error == .None {
 				template_loaded = true
-				copy_terrain_material(&template_doc.terrain_material, &doc.terrain_material, allocator)
 				if template_doc.has_post {
 					doc.post = template_doc.post
 					doc.has_post = true
@@ -222,6 +226,40 @@ main :: proc() {
 		}
 	} else {
 		fmt.printfln("[stress_map_gen] template %s missing; using prototype terrain look", template_path)
+	}
+
+	// Terrain material: take the authored base values from the template and
+	// re-emit the generated shader sources with this build's emitter so the map
+	// keeps the soil texture instead of a stale shader from an older tool.
+	doc.terrain_material = MapDB.Terrain_Material_Data {
+		present       = true,
+		applied       = true,
+		base_color    = {0.94, 0.90, 0.62, 1},
+		grid_spacing  = 2.0,
+		grid_strength = 0.35,
+	}
+	if template_loaded && template_doc.terrain_material.present {
+		tm := &template_doc.terrain_material
+		if tm.base_color[3] > 0 do doc.terrain_material.base_color = tm.base_color
+		if tm.grid_spacing > 0 do doc.terrain_material.grid_spacing = tm.grid_spacing
+		doc.terrain_material.grid_strength = tm.grid_strength
+		if len(tm.asset) > 0 {
+			doc.terrain_material.asset = strings.clone(tm.asset, allocator)
+		}
+	}
+	material_graph_path := must_join({root, TERRAIN_MATERIAL_GRAPH_SOURCE})
+	emitted := Level.terrain_material_emit_from_graph_file(material_graph_path, allocator)
+	defer Level.terrain_material_emit_destroy(&emitted, allocator)
+	if !emitted.ok {
+		fmt.eprintfln("[stress_map_gen] could not emit %s; terrain will use the prototype look", material_graph_path)
+		doc.terrain_material.applied = false
+	} else {
+		doc.terrain_material.samplers = make([]string, len(emitted.samplers), allocator)
+		for sampler, i in emitted.samplers do doc.terrain_material.samplers[i] = strings.clone(sampler, allocator)
+		doc.terrain_material.surface_source = strings.clone(emitted.surface, allocator)
+		doc.terrain_material.depth_source = strings.clone(emitted.depth, allocator)
+		doc.terrain_material.thermal_source = strings.clone(emitted.thermal, allocator)
+		fmt.printfln("[stress_map_gen] terrain material emitted from %s", material_graph_path)
 	}
 
 	// Flatten the editor terrain into the runtime document (save auto-tiles it).
@@ -527,7 +565,7 @@ paint_splat :: proc() {
 // Weather
 // ---------------------------------------------------------------------------
 
-configure_storm_weather :: proc() -> (climate: Core.Climate_Settings, atmo: Core.Atmosphere_Settings, best: Core.Day_Weather) {
+configure_clear_weather :: proc() -> (climate: Core.Climate_Settings, atmo: Core.Atmosphere_Settings, best: Core.Day_Weather) {
 	climate = Core.climate_settings_default()
 	climate.biome = .Tropical
 	climate.season = .Summer
@@ -535,36 +573,37 @@ configure_storm_weather :: proc() -> (climate: Core.Climate_Settings, atmo: Core
 	climate.latitude_deg = 40.0
 	climate.elevation_m = 40.0
 	climate.world_seed = 0x5354_5245_5353_4649 // "STRESSFI"
-	climate.precip_bias = 0.80
-	climate.humidity_bias = 0.15
-	climate.wind_bias = 0.35
+	climate.precip_bias = 0.30
+	climate.humidity_bias = 0.0
+	climate.wind_bias = 0.25
 	climate.dust_bias = 0.0
 	climate.weather_enabled = true
 
 	atmo = Core.atmosphere_settings_default()
 	atmo.mode = .Procedural
-	atmo.time_of_day = 12.0
+	// Morning sun gives long raking shadows across the meadow and forest edge.
+	atmo.time_of_day = 10.0
 	atmo.sun_azimuth = 0.55
 	atmo.haze = 0.12
-	atmo.wind_speed = 8.0 // storm scaling lifts this to ~25-30 m/s at noon
+	atmo.wind_speed = 8.0
 	atmo.wind_direction = 0.6
-	atmo.cloud_layers[0].coverage = 0.55
-	atmo.cloud_layers[0].density = 0.95
-	atmo.cloud_layers[1].coverage = 0.38
-	atmo.cloud_layers[1].density = 0.60
-	atmo.cloud_layers[2].coverage = 0.28
-	atmo.cloud_layers[2].density = 0.45
+	atmo.cloud_layers[0].coverage = 0.26
+	atmo.cloud_layers[0].density = 0.85
+	atmo.cloud_layers[1].coverage = 0.16
+	atmo.cloud_layers[1].density = 0.55
+	atmo.cloud_layers[2].coverage = 0.12
+	atmo.cloud_layers[2].density = 0.40
 
-	// Search a day seed whose seeded day sample at noon is a heavy rainstorm.
+	// Search a day seed whose seeded day sample is clear and sunlit so the map
+	// shows terrain material, foliage shadows and ambient occlusion by default.
 	best_score := f32(-1e9)
 	best_seed := u64(0)
 	for seed in u64(1) ..= u64(20000) {
 		atmo.day_seed = seed
 		weather := Core.weather_day_sample(atmo, climate)
-		if weather.precip_type != .Rain do continue
-		score := weather.storm_intensity * 3.0 + weather.overcast * 1.2 +
-			weather.precip_intensity * 1.4 + weather.humidity * 0.4 +
-			weather.wind_speed * 0.01
+		if weather.precip_type != .None || weather.storm_intensity > 0.05 do continue
+		score := -weather.overcast * 2.0 - weather.ground_fog * 2.0 -
+			weather.froxel_fog * 1.0 - weather.haze * 0.5
 		if score > best_score {
 			best_score = score
 			best_seed = seed
@@ -572,7 +611,6 @@ configure_storm_weather :: proc() -> (climate: Core.Climate_Settings, atmo: Core
 		}
 	}
 	if best_seed == 0 {
-		// Fall back to an authored mid-day storm via the renderer preview values.
 		best_seed = 1
 		atmo.day_seed = best_seed
 		best = Core.weather_day_sample(atmo, climate)
@@ -640,23 +678,6 @@ add_terrain_and_spawn_nodes :: proc(
 	}
 }
 
-copy_terrain_material :: proc(
-	src: ^MapDB.Terrain_Material_Data,
-	dst: ^MapDB.Terrain_Material_Data,
-	allocator := context.allocator,
-) {
-	dst^ = src^
-	dst.asset = len(src.asset) > 0 ? strings.clone(src.asset, allocator) : ""
-	dst.surface_source = len(src.surface_source) > 0 ? strings.clone(src.surface_source, allocator) : ""
-	dst.depth_source = len(src.depth_source) > 0 ? strings.clone(src.depth_source, allocator) : ""
-	dst.thermal_source = len(src.thermal_source) > 0 ? strings.clone(src.thermal_source, allocator) : ""
-	if len(src.samplers) > 0 {
-		dst.samplers = make([]string, len(src.samplers), allocator)
-		for sampler, i in src.samplers do dst.samplers[i] = strings.clone(sampler, allocator)
-	} else {
-		dst.samplers = nil
-	}
-}
 
 // ---------------------------------------------------------------------------
 // PCG graphs

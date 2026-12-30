@@ -1031,6 +1031,7 @@ bmat_input_from_record :: proc(view: ^formats.Bmat_View, m: ^formats.BMAT_Materi
 	mi.metallic_factor    = m.metallic_factor
 	mi.roughness_factor   = m.roughness_factor
 	mi.occlusion_strength = m.occlusion_strength
+	mi.subsurface_colour  = m.subsurface_colour
 	mi.double_sided       = m.double_sided != 0
 	mi.transparent        = m.transparent != 0
 	mi.alpha_tested       = m.alpha_tested != 0

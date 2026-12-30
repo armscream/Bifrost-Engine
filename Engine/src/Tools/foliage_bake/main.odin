@@ -153,6 +153,18 @@ foliage_bake_write_materials :: proc(
 		species.bark.color,
 		species.foliage.color,
 	}
+	// A slot hooked to a different .bmat is a user-chosen material: keep its ref
+	// and do not overwrite it with the tint fallback. Slots that are empty or
+	// already point at this generated container get regenerated.
+	generated: [4]bool
+	all_hooked := true
+	for material, i in materials {
+		source := species.materials[int(material)].source
+		generated[i] = len(source) == 0 || source == rel
+		if generated[i] do all_hooked = false
+	}
+	if all_hooked do return true
+
 	inputs: [4]formats.Bmat_Material_Input
 	for material, i in materials {
 		inputs[i] = formats.BMAT_MATERIAL_INPUT_DEFAULT
@@ -162,11 +174,17 @@ foliage_bake_write_materials :: proc(
 		inputs[i].roughness_factor = 0.85
 		// Leaf cards and thin branches need both faces visible.
 		inputs[i].double_sided = material == .Leaves || material == .Branches
+		// Thin-surface transmission so back-lit leaves glow instead of going black.
+		if material == .Leaves && species.foliage.subsurface_scattering {
+			inputs[i].subsurface_colour = colors[i]
+		}
 	}
 	if !formats.bmat_write_materials_file(path, inputs[:], false, allocator) do return false
 
 	for material in materials {
-		ref := &species.materials[int(material)]
+		i := int(material)
+		if !generated[i] do continue
+		ref := &species.materials[i]
 		if len(ref.source) > 0 do delete(ref.source, allocator)
 		ref.kind = .Material
 		ref.source = strings.clone(rel, allocator)

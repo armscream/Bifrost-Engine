@@ -161,6 +161,7 @@ editor_file_dialog_request :: proc(
 	filters: []File_Dialog_Filter,
 	location: cstring,
 	kind := File_Dialog_Kind.Open,
+	allow_multiple := false,
 ) -> Editor_File_Dialog_Error {
 	if dialogs == nil || dialogs.request == nil do return .Service_Unavailable
 	filters_ptr: [^]File_Dialog_Filter
@@ -171,6 +172,7 @@ editor_file_dialog_request :: proc(
 		filters          = filters_ptr,
 		filter_count     = u32(len(filters)),
 		default_location = location,
+		allow_multiple   = allow_multiple,
 	}
 	if !dialogs.request(dialogs.instance, &req) do return .Busy
 	return .None

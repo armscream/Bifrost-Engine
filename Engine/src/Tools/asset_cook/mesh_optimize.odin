@@ -64,6 +64,10 @@ Vertex_Record :: struct #packed {
 	wind_trunk:  f32,
 	wind_droop:  f32,
 	wind_phase:  f32,
+	// Foliage clump shading: per-vertex interior shadow (1 = fully lit) and
+	// leaf-card flag (grazing-angle fade). Zero/1 for non-foliage meshes.
+	foliage_shade: f32,
+	foliage_card:  u8,
 }
 
 VERTEX_RECORD_STRIDE :: int(size_of(Vertex_Record))

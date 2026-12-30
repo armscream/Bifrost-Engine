@@ -1441,6 +1441,51 @@ mg_bake_eval_output_node :: proc(
 			alpha = 1,
 		}, true
 
+	case "Derive Normal Z":
+		r, _, r_ok := mg_bake_eval_input(ctx, node, "R", 0)
+		if !r_ok do return {}, false
+		g, _, g_ok := mg_bake_eval_input(ctx, node, "G", 0)
+		if !g_ok do return {}, false
+		if r.kind != .Const || g.kind != .Const {
+			mg_bake_fail(ctx, "Derive Normal Z needs constant R and G to bake into a flat PBR material.")
+			return {}, false
+		}
+		x := r.comps[0] * 2 - 1
+		y := g.comps[0] * 2 - 1
+		z := math.sqrt(max(1 - x * x - y * y, 0))
+		length := math.sqrt(x * x + y * y + z * z)
+		if length <= MG_BAKE_EPS {
+			return mg_bake_expr{kind = .Const, width = 3, comps = {0, 0, 1, 0}, alpha = 1}, true
+		}
+		return mg_bake_expr{
+			kind  = .Const,
+			width = 3,
+			comps = {x / length, y / length, z / length, 0},
+			alpha = 1,
+		}, true
+
+	case "Separate AO & Specular":
+		value, _, value_ok := mg_bake_eval_input(ctx, node, "Value", 0)
+		if !value_ok do return {}, false
+		if value.kind != .Const {
+			mg_bake_fail(ctx, "Separate AO & Specular needs a constant input to bake into a flat PBR material.")
+			return {}, false
+		}
+		contrast, _ := mg_bake_config_f32(node, "Contrast", 1)
+		specular := clamp((value.comps[0] - 0.5) * contrast + 0.5, 0, 1)
+		result := specular
+		if port != nil && strings.equal_fold(port.name, "AO") do result = 1 - specular
+		return mg_bake_make_const(result, 1), true
+
+	case "Derive Porosity":
+		metallic, _, metallic_ok := mg_bake_eval_input(ctx, node, "Metallic", 0)
+		if !metallic_ok do return {}, false
+		if metallic.kind != .Const {
+			mg_bake_fail(ctx, "Derive Porosity needs a constant metallic input to bake into a flat PBR material.")
+			return {}, false
+		}
+		return mg_bake_make_const(clamp(1 - metallic.comps[0], 0, 1), 1), true
+
 	case "Multiply":
 		return mg_bake_eval_mul(ctx, node, 0)
 
@@ -1723,6 +1768,20 @@ mg_bake_build_source :: proc(
 	}
 	source.emissive_factor = {emissive_expr.comps[0], emissive_expr.comps[1], emissive_expr.comps[2]}
 	source.emissive_strength = 1
+	subsurface_expr, _, subsurface_ok := mg_bake_channel_expr(
+		ctx, output, attributes, "Subsurface Colour", 3,
+	)
+	if !subsurface_ok do return fail(&source, ctx.err, allocator)
+	if subsurface_expr.kind == .Texture {
+		mg_bake_fail(
+			ctx,
+			"Subsurface Colour must be a constant colour to bake into a flat PBR material.",
+		)
+		return fail(&source, ctx.err, allocator)
+	}
+	source.subsurface_colour = {
+		subsurface_expr.comps[0], subsurface_expr.comps[1], subsurface_expr.comps[2],
+	}
 	source.double_sided = double_sided_config
 	source.transparent = transparent
 	source.alpha_tested = alpha_tested

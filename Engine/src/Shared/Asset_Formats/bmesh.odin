@@ -173,18 +173,36 @@ Gpu_Vertex_Attributes :: struct {
 	packed: [2]u32,
 }
 
-// Gpu_Vertex_Wind is the optional per-vertex foliage wind payload. `pivot` is
-// the model-space branch attachment point the vertex rotates around; `packed`
-// holds four unorm8 values: branch weight, trunk sway weight, droop weight and
-// phase. Meshes without the VERTEX_WIND section carry no wind payload.
-Gpu_Vertex_Wind :: struct {
+// Gpu_Vertex_Wind_V1 is the legacy 16-byte wind record (pivot + packed).
+// Kept so pre-clump-shading meshes still load; Gpu_Vertex_Wind adds the extra
+// word and pads to the 32-byte std430 stride.
+Gpu_Vertex_Wind_V1 :: struct {
 	pivot:  Vec3,
 	packed: u32,
 }
 
+// Gpu_Vertex_Wind is the optional per-vertex foliage wind payload. `pivot` is
+// the model-space branch attachment point the vertex rotates around; `packed`
+// holds four unorm8 values: branch weight, trunk sway weight, droop weight and
+// phase. `extra` carries the clump interior shadow (unorm8 in bits 0..7, 255 =
+// lit) and the leaf-card flag (bit 8). Meshes without the VERTEX_WIND section
+// carry no wind payload.
+Gpu_Vertex_Wind :: struct {
+	pivot:  Vec3,
+	packed: u32,
+	extra:  u32,
+	// Pad to the GLSL std430 array stride (vec3 aligns to 16, size rounds to
+	// a 32-byte stride).
+	pad:    [3]u32,
+}
+
+GPU_VERTEX_WIND_CARD_BIT :: u32(1 << 8)
+
 gpu_vertex_wind_pack :: #force_inline proc(
 	pivot: [3]f32,
 	branch, trunk, droop, phase: f32,
+	interior_shadow: f32 = 1.0,
+	leaf_card := false,
 ) -> Gpu_Vertex_Wind {
 	quant :: proc(v: f32) -> u32 {
 		return u32(clamp(v, 0, 1) * 255.0 + 0.5)
@@ -192,6 +210,15 @@ gpu_vertex_wind_pack :: #force_inline proc(
 	return Gpu_Vertex_Wind {
 		pivot = Vec3{pivot[0], pivot[1], pivot[2]},
 		packed = quant(branch) | (quant(trunk) << 8) | (quant(droop) << 16) | (quant(phase) << 24),
+		extra = quant(interior_shadow) | (leaf_card ? GPU_VERTEX_WIND_CARD_BIT : 0),
+	}
+}
+
+gpu_vertex_wind_expand_v1 :: #force_inline proc(v1: Gpu_Vertex_Wind_V1) -> Gpu_Vertex_Wind {
+	return Gpu_Vertex_Wind {
+		pivot = v1.pivot,
+		packed = v1.packed,
+		extra = 255,
 	}
 }
 
@@ -202,6 +229,14 @@ gpu_vertex_wind_unpack :: proc(w: Gpu_Vertex_Wind) -> (pivot: [3]f32, branch, tr
 	droop = f32((w.packed >> 16) & 0xFF) / 255.0
 	phase = f32((w.packed >> 24) & 0xFF) / 255.0
 	return
+}
+
+gpu_vertex_wind_interior :: #force_inline proc(w: Gpu_Vertex_Wind) -> f32 {
+	return f32(w.extra & 0xFF) / 255.0
+}
+
+gpu_vertex_wind_is_card :: #force_inline proc(w: Gpu_Vertex_Wind) -> bool {
+	return (w.extra & GPU_VERTEX_WIND_CARD_BIT) != 0
 }
 
 // Gpu_Mesh_Dequant carries the per-mesh scale / bias that turns the

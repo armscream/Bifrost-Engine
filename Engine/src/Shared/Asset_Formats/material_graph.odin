@@ -33,6 +33,7 @@ Material_Graph_Source :: struct {
 	metallic_factor:    f32,
 	roughness_factor:   f32,
 	occlusion_strength: f32,
+	subsurface_colour:  [3]f32,
 	double_sided:       bool,
 	transparent:        bool,
 	alpha_tested:       bool,
@@ -482,8 +483,9 @@ MG_Multiply_Node :: struct { node, a, b, result: u32 }
 
 @(private)
 MG_PBR_Output :: struct {
-	node, base_colour, metallic, ao, normal, specular, roughness: u32,
+	node, base_colour, metallic, ao, normal, specular, roughness, porosity: u32,
 	anisotropy, pom, emissive, opacity, opacity_mask, temperature: u32,
+	subsurface: u32,
 }
 
 @(private)
@@ -598,12 +600,14 @@ mg_add_pbr_output :: proc(
 		w, node, "Roughness", "Input", "float", 1, 0, 0, "Float", {0.8, 0, 0, 0},
 		MG_ROUGHNESS_COLOUR, true,
 	)
+	porosity := mg_input_float(w, node, "Porosity", 0)
 	anisotropy := mg_input_float(w, node, "Anisotropy", 0)
 	pom := mg_input_float(w, node, "POM/SPOM", 0)
 	emissive := mg_input_vec3(w, node, "Emissive Colour", 0, 0, 0)
 	opacity := mg_input_float(w, node, "Opacity", 1)
 	opacity_mask := mg_input_float(w, node, "Opacity Mask", 1)
 	temperature := mg_input_float(w, node, "Temperature", 0.34)
+	subsurface := mg_input_vec3(w, node, "Subsurface Colour", 0, 0, 0)
 	mg_config_bool(w, node, "spom", false)
 	mg_config_float(w, node, "POM Depth", 0.04)
 	mg_config_bool(w, node, "Triplanar", false)
@@ -618,12 +622,14 @@ mg_add_pbr_output :: proc(
 		normal = normal,
 		specular = specular,
 		roughness = roughness,
+		porosity = porosity,
 		anisotropy = anisotropy,
 		pom = pom,
 		emissive = emissive,
 		opacity = opacity,
 		opacity_mask = opacity_mask,
 		temperature = temperature,
+		subsurface = subsurface,
 	}
 }
 
@@ -821,6 +827,16 @@ material_graph_build_text :: proc(
 	} else if has_emissive_factor {
 		emissive := mg_add_colour(&w, 520, 1240, emissive_r, emissive_g, emissive_b, 1)
 		mg_wire(&w, emissive.node, emissive.colour, out.node, out.emissive)
+	}
+
+	// Subsurface: a constant thin-surface transmission tint (0 = off).
+	if abs(src.subsurface_colour[0]) > 1e-6 || abs(src.subsurface_colour[1]) > 1e-6 ||
+	   abs(src.subsurface_colour[2]) > 1e-6 {
+		sss := mg_add_colour(
+			&w, 520, 1360,
+			src.subsurface_colour[0], src.subsurface_colour[1], src.subsurface_colour[2], 1,
+		)
+		mg_wire(&w, sss.node, sss.colour, out.node, out.subsurface)
 	}
 
 	for wire in w.wires {

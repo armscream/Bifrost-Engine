@@ -65,6 +65,8 @@ Feature :: enum u8 {
 	Triplanar,
 	Normal_World,
 	Unlit,
+	// Thin-surface transmission tint (SUBSURFACE output non-zero).
+	Subsurface,
 }
 
 Features :: bit_set[Feature]
@@ -181,6 +183,8 @@ Surface :: struct {
 	normal_tangent: ^Expr,
 	specular:       ^Expr,
 	roughness:      ^Expr,
+	// Porous fraction 0..1. Carried in the surface for material consumers.
+	porosity:       ^Expr,
 	anisotropy:     ^Expr,
 	pom:            ^Expr,
 	emissive:       ^Expr,
@@ -188,6 +192,8 @@ Surface :: struct {
 	opacity_mask:   ^Expr,
 	// Authored thermal signature, normalised 0..1 (0 = ambient/cold, 1 = hot).
 	temperature:    ^Expr,
+	// Thin-surface transmission tint (vec3, zero disables).
+	subsurface:     ^Expr,
 }
 
 // Sampler is one texture slot a generated shader binds.

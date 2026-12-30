@@ -734,20 +734,22 @@ emit_terrain_splat_helpers :: proc(out: ^strings.Builder) {
 // The distance body differs per emitter: only the terrain fragment has the eye
 // push constant, so the classic fragment degrades it to zero.
 @(private = "file")
-emit_surface_helpers :: proc(out: ^strings.Builder, has_eye: bool) {
+emit_surface_helpers :: proc(out: ^strings.Builder, has_eye: bool, eye_expr := "") {
 	fmt.sbprintln(out, "float bf_curvature(vec3 n) {")
 	fmt.sbprintln(out, "    vec3 nn = normalize(n);")
 	fmt.sbprintln(out, "    return clamp(length(dFdx(nn)) + length(dFdy(nn)), 0.0, 1.0);")
 	fmt.sbprintln(out, "}")
 	fmt.sbprintln(out, "float bf_view_distance(vec3 world) {")
 	if has_eye {
-		fmt.sbprintln(out, "    return length(world - vec3(pc.params.eye_xy, pc.params.eye_z));")
+		eye := len(eye_expr) > 0 ? eye_expr : "vec3(pc.params.eye_xy, pc.params.eye_z)"
+		fmt.sbprintf(out, "    return length(world - %s);\n", eye)
 	} else {
 		fmt.sbprintln(out, "    return 0.0;")
 	}
 	fmt.sbprintln(out, "}")
 	if has_eye {
-		fmt.sbprintln(out, "vec3 bf_camera_pos() { return vec3(pc.params.eye_xy, pc.params.eye_z); }")
+		eye := len(eye_expr) > 0 ? eye_expr : "vec3(pc.params.eye_xy, pc.params.eye_z)"
+		fmt.sbprint(out, "vec3 bf_camera_pos() { return ", eye, "; }\n", sep = "")
 	} else {
 		fmt.sbprintln(out, "vec3 bf_camera_pos() { return vec3(0.0); }")
 	}
@@ -1182,6 +1184,7 @@ emit_terrain_fragment :: proc(m: ^Material, allocator := context.allocator) -> s
 	specular := "0.5"
 	normal_tangent := "vec3(0.0, 0.0, 1.0)"
 	anisotropy := "0.0"
+	porosity := "0.0"
 	opacity_mask := "1.0"
 	if m != nil {
 		if m.surface.base_colour != nil {
@@ -1198,6 +1201,9 @@ emit_terrain_fragment :: proc(m: ^Material, allocator := context.allocator) -> s
 		ao = float_of(m.surface.ao, &expr, samplers, needs_bindless, "1.0", &ec)
 		specular = float_of(m.surface.specular, &expr, samplers, needs_bindless, "0.5", &ec)
 		anisotropy = float_of(m.surface.anisotropy, &expr, samplers, needs_bindless, "0.0", &ec)
+		if m.surface.porosity != nil {
+			porosity = float_of(m.surface.porosity, &expr, samplers, needs_bindless, "0.0", &ec)
+		}
 		if m.surface.opacity_mask != nil {
 			opacity_mask = float_of(m.surface.opacity_mask, &expr, samplers, needs_bindless, "1.0", &ec)
 		}
@@ -1218,6 +1224,7 @@ emit_terrain_fragment :: proc(m: ^Material, allocator := context.allocator) -> s
 		ao = pom_rewrite(ao)
 		specular = pom_rewrite(specular)
 		anisotropy = pom_rewrite(anisotropy)
+		porosity = pom_rewrite(porosity)
 		opacity_mask = pom_rewrite(opacity_mask)
 		normal_tangent = pom_rewrite(normal_tangent)
 	}
@@ -1238,6 +1245,9 @@ emit_terrain_fragment :: proc(m: ^Material, allocator := context.allocator) -> s
 	fmt.sbprintf(&out, "    float bf_ao = clamp(%s, 0.0, 1.0);\n", ao)
 	fmt.sbprintf(&out, "    float bf_specular = max(%s, 0.0);\n", specular)
 	fmt.sbprintf(&out, "    float bf_anisotropy = clamp(%s, 0.0, 1.0);\n", anisotropy)
+	if m != nil && m.surface.porosity != nil {
+		fmt.sbprintf(&out, "    float bf_porosity = clamp(%s, 0.0, 1.0);\n", porosity)
+	}
 	fmt.sbprintf(&out, "    vec3 bf_nt = %s;\n", normal_tangent)
 	if m != nil && .Alpha_Test in m.features {
 		// Opacity Mask is a hard alpha test in the opaque terrain pass; the
@@ -1330,8 +1340,8 @@ emit_terrain_fragment :: proc(m: ^Material, allocator := context.allocator) -> s
 	fmt.sbprintln(&out, "    vec3 bf_F0 = mix(vec3(0.04 * max(bf_specular, 0.0) * 2.0), bf_base, bf_metallic);")
 	fmt.sbprintln(&out, "    ShadowCascadeBuffer bf_scb = pc.terrain.shadow_cascade_buffer_addr;")
 	fmt.sbprintln(&out, "    vec3 bf_direct = bf_terrain_direct(bf_ctx, bf_scb, v_world, bf_N, bf_V, bf_ndv, bf_base, bf_F0, bf_metallic, bf_roughness, bf_roughness * bf_roughness, bf_anisotropy, bf_T, bf_B, int(pc.terrain.shadow_pcf_taps), pc.terrain.shadow_enabled != 0u);")
-	fmt.sbprintln(&out, "    vec3 bf_ambient = bf_terrain_ambient_diffuse(bf_ctx, bf_N, bf_base * (1.0 - bf_metallic), bf_ao);")
-	fmt.sbprintln(&out, "    vec3 bf_spec_amb = bf_terrain_ambient_specular(bf_ctx, bf_N, bf_V, bf_ndv, bf_F0, bf_roughness, bf_ao, bf_water);")
+	fmt.sbprintln(&out, "    vec3 bf_ambient, bf_spec_amb;")
+	fmt.sbprintln(&out, "    bf_terrain_ambient(bf_ctx, bf_N, bf_V, bf_ndv, bf_base * (1.0 - bf_metallic), bf_F0, bf_roughness, bf_ao, bf_water, bf_ambient, bf_spec_amb);")
 	fmt.sbprintln(&out, "    vec3 bf_colour = bf_direct + bf_ambient + bf_spec_amb + bf_emissive;")
 	fmt.sbprintln(&out, "    if (bf_dbg == 19u && pc.terrain.splat_info.z > 0.0) {")
 	fmt.sbprintln(&out, "        float bf_sid = bf_splat_id(v_world.xz);")
@@ -1464,9 +1474,11 @@ uses_op :: proc(s: Surface, op: Op) -> bool {
 	return expr_has(s.base_colour, op) || expr_has(s.metallic, op) ||
 		expr_has(s.ao, op) || expr_has(s.normal_tangent, op) ||
 		expr_has(s.specular, op) || expr_has(s.roughness, op) ||
+		expr_has(s.porosity, op) ||
 		expr_has(s.anisotropy, op) || expr_has(s.pom, op) ||
 		expr_has(s.emissive, op) || expr_has(s.opacity, op) ||
-		expr_has(s.opacity_mask, op) || expr_has(s.temperature, op)
+		expr_has(s.opacity_mask, op) || expr_has(s.temperature, op) ||
+		expr_has(s.subsurface, op)
 }
 
 @(private = "file")
@@ -1474,4 +1486,263 @@ expr_has :: proc(e: ^Expr, op: Op) -> bool {
 	if e == nil do return false
 	if e.op == op do return true
 	return expr_has(e.a, op) || expr_has(e.b, op) || expr_has(e.c, op)
+}
+
+// ---------------------------------------------------------------------------
+// Geometry bucket emission
+// ---------------------------------------------------------------------------
+//
+// A material graph in the Geometry bucket shares the renderer's traditional
+// geometry pass: Traditional.vert feeds the fragment and bf_shade_geometry
+// (Common/GeometryLighting.glsl) applies the same BRDF, shadows, IBL and SSS as
+// the standard Gpu_Material path. The generated fragment only evaluates the
+// graph's surface channels.
+//
+// To keep pipeline count bounded, graphs that flatten to the standard material
+// surface (including foliage with subsurface scattering) resolve to a
+// precompiled standard variant instead of emitting GLSL; see
+// geometry_variant_is_standard and geometry_standard_variant_id.
+
+GEOMETRY_VARIANT_STANDARD :: u32(0)
+GEOMETRY_VARIANT_STANDARD_FOLIAGE :: u32(1)
+
+// geometry_variant_is_standard reports whether a lowered Geometry material can
+// be drawn by the precompiled standard shader (Traditional.frag) with its
+// values in the material buffer. POM/SPOM and triplanar change shader topology
+// and need generated GLSL.
+geometry_variant_is_standard :: proc(key: Variant_Key) -> bool {
+	if key.bucket.domain != .Geometry do return false
+	if .POM in key.features || .SPOM in key.features || .Triplanar in key.features {
+		return false
+	}
+	return true
+}
+
+// geometry_standard_variant_id selects the precompiled variant id for a
+// standard-resolved material. Leaves/subsurface map to the foliage standard
+// variant; everything else uses the plain standard material shader.
+geometry_standard_variant_id :: proc(key: Variant_Key) -> u32 {
+	return (.Subsurface in key.features) ? GEOMETRY_VARIANT_STANDARD_FOLIAGE : GEOMETRY_VARIANT_STANDARD
+}
+
+@(private = "file")
+emit_bindless_fetch_functions :: proc(out: ^strings.Builder) {
+	fmt.sbprintln(out, "vec4 bf_texture(uint packed, vec2 uv) {")
+	fmt.sbprintln(out, "    uint bf_ti = packed & 0x00FFFFFFu;")
+	fmt.sbprintln(out, "    uint bf_si = packed >> 24u;")
+	fmt.sbprintln(out, "    if ((bf_ti & 0x00800000u) != 0u) {")
+	fmt.sbprintln(out, "        uint bf_atlas = bf_ti & 0x3FFFu;")
+	fmt.sbprintln(out, "        uint bf_layer = (bf_ti >> 14u) & 0xFFu;")
+	fmt.sbprintln(out, "        return texture(sampler2DArray(bfTextureArrays[nonuniformEXT(bf_atlas)], bfSamplers[nonuniformEXT(bf_si)]), vec3(uv, float(bf_layer)));")
+	fmt.sbprintln(out, "    }")
+	fmt.sbprintln(out, "    return texture(sampler2D(bfTextures[nonuniformEXT(bf_ti)], bfSamplers[nonuniformEXT(bf_si)]), uv);")
+	fmt.sbprintln(out, "}")
+	fmt.sbprintln(out, "vec4 bf_texture_lod(uint packed, vec2 uv) {")
+	fmt.sbprintln(out, "    uint bf_ti = packed & 0x00FFFFFFu;")
+	fmt.sbprintln(out, "    uint bf_si = packed >> 24u;")
+	fmt.sbprintln(out, "    return textureLod(sampler2D(bfTextures[nonuniformEXT(bf_ti)], bfSamplers[nonuniformEXT(bf_si)]), uv, 0.0);")
+	fmt.sbprintln(out, "}")
+	fmt.sbprintln(out, "vec4 bf_texture_grad(uint packed, vec2 uv, vec2 dx, vec2 dy) {")
+	fmt.sbprintln(out, "    uint bf_ti = packed & 0x00FFFFFFu;")
+	fmt.sbprintln(out, "    uint bf_si = packed >> 24u;")
+	fmt.sbprintln(out, "    return textureGrad(sampler2D(bfTextures[nonuniformEXT(bf_ti)], bfSamplers[nonuniformEXT(bf_si)]), uv, dx, dy);")
+	fmt.sbprintln(out, "}")
+}
+
+// emit_geometry_fragment emits a Geometry-bucket fragment paired with
+// Traditional.vert. It discards identically to the traditional depth prepass
+// (hidden / LOD fade / foliage fade / alpha test) and ends in
+// bf_shade_geometry so shading matches the standard material path.
+emit_geometry_fragment :: proc(m: ^Material, allocator := context.allocator) -> string {
+	out := strings.builder_make(allocator)
+	expr := strings.builder_make(context.temp_allocator)
+	samplers := m != nil ? m.samplers : nil
+	ec := emit_ctx_make()
+
+	needs_bindless := false
+	if m != nil {
+		for s in m.samplers do if s.bindless != 0 do needs_bindless = true
+		if uses_op(m.surface, .Variation_Sample) || uses_op(m.surface, .Variation_Normal) ||
+		   uses_op(m.surface, .Triplanar_Sample) || uses_op(m.surface, .Triplanar_Normal) {
+			needs_bindless = true
+		}
+	}
+	bindless := needs_bindless
+
+	fmt.sbprintln(&out, "#version 460")
+	fmt.sbprintln(&out, "#extension GL_GOOGLE_include_directive : require")
+	fmt.sbprintln(&out, "#include \"Includes/Core.glsl\"")
+	fmt.sbprintln(&out, "#include \"Includes/Common/Visibility.glsl\"")
+	fmt.sbprintln(&out, "#include \"Includes/Common/FrameGlobalContext.glsl\"")
+	fmt.sbprintln(&out, "#include \"Includes/Utils/LodFade.glsl\"")
+	fmt.sbprintln(&out, "#include \"Includes/Utils/FoliageEdge.glsl\"")
+	// Declares the push constants (TraditionalMeshletPassPC), the set-2 static
+	// samplers, BRDF/light loop/IBL/SSS and Geometry_Surface.
+	fmt.sbprintln(&out, "#include \"Includes/Common/GeometryLighting.glsl\"")
+	fmt.sbprintln(&out, "// Generated by Bifrost Shader_Graph for the Geometry bucket.")
+	fmt.sbprintln(&out, "layout(location = 0) in vec3 inNormal;")
+	fmt.sbprintln(&out, "layout(location = 1) in vec4 inTangent;")
+	fmt.sbprintln(&out, "layout(location = 2) in vec2 inUV;")
+	fmt.sbprintln(&out, "layout(location = 3) in flat uvec3 inId;")
+	fmt.sbprintln(&out, "layout(location = 4) in vec3 inWorldPos;")
+	fmt.sbprintln(&out, "layout(location = 5) in flat uint inLodFade;")
+	fmt.sbprintln(&out, "layout(location = 6) in float inHidden;")
+	fmt.sbprintln(&out, "layout(location = 7) in float inFoliageFade;")
+	fmt.sbprintln(&out, "layout(location = 8) in float inFoliageInterior;")
+	fmt.sbprintln(&out, "layout(location = 9) flat in uint inFoliageCard;")
+	fmt.sbprintln(&out, "layout(location = 0) out vec4 outColor;")
+
+	// Retarget the emitter's terrain-flavoured input names onto the traditional
+	// vertex interface. bf_geo_world_normal is the mirrored vertex normal.
+	fmt.sbprintln(&out, "#define v_uv inUV")
+	fmt.sbprintln(&out, "#define v_world inWorldPos")
+	fmt.sbprintln(&out, "vec3 bf_geo_world_normal;")
+	fmt.sbprintln(&out, "#define v_normal bf_geo_world_normal")
+	fmt.sbprintln(&out, "#define bf_time (pc.frameGlobalContextBufferAddr.data.weatherTime)")
+	fmt.sbprintln(&out, "vec3 bf_world_wind(vec3 world) { return vec3(0.0); }")
+	fmt.sbprintln(&out, "vec3 bf_geo_camera_pos() {")
+	fmt.sbprintln(&out, "    FrameContextBuffer c = pc.frameGlobalContextBufferAddr;")
+	fmt.sbprintln(&out, "    uint d = GET_SPARSE_INDEX(c.data.cameraSparseMapBufferAddr, c.data.activeCameraEntity);")
+	fmt.sbprintln(&out, "    if (d == INVALID_INDEX) return vec3(0.0);")
+	fmt.sbprintln(&out, "    return (c.data.cameraBufferAddr).data[d].eye.xyz;")
+	fmt.sbprintln(&out, "}")
+	if bindless do emit_bindless_fetch_functions(&out)
+	if m != nil {
+		if uses_op(m.surface, .Variation_Sample) || uses_op(m.surface, .Variation_Normal) {
+			emit_variation_helpers(&out, true)
+		}
+		if uses_op(m.surface, .Noise_2D) || uses_op(m.surface, .Vector_Noise) {
+			emit_noise_helpers(&out)
+		}
+		if uses_op(m.surface, .Triplanar_Sample) || uses_op(m.surface, .Triplanar_Normal) {
+			emit_triplanar_helpers(&out, true)
+		}
+		if uses_surface_helpers(m.surface) {
+			emit_surface_helpers(&out, true, "bf_geo_camera_pos()")
+		}
+	}
+
+	base := "vec3(0.8)"
+	emissive := "vec3(0.0)"
+	metallic := "0.0"
+	roughness := "0.8"
+	ao := "1.0"
+	opacity := "1.0"
+	porosity := "0.0"
+	subsurface := "vec3(0.0)"
+	normal_tangent := "vec3(0.0, 0.0, 1.0)"
+	if m != nil {
+		if m.surface.base_colour != nil {
+			base = vec3_of(m.surface.base_colour, &expr, samplers, bindless, &ec)
+		}
+		if m.surface.emissive != nil {
+			emissive = vec3_of(m.surface.emissive, &expr, samplers, bindless, &ec)
+		}
+		if m.surface.metallic != nil {
+			metallic = float_of(m.surface.metallic, &expr, samplers, bindless, "0.0", &ec)
+		}
+		if m.surface.roughness != nil {
+			roughness = float_of(m.surface.roughness, &expr, samplers, bindless, "0.8", &ec)
+		}
+		if m.surface.porosity != nil {
+			porosity = float_of(m.surface.porosity, &expr, samplers, bindless, "0.0", &ec)
+		}
+		if m.surface.ao != nil {
+			ao = float_of(m.surface.ao, &expr, samplers, bindless, "1.0", &ec)
+		}
+		if m.surface.opacity != nil {
+			opacity = float_of(m.surface.opacity, &expr, samplers, bindless, "1.0", &ec)
+		}
+		if m.surface.subsurface != nil {
+			subsurface = vec3_of(m.surface.subsurface, &expr, samplers, bindless, &ec)
+		}
+		if m.surface.normal_tangent != nil {
+			normal_tangent = vec3_of(m.surface.normal_tangent, &expr, samplers, bindless, &ec)
+		}
+	}
+
+	transparent := m != nil && m.bucket.material_class == .Transparent
+	alpha_test := m != nil && .Alpha_Test in m.features
+	normal_map := m != nil && .Normal_Map in m.features
+	normal_world := m != nil && .Normal_World in m.features
+	unlit := m != nil && .Unlit in m.features
+
+	fmt.sbprintln(&out, "void main() {")
+	fmt.sbprintln(&out, "    if (inHidden > 0.0) discard;")
+	fmt.sbprintln(&out, "    if (bf_lod_fade_discard(inLodFade, gl_FragCoord.xy)) discard;")
+	fmt.sbprintln(&out, "    float bf_foliage_fade = inFoliageFade;")
+	fmt.sbprintln(&out, "    if (inFoliageCard != 0u) bf_foliage_fade *= bf_foliage_grazing_fade(inWorldPos, bf_geo_camera_pos());")
+	fmt.sbprintln(&out, "    if (bf_foliage_fade_discard(bf_foliage_fade, inWorldPos)) discard;")
+	if transparent {
+		fmt.sbprintln(&out, "    if (pc.materialRenderType != 2u) discard;")
+	} else {
+		fmt.sbprintln(&out, "    if (pc.materialRenderType == 2u) discard;")
+	}
+	fmt.sbprintln(&out, "    bf_geo_world_normal = normalize(inNormal);")
+	fmt.sbprintln(&out, "    if (gl_FrontFacing && inFoliageCard == 0u) bf_geo_world_normal = -bf_geo_world_normal;")
+	fmt.sbprintln(&out, "    vec2 bf_uv = inUV;")
+
+	stmts := strings.to_string(ec.statements)
+	if len(stmts) > 0 do strings.write_string(&out, stmts)
+	fmt.sbprintf(&out, "    vec3 bf_base = %s;\n", base)
+	fmt.sbprintf(&out, "    vec3 bf_emissive = %s;\n", emissive)
+	fmt.sbprintf(&out, "    float bf_alpha = %s;\n", opacity)
+	fmt.sbprintf(&out, "    float bf_metallic = clamp(%s, 0.0, 1.0);\n", metallic)
+	fmt.sbprintf(&out, "    float bf_roughness = clamp(%s, 0.045, 1.0);\n", roughness)
+	fmt.sbprintf(&out, "    float bf_ao = clamp(%s, 0.0, 1.0);\n", ao)
+	if m != nil && m.surface.porosity != nil {
+		fmt.sbprintf(&out, "    float bf_porosity = clamp(%s, 0.0, 1.0);\n", porosity)
+	}
+	fmt.sbprintf(&out, "    vec3 bf_subsurface = %s;\n", subsurface)
+	if alpha_test {
+		cutoff := m.alpha_cutoff > 0 ? m.alpha_cutoff : 0.5
+		fmt.sbprintln(&out, "    bool bf_a2c = (pc.shadingFlags & BF_SHADING_ALPHA_TO_COVERAGE) != 0u;")
+		fmt.sbprintln(&out, "    if (bf_a2c) { if (bf_alpha <= 0.0) discard; } else {")
+		fmt.sbprintf(&out, "        if (bf_alpha < %.6g) discard;\n", f64(cutoff))
+		fmt.sbprintln(&out, "    }")
+	} else {
+		fmt.sbprintln(&out, "    bool bf_a2c = false;")
+	}
+	if normal_world {
+		fmt.sbprintf(&out, "    vec3 bf_N = normalize(%s);\n", normal_tangent)
+	} else if normal_map {
+		fmt.sbprintf(&out, "    vec3 bf_nt = %s;\n", normal_tangent)
+		fmt.sbprintln(&out, "    vec3 bf_T, bf_B;")
+		fmt.sbprintln(&out, "    build_tbn(bf_geo_world_normal, inTangent, bf_T, bf_B);")
+		fmt.sbprintln(&out, "    vec3 bf_N = normalize(bf_T * bf_nt.x + bf_B * bf_nt.y + bf_geo_world_normal * bf_nt.z);")
+	} else {
+		fmt.sbprintln(&out, "    vec3 bf_N = bf_geo_world_normal;")
+	}
+	if unlit {
+		fmt.sbprintln(&out, "    vec3 bf_lit_base = vec3(0.0);")
+		fmt.sbprintln(&out, "    vec3 bf_lit_emissive = bf_emissive + bf_base;")
+	} else {
+		fmt.sbprintln(&out, "    vec3 bf_lit_base = bf_base;")
+		fmt.sbprintln(&out, "    vec3 bf_lit_emissive = bf_emissive;")
+	}
+	fmt.sbprintln(&out, "    Geometry_Surface bf_s;")
+	fmt.sbprintln(&out, "    bf_s.base_colour = bf_lit_base;")
+	fmt.sbprintln(&out, "    bf_s.normal = bf_N;")
+	fmt.sbprintln(&out, "    bf_s.emissive = bf_lit_emissive;")
+	fmt.sbprintln(&out, "    bf_s.subsurface = bf_subsurface;")
+	fmt.sbprintln(&out, "    bf_s.metallic = bf_metallic;")
+	fmt.sbprintln(&out, "    bf_s.roughness = bf_roughness;")
+	fmt.sbprintln(&out, "    bf_s.ao = bf_ao;")
+	fmt.sbprintln(&out, "    bf_s.opacity = bf_alpha;")
+	if transparent {
+		fmt.sbprintln(&out, "    bf_s.transparent = true;")
+	} else {
+		fmt.sbprintln(&out, "    bf_s.transparent = false;")
+	}
+	fmt.sbprintln(&out, "    bf_s.alpha_to_coverage = bf_a2c;")
+	if normal_map {
+		fmt.sbprintln(&out, "    bf_s.has_normal_map = true;")
+	} else {
+		fmt.sbprintln(&out, "    bf_s.has_normal_map = false;")
+	}
+	fmt.sbprintln(&out, "    bf_s.interior_shadow = clamp(inFoliageInterior, 0.0, 1.0);")
+	fmt.sbprintln(&out, "    bf_s.lod = UNPACK_VISIBILITY_LOD(inId.z);")
+	fmt.sbprintln(&out, "    outColor = bf_shade_geometry(inWorldPos, bf_s);")
+	fmt.sbprintln(&out, "}")
+	return strings.to_string(out)
 }

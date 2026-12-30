@@ -366,8 +366,8 @@ project_demo_session_host_sync_day_seed :: proc() {
 project_demo_session_tick_day_clock :: proc() {
 	if PROJECT_MAIN_MENU.active || PROJECT_GAME_MENU.active do return
 	if !project_demo_map_is_active() do return
-	// The stress field keeps its authored mid-day storm; letting the day clock
-	// advance would drift the seeded weather away from the map defaults.
+	// The stress field keeps its authored clear mid-day look; letting the day
+	// clock advance would drift the seeded weather away from the map defaults.
 	if project_demo_stress_map_active() do return
 	dt := PROJECT_DEMO_FRAME_DT
 	if !(dt > 0.0) do return

@@ -44,6 +44,7 @@ BMAT_MATERIAL_DEFAULT :: BMAT_Material {
 	metallic_factor      = 1.0,
 	roughness_factor     = 1.0,
 	occlusion_strength   = 1.0,
+	subsurface_colour    = [3]f32{0, 0, 0},
 	double_sided         = 0,
 	transparent          = 0,
 	alpha_tested         = 0,

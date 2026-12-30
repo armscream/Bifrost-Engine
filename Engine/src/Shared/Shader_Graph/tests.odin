@@ -76,7 +76,7 @@ test_emit_terrain_fragment_lighting_and_wind :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(glsl, "vec3 bf_world_wind(vec3 world)"))
 	testing.expect(t, strings.contains(glsl, "bf_world_wind(v_world)"))
 	testing.expect(t, strings.contains(glsl, "bf_terrain_direct(bf_ctx, bf_scb, v_world"))
-	testing.expect(t, strings.contains(glsl, "bf_terrain_ambient_diffuse(bf_ctx"))
+	testing.expect(t, strings.contains(glsl, "bf_terrain_ambient(bf_ctx"))
 	testing.expect(t, strings.contains(glsl, "#include \"Includes/Common/TerrainLighting.glsl\""))
 	testing.expect(t, strings.contains(glsl, "#define bf_time (pc.terrain.wind_time.z)"))
 	// Emitted helpers read `pc`, so the push constant block must precede them.
@@ -619,4 +619,69 @@ test_variant_key_ignores_material_values :: proc(t: ^testing.T) {
 	testing.expect(t, variant_key(&m1) == variant_key(&m2))
 	testing.expect(t, variant_key(&m1) != variant_key(&m3))
 	testing.expect(t, variant_key(&m1).features == Features{})
+}
+
+// The geometry emitter pairs with Traditional.vert and links the shared
+// GeometryLighting header so graph materials shade exactly like the standard
+// material path.
+@(test)
+test_emit_geometry_fragment_matches_traditional_interface :: proc(t: ^testing.T) {
+	b: Builder
+	builder_init(&b)
+	defer builder_destroy(&b)
+
+	m := Material {
+		bucket  = {domain = .Geometry, material_class = .Opaque, cull = .None},
+		features = {.Subsurface, .Alpha_Test},
+		surface = {
+			base_colour    = vec3_expr(&b, 0.3, 0.6, 0.2),
+			subsurface     = vec3_expr(&b, 0.4, 0.7, 0.2),
+			opacity_mask   = f32_expr(&b, 0.8),
+			normal_tangent = vec3_expr(&b, 0, 0, 1),
+		},
+	}
+	m.alpha_cutoff = 0.5
+	glsl := emit_geometry_fragment(&m)
+	defer delete(glsl)
+
+	testing.expect(t, strings.contains(glsl, "#version 460"))
+	testing.expect(t, strings.contains(glsl, "#include \"Includes/Common/GeometryLighting.glsl\""))
+	testing.expect(t, strings.contains(glsl, "layout(location = 0) in vec3 inNormal"))
+	testing.expect(t, strings.contains(glsl, "layout(location = 4) in vec3 inWorldPos"))
+	testing.expect(t, strings.contains(glsl, "layout(location = 7) in float inFoliageFade"))
+	testing.expect(t, strings.contains(glsl, "layout(location = 0) out vec4 outColor"))
+	testing.expect(t, strings.contains(glsl, "bf_lod_fade_discard(inLodFade"))
+	testing.expect(t, strings.contains(glsl, "float bf_foliage_fade = inFoliageFade;"))
+	testing.expect(t, strings.contains(glsl, "bf_foliage_grazing_fade(inWorldPos, bf_geo_camera_pos())"))
+	testing.expect(t, strings.contains(glsl, "bf_foliage_fade_discard(bf_foliage_fade"))
+	testing.expect(t, strings.contains(glsl, "bf_s.interior_shadow = clamp(inFoliageInterior, 0.0, 1.0)"))
+	testing.expect(t, strings.contains(glsl, "bf_shade_geometry(inWorldPos, bf_s)"))
+	testing.expect(t, strings.contains(glsl, "bf_s.subsurface = bf_subsurface"))
+	testing.expect(t, strings.contains(glsl, "if (bf_alpha < 0.5) discard"))
+}
+
+// Geometry graphs that lower to the standard surface (leaves included) use the
+// precompiled standard variant instead of emitting a new shader, which keeps the
+// pipeline count bounded.
+@(test)
+test_geometry_standard_variant_mapping :: proc(t: ^testing.T) {
+	leaf := Variant_Key {
+		bucket   = {domain = .Geometry, material_class = .Opaque, cull = .None},
+		features = {.Subsurface, .Alpha_Test},
+	}
+	testing.expect(t, geometry_variant_is_standard(leaf))
+	testing.expect_value(t, geometry_standard_variant_id(leaf), GEOMETRY_VARIANT_STANDARD_FOLIAGE)
+
+	plain := Variant_Key {
+		bucket = {domain = .Geometry, material_class = .Opaque, cull = .Back},
+	}
+	testing.expect(t, geometry_variant_is_standard(plain))
+	testing.expect_value(t, geometry_standard_variant_id(plain), GEOMETRY_VARIANT_STANDARD)
+
+	pom := Variant_Key {
+		bucket   = {domain = .Geometry, material_class = .Opaque, cull = .Back},
+		features = {.POM},
+	}
+	testing.expect(t, !geometry_variant_is_standard(pom))
+	testing.expect(t, !geometry_variant_is_standard(Variant_Key{bucket = {domain = .Terrain}}))
 }

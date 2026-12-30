@@ -1,4 +1,4 @@
-graph version=1 kind="Terrain Material" zoom=1.5587627 pan=111.329704,-68.20298 grid=1 grid_size=20 grid_major=4 snap=0
+graph version=1 kind="Terrain Material" zoom=0.6867816 pan=71.427444,-33.750656 grid=1 grid_size=20 grid_major=4 snap=0
 meta key="atlas" value="1"
 meta key="virtual" value="1"
 kind name="Terrain Material" description="Terrain material dataflow" execution=0 allowed=""
@@ -86,6 +86,8 @@ type name="Desaturation" category="Utility" description="Blends a colour toward 
 type name="Constant Bias Scale" category="Utility" description="(Input + Bias) * Scale" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
 type name="Sphere Mask" category="Utility" description="Soft spherical mask between two points" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
 type name="Derive Normal Z" category="Utility" description="Reconstructs a unit normal Z from a tangent XY" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Separate AO & Specular" category="Utility" description="Splits a packed AO/Specular channel around 0.5 using Contrast" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
+type name="Derive Porosity" category="Utility" description="Derives porosity from metallic (1 - Metallic)" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
 type name="Rotate About Axis" category="Utility" description="Rodrigues rotation of a vector about an axis" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
 type name="Custom" category="Custom" description="A verbatim GLSL expression" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
 type name="Make Material Attributes" category="Material Attributes" description="Bundles the surface attributes into one pin" default_size=0,0 min_size=96,40 max_size=1200,1200 resizable=0 collapsible=0 add_inputs=0 add_outputs=0 max_inputs=0 max_outputs=0 input_type="" output_type="" input_prefix="" output_prefix=""
@@ -129,6 +131,7 @@ port node=3 id=18 name="Z" direction=Input port_kind=data type="float" capacity=
 port node=3 id=19 name="Opacity" direction=Input port_kind=data type="float" capacity=1 visible=1 tooltip="" default_kind=Float default=1
 port node=3 id=20 name="Opacity Mask" direction=Input port_kind=data type="float" capacity=1 visible=1 tooltip="" default_kind=Float default=1
 port node=3 id=21 name="Temperature" direction=Input port_kind=data type="float" capacity=1 visible=1 tooltip="" default_kind=Float default=0.34
+port node=3 id=22 name="Porosity" direction=Input port_kind=data type="float" capacity=1 colour=0.92,0.92,0.92,1 visible=1 tooltip="" default_kind=Float default=0
 config node=3 key="spom" kind=Bool value=0 read_only=1
 config node=3 key="POM Depth" kind=Float value=0.04 read_only=0
 config node=3 key="Triplanar" kind=Bool value=0 read_only=0

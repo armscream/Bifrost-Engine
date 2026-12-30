@@ -17,7 +17,7 @@ import "base:runtime"
 BMAT_MAGIC :: [4]u8{'B', 'M', 'A', 'T'}
 
 BMAT_VERSION_MAJOR :: u32(1)
-BMAT_VERSION_MINOR :: u32(1)
+BMAT_VERSION_MINOR :: u32(2)
 BMAT_VERSION_PATCH :: u32(0)
 
 BMAT_VERSION :: u32(
@@ -71,6 +71,26 @@ BMAT_Material_V1 :: struct #packed {
 	alpha_to_coverage:   u32,
 }
 
+// BMAT_Material_V2 is the pre-subsurface record (92 bytes): the custom texture
+// slot and the alpha-to-coverage opt-in are present, subsurface is not.
+BMAT_Material_V2 :: struct #packed {
+	name_offset:         u32,
+	texture_sources:     [BMAT_SLOT_COUNT]u32,
+	base_color_factor:   [4]f32,
+	emissive_factor:     [3]f32,
+	emissive_strength:   f32,
+	metallic_factor:     f32,
+	roughness_factor:    f32,
+	occlusion_strength:  f32,
+	double_sided:        u32,
+	transparent:         u32,
+	alpha_tested:        u32,
+	async_load:          u32,
+	// Was a reserved word; now the per-material alpha-to-coverage opt-in.
+	// Repurposed in place so existing cooked assets (0) stay valid.
+	alpha_to_coverage:   u32,
+}
+
 BMAT_Material :: struct #packed {
 	name_offset:         u32,
 	texture_sources:     [BMAT_SLOT_COUNT]u32,
@@ -87,6 +107,8 @@ BMAT_Material :: struct #packed {
 	// Was a reserved word; now the per-material alpha-to-coverage opt-in.
 	// Repurposed in place so existing cooked assets (0) stay valid.
 	alpha_to_coverage:   u32,
+	// Linear thin-surface transmission tint; zero disables subsurface scattering.
+	subsurface_colour:   [3]f32,
 }
 
 Bmat_View :: struct {
@@ -118,14 +140,15 @@ bmat_view_parse :: proc(
 
 	material_bytes := container_section(&container, BMAT_SECTION_MATERIALS)
 	new_count := len(material_bytes) / size_of(BMAT_Material) if len(material_bytes) % size_of(BMAT_Material) == 0 else -1
+	v2_count := len(material_bytes) / size_of(BMAT_Material_V2) if len(material_bytes) % size_of(BMAT_Material_V2) == 0 else -1
 	old_count := len(material_bytes) / size_of(BMAT_Material_V1) if len(material_bytes) % size_of(BMAT_Material_V1) == 0 else -1
-	if new_count < 0 && old_count < 0 {
+	if new_count < 0 && v2_count < 0 && old_count < 0 {
 		bmat_view_destroy(&view)
 		return {}, false
 	}
-	// Prefer the current record size; an old baked file still loads with V1
-	// defaults (no thermal mask).
-	count := new_count >= 0 ? new_count : old_count
+	// Prefer the current record size; older baked files still load with zero
+	// subsurface and (for V1) no custom texture slot.
+	count := new_count >= 0 ? new_count : (v2_count >= 0 ? v2_count : old_count)
 	if view.header.material_count != 0 && int(view.header.material_count) != count {
 		bmat_view_destroy(&view)
 		return {}, false
@@ -134,9 +157,30 @@ bmat_view_parse :: proc(
 	view.strings = container_section(&container, BMAT_SECTION_STRINGS)
 	view.materials = make([]BMAT_Material, count, allocator)
 	if count > 0 {
-		if new_count >= 0 {
+		switch {
+		case new_count >= 0:
 			runtime.mem_copy(raw_data(view.materials), raw_data(material_bytes), len(material_bytes))
-		} else {
+		case v2_count >= 0:
+			old := cast([^]BMAT_Material_V2)raw_data(material_bytes)
+			for i in 0 ..< count {
+				src := old[i]
+				dst := &view.materials[i]
+				dst.name_offset = src.name_offset
+				dst.texture_sources = src.texture_sources
+				dst.base_color_factor = src.base_color_factor
+				dst.emissive_factor = src.emissive_factor
+				dst.emissive_strength = src.emissive_strength
+				dst.metallic_factor = src.metallic_factor
+				dst.roughness_factor = src.roughness_factor
+				dst.occlusion_strength = src.occlusion_strength
+				dst.double_sided = src.double_sided
+				dst.transparent = src.transparent
+				dst.alpha_tested = src.alpha_tested
+				dst.async_load = src.async_load
+				dst.alpha_to_coverage = src.alpha_to_coverage
+				dst.subsurface_colour = {}
+			}
+		case:
 			old := cast([^]BMAT_Material_V1)raw_data(material_bytes)
 			for i in 0 ..< count {
 				src := old[i]
@@ -155,6 +199,7 @@ bmat_view_parse :: proc(
 				dst.alpha_tested = src.alpha_tested
 				dst.async_load = src.async_load
 				dst.alpha_to_coverage = src.alpha_to_coverage
+				dst.subsurface_colour = {}
 			}
 		}
 	}

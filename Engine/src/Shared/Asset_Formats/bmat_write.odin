@@ -19,6 +19,7 @@ Bmat_Material_Input :: struct {
 	metallic_factor:    f32,
 	roughness_factor:   f32,
 	occlusion_strength: f32,
+	subsurface_colour:  [3]f32,
 	double_sided:       bool,
 	transparent:        bool,
 	alpha_tested:       bool,
@@ -51,6 +52,7 @@ bmat_material_input_from_record :: proc(
 	input.metallic_factor    = material.metallic_factor
 	input.roughness_factor   = material.roughness_factor
 	input.occlusion_strength = material.occlusion_strength
+	input.subsurface_colour  = material.subsurface_colour
 	input.double_sided       = material.double_sided != 0
 	input.transparent        = material.transparent != 0
 	input.alpha_tested       = material.alpha_tested != 0
@@ -74,6 +76,7 @@ bmat_material_input_from_graph_source :: proc(
 	input.metallic_factor    = src.metallic_factor
 	input.roughness_factor   = src.roughness_factor
 	input.occlusion_strength = src.occlusion_strength
+	input.subsurface_colour  = src.subsurface_colour
 	input.double_sided       = src.double_sided
 	input.transparent        = src.transparent
 	input.alpha_tested       = src.alpha_tested
@@ -102,6 +105,7 @@ bmat_material_record :: proc(
 	rec.metallic_factor    = input.metallic_factor
 	rec.roughness_factor   = input.roughness_factor
 	rec.occlusion_strength = input.occlusion_strength
+	rec.subsurface_colour  = input.subsurface_colour
 	rec.double_sided       = input.double_sided ? 1 : 0
 	rec.transparent        = input.transparent ? 1 : 0
 	rec.alpha_tested       = input.alpha_tested ? 1 : 0

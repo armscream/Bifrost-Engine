@@ -21,6 +21,7 @@ mg_bake_test_source :: proc() -> Material_Graph_Source {
 		metallic_factor    = 0.5,
 		roughness_factor   = 0.75,
 		occlusion_strength = 0.8,
+		subsurface_colour  = {0.3, 0.6, 0.1},
 		double_sided       = true,
 		transparent        = true,
 		alpha_to_coverage  = true,
@@ -59,6 +60,9 @@ material_graph_bake_round_trips_generated_material :: proc(t: ^testing.T) {
 	mg_bake_test_near(t, bake.source.emissive_factor[1], 0.2, "emissive g")
 	mg_bake_test_near(t, bake.source.emissive_factor[2], 0.1, "emissive b")
 	mg_bake_test_near(t, bake.source.emissive_strength, 1, "emissive strength")
+	mg_bake_test_near(t, bake.source.subsurface_colour[0], 0.3, "subsurface r")
+	mg_bake_test_near(t, bake.source.subsurface_colour[1], 0.6, "subsurface g")
+	mg_bake_test_near(t, bake.source.subsurface_colour[2], 0.1, "subsurface b")
 	testing.expect(t, bake.source.double_sided, "double sided flag")
 	testing.expect(t, bake.source.transparent, "transparent flag")
 	testing.expect(t, !bake.source.alpha_tested, "blend is not alpha tested")

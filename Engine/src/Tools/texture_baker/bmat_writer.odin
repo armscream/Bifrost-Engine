@@ -31,6 +31,7 @@ BMAT_Material_Input :: struct {
 	metallic_factor:    f32,
 	roughness_factor:   f32,
 	occlusion_strength: f32,
+	subsurface_colour:  [3]f32,
 	double_sided:       bool,
 	transparent:        bool,
 	alpha_tested:       bool,
@@ -49,6 +50,7 @@ BMAT_Material_Input_DEFAULT :: BMAT_Material_Input {
 	metallic_factor    = 1.0,
 	roughness_factor   = 1.0,
 	occlusion_strength = 1.0,
+	subsurface_colour  = [3]f32{0, 0, 0},
 	double_sided       = false,
 	transparent        = false,
 	alpha_tested       = false,
@@ -203,6 +205,7 @@ bmat_input_to_record :: proc(input: BMAT_Material_Input, name_off: u32, tex_offs
 	rec.metallic_factor    = input.metallic_factor
 	rec.roughness_factor   = input.roughness_factor
 	rec.occlusion_strength = input.occlusion_strength
+	rec.subsurface_colour  = input.subsurface_colour
 	rec.double_sided       = input.double_sided       ? 1 : 0
 	rec.transparent        = input.transparent        ? 1 : 0
 	rec.alpha_tested       = input.alpha_tested       ? 1 : 0

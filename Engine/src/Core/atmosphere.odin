@@ -899,9 +899,11 @@ weather_derive_optics :: proc(climate: Climate_Settings, out: ^Day_Weather) {
 	out.fog_density_scale = 0.40 + 0.75 * out.overcast + 1.00 * out.ground_fog + 0.25 * out.haze +
 		0.35 * out.storm_intensity
 	// Additive floor so maps with negligible authored fog still get visible
-	// ground mist / froxel fog on seeded foggy days.
-	out.fog_density_add = 0.040 * out.ground_fog + 0.012 * out.froxel_fog +
-		0.030 * out.storm_intensity
+	// ground mist / froxel fog on seeded foggy days. Per-metre extinction: keep
+	// storm totals in the ~100-250 m visibility range so surface detail, AO and
+	// shadows stay readable through heavy rain instead of becoming a grey wall.
+	out.fog_density_add = 0.012 * out.ground_fog + 0.004 * out.froxel_fog +
+		0.008 * out.storm_intensity
 	// Fog height follows the condensation level: a low cloud base means a tall,
 	// saturated layer while a high arid base keeps ground fog shallow.
 	cloud_base := out.cloud_base_m > 0.0 ? out.cloud_base_m : normals.cloud_base_m
