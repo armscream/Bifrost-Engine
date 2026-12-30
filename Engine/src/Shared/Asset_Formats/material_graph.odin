@@ -695,10 +695,13 @@ material_graph_build_text :: proc(
 	base_tex := src.texture_sources[BMAT_SLOT_BASE_COLOR]
 	normal_tex := src.texture_sources[BMAT_SLOT_NORMAL]
 	mr_tex := src.texture_sources[BMAT_SLOT_METALLIC_ROUGHNESS]
+	metallic_tex := src.texture_sources[BMAT_SLOT_METALLIC]
+	roughness_tex := src.texture_sources[BMAT_SLOT_ROUGHNESS]
 	emissive_tex := src.texture_sources[BMAT_SLOT_EMISSIVE]
 	occlusion_tex := src.texture_sources[BMAT_SLOT_OCCLUSION]
 
 	has_any_texture := len(base_tex) > 0 || len(normal_tex) > 0 || len(mr_tex) > 0 ||
+		len(metallic_tex) > 0 || len(roughness_tex) > 0 ||
 		len(emissive_tex) > 0 || len(occlusion_tex) > 0
 
 	uv: MG_UV_Node
@@ -770,7 +773,7 @@ material_graph_build_text :: proc(
 		mg_wire(&w, normal.node, normal.normal, out.node, out.normal)
 	}
 
-	// Metallic (B) and roughness (G) from the packed glTF map, or constants.
+	// Metallic (B) and roughness (G) from a packed glTF map, separate maps, or constants.
 	if len(mr_tex) > 0 {
 		sampler := mg_add_texture_sampler(&w, 240, 560, mr_tex)
 		if has_uv do mg_wire(&w, uv.node, uv.uv, sampler.node, sampler.uv)
@@ -795,10 +798,42 @@ material_graph_build_text :: proc(
 			mg_wire(&w, split.node, split.g, out.node, out.roughness)
 		}
 	} else {
-		metallic := mg_add_constant(&w, 520, 500, src.metallic_factor)
-		mg_wire(&w, metallic.node, metallic.value, out.node, out.metallic)
-		roughness := mg_add_constant(&w, 520, 600, src.roughness_factor)
-		mg_wire(&w, roughness.node, roughness.value, out.node, out.roughness)
+		if len(metallic_tex) > 0 {
+			sampler := mg_add_texture_sampler(&w, 240, 560, metallic_tex)
+			if has_uv do mg_wire(&w, uv.node, uv.uv, sampler.node, sampler.uv)
+			split := mg_add_split_rgba(&w, 520, 560)
+			mg_wire(&w, sampler.node, sampler.rgba, split.node, split.rgba)
+			if abs(src.metallic_factor - 1) > 1e-6 {
+				factor := mg_add_constant(&w, 760, 660, src.metallic_factor)
+				mul := mg_add_multiply(&w, 920, 650)
+				mg_wire(&w, split.node, split.b, mul.node, mul.a)
+				mg_wire(&w, factor.node, factor.value, mul.node, mul.b)
+				mg_wire(&w, mul.node, mul.result, out.node, out.metallic)
+			} else {
+				mg_wire(&w, split.node, split.b, out.node, out.metallic)
+			}
+		} else {
+			metallic := mg_add_constant(&w, 520, 500, src.metallic_factor)
+			mg_wire(&w, metallic.node, metallic.value, out.node, out.metallic)
+		}
+		if len(roughness_tex) > 0 {
+			sampler := mg_add_texture_sampler(&w, 240, 680, roughness_tex)
+			if has_uv do mg_wire(&w, uv.node, uv.uv, sampler.node, sampler.uv)
+			split := mg_add_split_rgba(&w, 520, 680)
+			mg_wire(&w, sampler.node, sampler.rgba, split.node, split.rgba)
+			if abs(src.roughness_factor - 1) > 1e-6 {
+				factor := mg_add_constant(&w, 760, 780, src.roughness_factor)
+				mul := mg_add_multiply(&w, 920, 770)
+				mg_wire(&w, split.node, split.g, mul.node, mul.a)
+				mg_wire(&w, factor.node, factor.value, mul.node, mul.b)
+				mg_wire(&w, mul.node, mul.result, out.node, out.roughness)
+			} else {
+				mg_wire(&w, split.node, split.g, out.node, out.roughness)
+			}
+		} else {
+			roughness := mg_add_constant(&w, 520, 600, src.roughness_factor)
+			mg_wire(&w, roughness.node, roughness.value, out.node, out.roughness)
+		}
 	}
 
 	// Occlusion: glTF's occlusion map red channel scaled by occlusion strength.

@@ -6,7 +6,7 @@ import UI "../UI"
 import Core ".."
 
 EDITOR_EXTENSION_POINT_SERVICE_NAME :: "BF_Editor.ExtensionPoint"
-EDITOR_EXTENSION_POINT_VERSION      :: u32(38)
+EDITOR_EXTENSION_POINT_VERSION      :: u32(39)
 
 // Tab host keys with special meaning in Editor_Tab_Ref. Any other host key
 // names a tool tab host published through register_tool_tab_host.
@@ -177,7 +177,7 @@ Editor_Preview_Material :: struct {
 	roughness_factor:   f32,
 	occlusion_strength: f32,
 	transparent:        bool,
-	texture_sources:    [6]Editor_String,
+	texture_sources:    [8]Editor_String,
 }
 
 // Editor_Preview_Provider returns true when its panel currently owns the

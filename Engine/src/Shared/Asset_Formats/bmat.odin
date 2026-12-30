@@ -17,7 +17,7 @@ import "base:runtime"
 BMAT_MAGIC :: [4]u8{'B', 'M', 'A', 'T'}
 
 BMAT_VERSION_MAJOR :: u32(1)
-BMAT_VERSION_MINOR :: u32(2)
+BMAT_VERSION_MINOR :: u32(3)
 BMAT_VERSION_PATCH :: u32(0)
 
 BMAT_VERSION :: u32(
@@ -35,7 +35,10 @@ BMAT_SLOT_METALLIC_ROUGHNESS :: 2
 BMAT_SLOT_EMISSIVE           :: 3
 BMAT_SLOT_OCCLUSION          :: 4
 BMAT_SLOT_CUSTOM_0       :: 5
-BMAT_SLOT_COUNT              :: 6
+BMAT_SLOT_METALLIC           :: 6
+BMAT_SLOT_ROUGHNESS          :: 7
+BMAT_SLOT_COUNT              :: 8
+BMAT_SLOT_COUNT_V2           :: 6
 BMAT_SLOT_COUNT_V1           :: 5
 
 
@@ -75,7 +78,7 @@ BMAT_Material_V1 :: struct #packed {
 // slot and the alpha-to-coverage opt-in are present, subsurface is not.
 BMAT_Material_V2 :: struct #packed {
 	name_offset:         u32,
-	texture_sources:     [BMAT_SLOT_COUNT]u32,
+	texture_sources:     [BMAT_SLOT_COUNT_V2]u32,
 	base_color_factor:   [4]f32,
 	emissive_factor:     [3]f32,
 	emissive_strength:   f32,
@@ -89,6 +92,27 @@ BMAT_Material_V2 :: struct #packed {
 	// Was a reserved word; now the per-material alpha-to-coverage opt-in.
 	// Repurposed in place so existing cooked assets (0) stay valid.
 	alpha_to_coverage:   u32,
+}
+
+// BMAT_Material_V3 is the pre-separate-metallic-roughness record (104 bytes).
+BMAT_Material_V3 :: struct #packed {
+	name_offset:         u32,
+	texture_sources:     [BMAT_SLOT_COUNT_V2]u32,
+	base_color_factor:   [4]f32,
+	emissive_factor:     [3]f32,
+	emissive_strength:   f32,
+	metallic_factor:     f32,
+	roughness_factor:    f32,
+	occlusion_strength:  f32,
+	double_sided:        u32,
+	transparent:         u32,
+	alpha_tested:        u32,
+	async_load:          u32,
+	// Was a reserved word; now the per-material alpha-to-coverage opt-in.
+	// Repurposed in place so existing cooked assets (0) stay valid.
+	alpha_to_coverage:   u32,
+	// Linear thin-surface transmission tint; zero disables subsurface scattering.
+	subsurface_colour:   [3]f32,
 }
 
 BMAT_Material :: struct #packed {
@@ -140,16 +164,31 @@ bmat_view_parse :: proc(
 
 	material_bytes := container_section(&container, BMAT_SECTION_MATERIALS)
 	new_count := len(material_bytes) / size_of(BMAT_Material) if len(material_bytes) % size_of(BMAT_Material) == 0 else -1
+	v3_count := len(material_bytes) / size_of(BMAT_Material_V3) if len(material_bytes) % size_of(BMAT_Material_V3) == 0 else -1
 	v2_count := len(material_bytes) / size_of(BMAT_Material_V2) if len(material_bytes) % size_of(BMAT_Material_V2) == 0 else -1
-	old_count := len(material_bytes) / size_of(BMAT_Material_V1) if len(material_bytes) % size_of(BMAT_Material_V1) == 0 else -1
-	if new_count < 0 && v2_count < 0 && old_count < 0 {
-		bmat_view_destroy(&view)
-		return {}, false
+	v1_count := len(material_bytes) / size_of(BMAT_Material_V1) if len(material_bytes) % size_of(BMAT_Material_V1) == 0 else -1
+
+	// Match the header's material count to pick the record layout: a byte size
+	// can divide evenly by more than one historical record size at some counts.
+	record_kind := 0
+	count := -1
+	if view.header.material_count != 0 {
+		expected := int(view.header.material_count)
+		switch {
+		case new_count == expected: count = new_count; record_kind = 4
+		case v3_count == expected:  count = v3_count;  record_kind = 3
+		case v2_count == expected:  count = v2_count;  record_kind = 2
+		case v1_count == expected:  count = v1_count;  record_kind = 1
+		}
+	} else {
+		switch {
+		case new_count >= 0: count = new_count; record_kind = 4
+		case v3_count >= 0:  count = v3_count;  record_kind = 3
+		case v2_count >= 0:  count = v2_count;  record_kind = 2
+		case v1_count >= 0:  count = v1_count;  record_kind = 1
+		}
 	}
-	// Prefer the current record size; older baked files still load with zero
-	// subsurface and (for V1) no custom texture slot.
-	count := new_count >= 0 ? new_count : (v2_count >= 0 ? v2_count : old_count)
-	if view.header.material_count != 0 && int(view.header.material_count) != count {
+	if count < 0 {
 		bmat_view_destroy(&view)
 		return {}, false
 	}
@@ -157,16 +196,40 @@ bmat_view_parse :: proc(
 	view.strings = container_section(&container, BMAT_SECTION_STRINGS)
 	view.materials = make([]BMAT_Material, count, allocator)
 	if count > 0 {
-		switch {
-		case new_count >= 0:
+		switch record_kind {
+		case 4:
 			runtime.mem_copy(raw_data(view.materials), raw_data(material_bytes), len(material_bytes))
-		case v2_count >= 0:
+		case 3:
+			old := cast([^]BMAT_Material_V3)raw_data(material_bytes)
+			for i in 0 ..< count {
+				src := old[i]
+				dst := &view.materials[i]
+				dst.name_offset = src.name_offset
+				for s in 0 ..< BMAT_SLOT_COUNT_V2 do dst.texture_sources[s] = src.texture_sources[s]
+				dst.texture_sources[BMAT_SLOT_METALLIC] = 0
+				dst.texture_sources[BMAT_SLOT_ROUGHNESS] = 0
+				dst.base_color_factor = src.base_color_factor
+				dst.emissive_factor = src.emissive_factor
+				dst.emissive_strength = src.emissive_strength
+				dst.metallic_factor = src.metallic_factor
+				dst.roughness_factor = src.roughness_factor
+				dst.occlusion_strength = src.occlusion_strength
+				dst.double_sided = src.double_sided
+				dst.transparent = src.transparent
+				dst.alpha_tested = src.alpha_tested
+				dst.async_load = src.async_load
+				dst.alpha_to_coverage = src.alpha_to_coverage
+				dst.subsurface_colour = src.subsurface_colour
+			}
+		case 2:
 			old := cast([^]BMAT_Material_V2)raw_data(material_bytes)
 			for i in 0 ..< count {
 				src := old[i]
 				dst := &view.materials[i]
 				dst.name_offset = src.name_offset
-				dst.texture_sources = src.texture_sources
+				for s in 0 ..< BMAT_SLOT_COUNT_V2 do dst.texture_sources[s] = src.texture_sources[s]
+				dst.texture_sources[BMAT_SLOT_METALLIC] = 0
+				dst.texture_sources[BMAT_SLOT_ROUGHNESS] = 0
 				dst.base_color_factor = src.base_color_factor
 				dst.emissive_factor = src.emissive_factor
 				dst.emissive_strength = src.emissive_strength
@@ -180,7 +243,7 @@ bmat_view_parse :: proc(
 				dst.alpha_to_coverage = src.alpha_to_coverage
 				dst.subsurface_colour = {}
 			}
-		case:
+		case 1:
 			old := cast([^]BMAT_Material_V1)raw_data(material_bytes)
 			for i in 0 ..< count {
 				src := old[i]
@@ -188,6 +251,8 @@ bmat_view_parse :: proc(
 				dst.name_offset = src.name_offset
 				for s in 0 ..< BMAT_SLOT_COUNT_V1 do dst.texture_sources[s] = src.texture_sources[s]
 				dst.texture_sources[BMAT_SLOT_CUSTOM_0] = 0
+				dst.texture_sources[BMAT_SLOT_METALLIC] = 0
+				dst.texture_sources[BMAT_SLOT_ROUGHNESS] = 0
 				dst.base_color_factor = src.base_color_factor
 				dst.emissive_factor = src.emissive_factor
 				dst.emissive_strength = src.emissive_strength

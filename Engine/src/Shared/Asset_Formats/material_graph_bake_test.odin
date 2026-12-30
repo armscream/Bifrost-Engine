@@ -1,6 +1,7 @@
 // Engine/src/Shared/Asset_Formats/material_graph_bake_test.odin
 package asset_formats
 
+import "core:mem"
 import "core:os"
 import "core:path/filepath"
 import "core:strings"
@@ -181,6 +182,100 @@ material_graph_bake_preview_accepts_terrain_graphs :: proc(t: ^testing.T) {
 	mg_bake_test_near(t, preview.source.base_color_factor[0], 0.5, "preview base r")
 	mg_bake_test_near(t, preview.source.metallic_factor, 0.25, "preview metallic")
 	mg_bake_test_near(t, preview.source.roughness_factor, 0.5, "preview roughness")
+}
+
+@(test)
+material_graph_bake_accepts_independent_metallic_and_roughness :: proc(t: ^testing.T) {
+	rough_only := Material_Graph_Source {
+		name              = "Rough Only",
+		base_color_factor = {1, 1, 1, 1},
+		emissive_strength = 1,
+		metallic_factor   = 0.25,
+		roughness_factor  = 1,
+	}
+	rough_only.texture_sources[BMAT_SLOT_ROUGHNESS] = "textures/rough.btex"
+	text := material_graph_build_text(rough_only, context.allocator)
+	defer delete(text, context.allocator)
+
+	bake := material_graph_bake_text(text, "", context.allocator)
+	defer material_graph_bake_destroy(&bake, context.allocator)
+	testing.expect(t, bake.ok, bake.message)
+	if bake.ok {
+		mg_bake_test_near(t, bake.source.metallic_factor, 0.25, "metallic constant")
+		mg_bake_test_near(t, bake.source.roughness_factor, 1, "roughness factor")
+		testing.expect_value(
+			t, bake.source.texture_sources[BMAT_SLOT_ROUGHNESS], "textures/rough.btex",
+		)
+		testing.expect_value(t, bake.source.texture_sources[BMAT_SLOT_METALLIC], "")
+		testing.expect_value(t, bake.source.texture_sources[BMAT_SLOT_METALLIC_ROUGHNESS], "")
+	}
+
+	separate := Material_Graph_Source {
+		name              = "Separate Maps",
+		base_color_factor = {1, 1, 1, 1},
+		emissive_strength = 1,
+		metallic_factor   = 1,
+		roughness_factor  = 1,
+	}
+	separate.texture_sources[BMAT_SLOT_METALLIC] = "textures/metal.btex"
+	separate.texture_sources[BMAT_SLOT_ROUGHNESS] = "textures/rough.btex"
+	separate_text := material_graph_build_text(separate, context.allocator)
+	defer delete(separate_text, context.allocator)
+
+	separate_bake := material_graph_bake_text(separate_text, "", context.allocator)
+	defer material_graph_bake_destroy(&separate_bake, context.allocator)
+	testing.expect(t, separate_bake.ok, separate_bake.message)
+	if separate_bake.ok {
+		testing.expect_value(
+			t, separate_bake.source.texture_sources[BMAT_SLOT_METALLIC], "textures/metal.btex",
+		)
+		testing.expect_value(
+			t, separate_bake.source.texture_sources[BMAT_SLOT_ROUGHNESS], "textures/rough.btex",
+		)
+		testing.expect_value(
+			t, separate_bake.source.texture_sources[BMAT_SLOT_METALLIC_ROUGHNESS], "",
+		)
+	}
+}
+
+@(test)
+bmat_parse_expands_pre_separate_metallic_roughness_records :: proc(t: ^testing.T) {
+	table: Asset_String_Table
+	asset_string_table_init(&table, nil, context.allocator)
+	defer asset_string_table_destroy(&table)
+
+	name_offset := asset_string_table_add(&table, "Legacy")
+	tex_offset := asset_string_table_add(&table, "textures/legacy.btex")
+	record: BMAT_Material_V3
+	record.name_offset = name_offset
+	record.texture_sources[BMAT_SLOT_BASE_COLOR] = tex_offset
+	record.metallic_factor = 0.3
+	record.roughness_factor = 0.7
+	records := [1]BMAT_Material_V3{record}
+	header := BMAT_Header_Info {
+		material_count = 1,
+	}
+	sections := [3]Container_Section_Data {
+		{id = BMAT_SECTION_STRINGS, data = table.bytes[:]},
+		{id = BMAT_SECTION_HEADER, data = mem.ptr_to_bytes(&header)},
+		{id = BMAT_SECTION_MATERIALS, data = mem.slice_to_bytes(records[:])},
+	}
+	data, encoded := container_encode(
+		BMAT_MAGIC, BMAT_VERSION, BMAT_FLAG_LITTLE_ENDIAN, sections[:], context.allocator,
+	)
+	if !testing.expect(t, encoded, "legacy container encodes") do return
+	defer delete(data, context.allocator)
+
+	view, parsed := bmat_view_parse(data, context.allocator)
+	defer bmat_view_destroy(&view)
+	if !testing.expect(t, parsed, "legacy container parses") do return
+	if !testing.expect_value(t, len(view.materials), 1) do return
+	material := view.materials[0]
+	testing.expect_value(t, bmat_texture_source(&view, &material, BMAT_SLOT_BASE_COLOR), "textures/legacy.btex")
+	testing.expect_value(t, bmat_texture_source(&view, &material, BMAT_SLOT_METALLIC), "")
+	testing.expect_value(t, bmat_texture_source(&view, &material, BMAT_SLOT_ROUGHNESS), "")
+	mg_bake_test_near(t, material.metallic_factor, 0.3, "legacy metallic")
+	mg_bake_test_near(t, material.roughness_factor, 0.7, "legacy roughness")
 }
 
 @(test)

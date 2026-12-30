@@ -1722,24 +1722,26 @@ mg_bake_build_source :: proc(
 		ctx, output, attributes, "Roughness", 1,
 	)
 	if !roughness_ok do return fail(&source, ctx.err, allocator)
-	if metallic_expr.kind == .Texture && roughness_expr.kind == .Texture {
-		if !strings.equal_fold(metallic_expr.texture, roughness_expr.texture) {
-			mg_bake_fail(ctx, "Metallic and Roughness must sample the same packed texture to bake into a flat PBR material.")
-			return fail(&source, ctx.err, allocator)
-		}
-		if metallic_expr.start_channel != 2 || roughness_expr.start_channel != 1 {
-			mg_bake_fail(ctx, "The metallic-roughness texture must use B for metallic and G for roughness.")
-			return fail(&source, ctx.err, allocator)
-		}
-		source.texture_sources[BMAT_SLOT_METALLIC_ROUGHNESS] = mg_bake_clone_texture(metallic_expr.texture, allocator)
-		source.metallic_factor = metallic_expr.comps[0]
-		source.roughness_factor = roughness_expr.comps[0]
-	} else if metallic_expr.kind == .Const && roughness_expr.kind == .Const {
-		source.metallic_factor = metallic_expr.comps[0]
-		source.roughness_factor = roughness_expr.comps[0]
-	} else {
-		mg_bake_fail(ctx, "Metallic and Roughness must both be constants or both sample the same packed texture.")
+	if metallic_expr.kind == .Texture && metallic_expr.start_channel != 2 {
+		mg_bake_fail(ctx, "Metallic must sample the texture's blue channel to bake into a flat PBR material.")
 		return fail(&source, ctx.err, allocator)
+	}
+	if roughness_expr.kind == .Texture && roughness_expr.start_channel != 1 {
+		mg_bake_fail(ctx, "Roughness must sample the texture's green channel to bake into a flat PBR material.")
+		return fail(&source, ctx.err, allocator)
+	}
+	source.metallic_factor = metallic_expr.comps[0]
+	source.roughness_factor = roughness_expr.comps[0]
+	if metallic_expr.kind == .Texture && roughness_expr.kind == .Texture &&
+	   strings.equal_fold(metallic_expr.texture, roughness_expr.texture) {
+		source.texture_sources[BMAT_SLOT_METALLIC_ROUGHNESS] = mg_bake_clone_texture(metallic_expr.texture, allocator)
+	} else {
+		if metallic_expr.kind == .Texture {
+			source.texture_sources[BMAT_SLOT_METALLIC] = mg_bake_clone_texture(metallic_expr.texture, allocator)
+		}
+		if roughness_expr.kind == .Texture {
+			source.texture_sources[BMAT_SLOT_ROUGHNESS] = mg_bake_clone_texture(roughness_expr.texture, allocator)
+		}
 	}
 
 	ao_expr, _, ao_ok := mg_bake_channel_expr(ctx, output, attributes, "AO", 1)

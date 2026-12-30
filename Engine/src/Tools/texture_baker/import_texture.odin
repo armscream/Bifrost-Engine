@@ -155,6 +155,45 @@ texture_import_same_path :: proc(a, b: string) -> bool {
 }
 
 @(private)
+texture_import_channel_name :: proc(channel: int) -> string {
+	switch channel {
+	case 0: return "r"
+	case 1: return "g"
+	case 2: return "b"
+	case 3: return "a"
+	}
+	return "?"
+}
+
+// texture_import_print_plan logs the whole import request before decoding so a
+// failed channel-pack bake names every output channel and its source.
+@(private)
+texture_import_print_plan :: proc(imp: ^Texture_Import_CLI, name: string) {
+	fmt.printfln("texture_baker: import %s.btex <- %s", name, imp.source)
+	for channel in 0 ..< 4 {
+		path := imp.source
+		src_channel := channel
+		source_label := "primary"
+		if imp.pack_set[channel] && len(imp.pack_path[channel]) > 0 {
+			path = imp.pack_path[channel]
+			src_channel = int(imp.pack_channel[channel])
+			source_label = "pack"
+		}
+		fmt.printfln(
+			"texture_baker:   %s <- %s:%s (%s)",
+			texture_import_channel_name(channel),
+			path,
+			texture_import_channel_name(src_channel),
+			source_label,
+		)
+	}
+	fmt.printfln(
+		"texture_baker:   format=%s colour=%s mips=%d max_size=%d",
+		imp.format, imp.colour, imp.mips, imp.max_size,
+	)
+}
+
+@(private)
 texture_import_pack_active :: proc(imp: ^Texture_Import_CLI) -> bool {
 	for channel in 0 ..< 4 {
 		if !imp.pack_set[channel] do continue
@@ -190,6 +229,7 @@ bake_texture_import :: proc(cli: ^Baker_CLI, ap: ^Core.Asset_Pipeline_Settings) 
 		fmt.eprintfln("texture_baker: cannot create output dir %s: %v", imp.output_dir, mk_err)
 		return false
 	}
+	texture_import_print_plan(imp, name)
 
 	ext := strings.to_lower(filepath.ext(imp.source), context.temp_allocator)
 	if ext == ".ktx2" {
@@ -218,7 +258,7 @@ bake_texture_import :: proc(cli: ^Baker_CLI, ap: ^Core.Asset_Pipeline_Settings) 
 	pixels, width, height, res := decode_image_rgba8(imp.source, context.allocator)
 	if res.error != .None {
 		delete(pixels)
-		fmt.eprintfln("texture_baker: %s: %v", imp.source, res.message)
+		fmt.eprintfln("texture_baker: primary source %s: %v", imp.source, res.message)
 		return false
 	}
 	return texture_import_bake_rgba(imp, ap, pixels, width, height, slot, name)
@@ -369,6 +409,10 @@ texture_import_compose_packed :: proc(
 			src_channel = int(imp.pack_channel[channel])
 		}
 		if src_channel < 0 || src_channel > 3 {
+			fmt.eprintfln(
+				"texture_baker: channel %s has invalid source channel %d",
+				texture_import_channel_name(channel), src_channel,
+			)
 			delete(packed)
 			return {}, false
 		}
@@ -391,7 +435,13 @@ texture_import_compose_packed :: proc(
 				pixels, w, h, res := decode_image_rgba8(path, allocator)
 				if res.error != .None {
 					delete(pixels)
-					fmt.eprintfln("texture_baker: %s: %v", path, res.message)
+					fmt.eprintfln(
+						"texture_baker: channel %s source %s:%s: %v",
+						texture_import_channel_name(channel),
+						path,
+						texture_import_channel_name(src_channel),
+						res.message,
+					)
 					delete(packed)
 					return {}, false
 				}
