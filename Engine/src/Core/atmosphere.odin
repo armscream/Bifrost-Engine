@@ -417,17 +417,21 @@ weather_wind_at :: proc(
 	gust_time := time * math.pow(max(energy / 0.6, 1.0), 0.6)
 
 	gust_seed := transmute(i32)position[0] ~ transmute(i32)position[2]
-	slow := weather_wind_noise1(gust_time * 0.35, gust_seed)
-	fast := weather_wind_noise1(gust_time * 1.9, gust_seed + 1009)
-	slot_coord := gust_time * 0.6 + slow * 0.5
+	slow := weather_wind_noise1(gust_time * 0.30, gust_seed)
+	fast := weather_wind_noise1(gust_time * 1.40, gust_seed + 1009)
+	slot_coord := gust_time * 0.40 + slow * 0.35
 	slot_index := math.floor(slot_coord)
 	slot_phase := slot_coord - slot_index
 	slot_rand := weather_wind_hash1(i32(slot_index) + gust_seed + 211)
-	slot_amp := 0.2 + 0.8 * slot_rand
-	attack := weather_wind_smoother01(slot_phase / 0.10)
-	release := 1.0 - weather_wind_smoother01((slot_phase - 0.10) / 0.08)
+	slot_amp := 0.35 + 0.65 * slot_rand
+	attack := weather_wind_smoother01(slot_phase / 0.34)
+	release := 1.0 - weather_wind_smoother01((slot_phase - 0.34) / 0.46)
 	pulse := attack * release * slot_amp
-	temporal := 0.75 + 0.30 * slow + 0.95 * pulse * (0.6 + 0.4 * fast) + 0.12 * (fast - 0.5)
+	// Gust fronts fade out in calm air and swell gently in strong wind.
+	gust_scale := weather_smoothstep(0.15, 0.85, coherence)
+	temporal := 0.94 + 0.16 * (slow - 0.5) * (0.4 + 0.6 * gust_scale) +
+		0.34 * pulse * (0.7 + 0.3 * fast) * gust_scale +
+		0.05 * (fast - 0.5) * gust_scale
 	floor_gust := 0.25 + 0.5 * coherence
 	gust := max(field_gust * temporal, floor_gust)
 	shear := weather_wind_ground_shear(max(position[1] - ground_y, 0.0))
