@@ -43,6 +43,9 @@ Material_Graph_Source :: struct {
 Material_Graph_Metadata :: struct {
 	is_material:   bool,
 	material_name: string, // owned
+	// container is the optional .bmat container the material belongs to. An
+	// empty value means the shared materials/materials.bmat container.
+	container:     string, // owned
 }
 
 material_graph_metadata_destroy :: proc(
@@ -51,6 +54,7 @@ material_graph_metadata_destroy :: proc(
 ) {
 	if meta == nil do return
 	if len(meta.material_name) > 0 do delete(meta.material_name, allocator)
+	if len(meta.container) > 0 do delete(meta.container, allocator)
 	meta^ = {}
 }
 
@@ -86,6 +90,9 @@ material_graph_metadata_parse :: proc(
 		if strings.equal_fold(key, "material") {
 			if len(meta.material_name) > 0 do delete(meta.material_name, allocator)
 			meta.material_name = pcg_graph_clone_unescaped(value, allocator)
+		} else if strings.equal_fold(key, "container") {
+			if len(meta.container) > 0 do delete(meta.container, allocator)
+			meta.container = pcg_graph_clone_unescaped(value, allocator)
 		}
 	}
 	return meta

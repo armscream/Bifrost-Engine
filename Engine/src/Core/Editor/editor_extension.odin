@@ -6,7 +6,7 @@ import UI "../UI"
 import Core ".."
 
 EDITOR_EXTENSION_POINT_SERVICE_NAME :: "BF_Editor.ExtensionPoint"
-EDITOR_EXTENSION_POINT_VERSION      :: u32(37)
+EDITOR_EXTENSION_POINT_VERSION      :: u32(38)
 
 // Tab host keys with special meaning in Editor_Tab_Ref. Any other host key
 // names a tool tab host published through register_tool_tab_host.
@@ -294,6 +294,21 @@ Editor_Terrain_Graph_Handler :: struct {
 	get_path:   Editor_Terrain_Graph_Get,
 	set_path:   Editor_Terrain_Graph_Set,
 	create_new: Editor_Terrain_Graph_Create,
+}
+
+// Generic material graph bridge (v38). Extension material slots identify a
+// material by its `.bmat` container plus the material entry name and ask the
+// material graph tool to open the matching `.bgraph` or create one for the slot.
+Editor_Material_Graph_Open :: proc "c" (
+	user: rawptr,
+	material_source: Editor_String,
+	material_name: Editor_String,
+	create: bool,
+) -> bool
+
+Editor_Material_Graph_Handler :: struct {
+	user: rawptr,
+	open: Editor_Material_Graph_Open,
 }
 
 Editor_Viewport_Info :: struct {
@@ -677,4 +692,19 @@ Editor_Extension_Point :: struct {
 		primitive: u32,
 		size: u32,
 	) -> u32,
+
+	// set_material_graph_handler registers the material graph provider used by
+	// extension material slots (v38).
+	set_material_graph_handler: proc "c" (
+		instance: rawptr,
+		handler: ^Editor_Material_Graph_Handler,
+	) -> bool,
+	// material_graph_open opens the material graph bound to a material, or
+	// creates it when `create` is true (v38).
+	material_graph_open: proc "c" (
+		instance: rawptr,
+		material_source: Editor_String,
+		material_name: Editor_String,
+		create: bool,
+	) -> bool,
 }
