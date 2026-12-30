@@ -42,7 +42,7 @@ TERRAIN_ORIGIN := [3]f32{-TERRAIN_SPAN * 0.5, 0, -TERRAIN_SPAN * 0.5}
 // records reference them with project-relative paths.
 FOREST_GRAPH_SOURCE :: "assets/graphs/pcg/stress_forest.bgraph"
 UNDERGROWTH_GRAPH_SOURCE :: "assets/graphs/pcg/stress_undergrowth.bgraph"
-AI_GRAPH_SOURCE :: "assets/graphs/pcg/stress_ai_wanderers.bgraph"
+CHARACTER_SPAWNER_GRAPH_SOURCE :: "assets/graphs/pcg/stress_character_spawners.bgraph"
 
 // Terrain material sources are re-emitted from this graph so the saved .bmap
 // always matches the current engine shader interface.
@@ -50,7 +50,7 @@ TERRAIN_MATERIAL_GRAPH_SOURCE :: "assets/graphs/terrain/terrain_material.bgraph"
 
 FOREST_GRAPH_FILE :: "stress_forest.bgraph"
 UNDERGROWTH_GRAPH_FILE :: "stress_undergrowth.bgraph"
-AI_GRAPH_FILE :: "stress_ai_wanderers.bgraph"
+CHARACTER_SPAWNER_GRAPH_FILE :: "stress_character_spawners.bgraph"
 
 SPLAT_LAYER_FOREST :: u8(1)
 SPLAT_LAYER_MEADOW :: u8(2)
@@ -121,7 +121,7 @@ main :: proc() {
 	fmt.println("[stress_map_gen] building PCG graph assets")
 	if !build_forest_graph(must_join({graphs_dir, FOREST_GRAPH_FILE})) do os.exit(1)
 	if !build_undergrowth_graph(must_join({graphs_dir, UNDERGROWTH_GRAPH_FILE})) do os.exit(1)
-	if !build_ai_graph(must_join({graphs_dir, AI_GRAPH_FILE})) do os.exit(1)
+	if !build_character_spawner_graph(must_join({graphs_dir, CHARACTER_SPAWNER_GRAPH_FILE})) do os.exit(1)
 
 	map_path := must_join({maps_dir, fmt.tprintf("%s.bmap", MAP_NAME)})
 	blevel_path := must_join({maps_dir, fmt.tprintf("%s.blevel", MAP_NAME)})
@@ -811,15 +811,15 @@ build_undergrowth_graph :: proc(path: string) -> bool {
 	return Level.level_tool_pcg_graph_save(&graph, path)
 }
 
-build_ai_graph :: proc(path: string) -> bool {
+build_character_spawner_graph :: proc(path: string) -> bool {
 	graph: NG.Node_Graph
 	if !Level.level_tool_pcg_graph_new(&graph) do return false
 	defer NG.Graph_Free_Storage(&graph)
-	NG.Graph_Metadata_Set(&graph, "display_name", "Stress AI Wanderers")
-	NG.Graph_Metadata_Set(&graph, "description", "Scatters ai-character entities that roam with the ai_wander system.")
+	NG.Graph_Metadata_Set(&graph, "display_name", "Stress Character Spawners")
+	NG.Graph_Metadata_Set(&graph, "description", "Scatters entity-spawn character spawners that spawn human-character entities with the shared first- and third-person cameras.")
 	NG.Graph_Metadata_Set(&graph, "version", "1")
-	graph_parameter(&graph, "Count", 24, 1, 2000, "Number of AI characters to scatter")
-	graph_parameter(&graph, "Spacing", 18, 0, 500, "Minimum spacing between characters in metres")
+	graph_parameter(&graph, "Count", 24, 1, 2000, "Number of character spawners to scatter")
+	graph_parameter(&graph, "Spacing", 18, 0, 500, "Minimum spacing between spawners in metres")
 
 	asset_type := graph_add_node(&graph, "Asset Type", 0, 0)
 	place := graph_add_node(&graph, "Place on Terrain", 300, 0)
@@ -848,12 +848,12 @@ build_ai_graph :: proc(path: string) -> bool {
 	NG.Graph_Set_Config_Value(&graph, place, "Max Slope Degrees", NG.Graph_Value(f32(22)))
 	NG.Graph_Set_Config_Value(&graph, place, "Project To Terrain", NG.Graph_Value(true))
 
-	NG.Graph_Set_Config_Value(&graph, spawner, "Archetype", NG.Graph_Value("ai-character"))
+	NG.Graph_Set_Config_Value(&graph, spawner, "Archetype", NG.Graph_Value("entity-spawn"))
 
 	NG.Graph_Set_Config_Value(&graph, splat, "Mode", NG.Graph_Value("Selected Layers"))
 	NG.Graph_Set_Config_Value(&graph, splat, "Layers", NG.Graph_Value("Forest,Meadow"))
 
-	NG.Graph_Set_Config_Value(&graph, output, "Name Prefix", NG.Graph_Value("AI Wanderer"))
+	NG.Graph_Set_Config_Value(&graph, output, "Name Prefix", NG.Graph_Value("Character Spawner"))
 	NG.Graph_Set_Config_Value(&graph, output, "Max Entities", NG.Graph_Value(i32(0)))
 
 	graph_connect(&graph, asset_type, "Asset Type", place, "Asset Type")
@@ -981,14 +981,15 @@ create_generators :: proc() {
 			p("Clusters", 130), p("PointsPerCluster", 8), p("ClusterRadius", 7.5), p("MinSpacing", 1.8),
 		},
 	)
-	// Roaming AI characters: a local population plus distant wanderers.
+	// Character spawners: a local population plus distant spawners. Each spawner
+	// produces one human-character through the entity_spawner system.
 	add_generator(
-		"AI Wanderers Near", AI_GRAPH_SOURCE, "models/Mesh.bmodel",
+		"Character Spawners Near", CHARACTER_SPAWNER_GRAPH_SOURCE, "models/Mesh.bmodel",
 		local_bounds(260), 501,
 		[]Level.LEVEL_PCG_PARAMETER_VALUE{p("Count", 24), p("Spacing", 18)},
 	)
 	add_generator(
-		"AI Wanderers World", AI_GRAPH_SOURCE, "models/Mesh.bmodel",
+		"Character Spawners World", CHARACTER_SPAWNER_GRAPH_SOURCE, "models/Mesh.bmodel",
 		world_bounds(), 502,
 		[]Level.LEVEL_PCG_PARAMETER_VALUE{p("Count", 62), p("Spacing", 55)},
 	)
@@ -1040,7 +1041,42 @@ tool_hook_set_archetype :: proc(user: rawptr, entity_index: u32, archetype: stri
 	res := MapDB.map_db_mutation_set_archetype(st.doc, entity_index, archetype)
 	if res.error != .None do return tool_result(res)
 	tool_apply_archetype_defaults(st.doc, entity_index, archetype)
+	if strings.equal_fold(archetype, "entity-spawn") {
+		tool_configure_character_spawner(st.doc, entity_index)
+	}
 	return tool_result(res)
+}
+
+// tool_configure_character_spawner turns a committed PCG spawner point into a
+// runtime character spawner for the same human-character archetype the demo
+// uses for the player (both first- and third-person cameras). The PCG generator
+// binds a model asset so points can carry a render model; spawners are invisible
+// placement nodes, so drop that binding and drive one human-character per point.
+tool_configure_character_spawner :: proc(doc: ^MapDB.Map_DB_Document, entity_index: u32) {
+	if doc == nil do return
+	_ = MapDB.map_db_mutation_remove_component(doc, entity_index, "render_model", "")
+	for &entity in doc.entities {
+		if entity.entity_index != entity_index do continue
+		entity.kind = .Node
+		entity.asset_id = 0
+		entity.asset_source = ""
+		break
+	}
+	fields := []Core.Component_Field_Value{
+		{name = "target_archetype", value = Core.component_value_string("human-character")},
+		{name = "spawn_count", value = Core.component_value_i32(1)},
+		{name = "max_active", value = Core.component_value_i32(1)},
+		{name = "spawn_frequency", value = Core.component_value_f32(2.0)},
+		{name = "spawn_radius", value = Core.component_value_f32(4.0)},
+		{name = "place_on_terrain", value = Core.component_value_bool(true)},
+		{name = "allow_player_spawn", value = Core.component_value_bool(false)},
+		{name = "spawn_on_start", value = Core.component_value_bool(true)},
+		{name = "seed", value = Core.component_value_i32(i32(entity_index))},
+		{name = "min_spacing", value = Core.component_value_f32(0)},
+	}
+	_ = MapDB.map_db_mutation_set_system_attachment(
+		doc, entity_index, Core.SPAWNER_SYSTEM_KEY, true, fields,
+	)
 }
 
 // tool_apply_archetype_defaults mirrors the editor commit hook: the point owns

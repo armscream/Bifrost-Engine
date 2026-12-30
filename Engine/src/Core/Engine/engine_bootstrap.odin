@@ -15,6 +15,8 @@ engine_boot_load_map :: proc() {
 
 	env_path := os.get_env("BF_MAP_PATH", context.allocator)
 	defer delete(env_path)
+	env_map := os.get_env("BF_MAP", context.allocator)
+	defer delete(env_map)
 
 	bmap_path: string
 	map_name: string
@@ -23,8 +25,6 @@ engine_boot_load_map :: proc() {
 		map_name = filepath.stem(filepath.base(env_path))
 	} else {
 		map_name = Core.engine_get_startup_map()
-		env_map := os.get_env("BF_MAP", context.allocator)
-		defer delete(env_map)
 		if len(env_map) > 0 do map_name = env_map
 		if len(map_name) == 0 {
 			fmt.println("[Engine] no startup map configured; skipping auto-load")

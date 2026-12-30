@@ -141,11 +141,14 @@ project_demo_map_spawner_overrides :: proc(
 ) -> []Core.Component_Field_Value {
 	_ = for_client
 	n := 0
-	buf[n] = Core.Component_Field_Value{name = "allow_player_spawn", value = Core.component_value_bool(true)}
-	n += 1
 	buf[n] = Core.Component_Field_Value{name = "target_archetype", value = Core.component_value_string(DEMO_MAP_CHARACTER_ARCHETYPE)}
 	n += 1
-	// AI bots are disabled for now; the spawner still selects the player spawn.
+	// StressField drives its population through authored character spawners, so
+	// keep their spawn counts, flags and player eligibility intact. The other
+	// maps keep AI bots disabled; their spawner still selects the player spawn.
+	if project_demo_stress_map_active() do return buf[:n]
+	buf[n] = Core.Component_Field_Value{name = "allow_player_spawn", value = Core.component_value_bool(true)}
+	n += 1
 	buf[n] = Core.Component_Field_Value{name = "spawn_count", value = Core.component_value_i32(0)}
 	n += 1
 	buf[n] = Core.Component_Field_Value{name = "max_active", value = Core.component_value_i32(0)}
