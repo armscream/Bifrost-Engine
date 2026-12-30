@@ -59,11 +59,18 @@ Vertex_Record :: struct #packed {
 	joints:   [4]u8,
 	weights:  [4]f32,
 	// Foliage GPU wind payload. Zero for non-wind meshes.
-	wind_pivot:  [3]f32,
-	wind_branch: f32,
-	wind_trunk:  f32,
-	wind_droop:  f32,
-	wind_phase:  f32,
+	wind_pivot:         [3]f32,
+	wind_branch:        f32,
+	wind_trunk:         f32,
+	wind_droop:         f32,
+	wind_phase:         f32,
+	wind_flutter_phase: f32,
+	wind_distance:      f32,
+	wind_local_c:       f32,
+	wind_local_s:       f32,
+	wind_leaf_local:    f32,
+	wind_local_c2:      f32,
+	wind_local_s2:      f32,
 	// Foliage clump shading: per-vertex interior shadow (1 = fully lit) and
 	// leaf-card flag (grazing-angle fade). Zero/1 for non-foliage meshes.
 	foliage_shade: f32,

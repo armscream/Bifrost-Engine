@@ -182,6 +182,8 @@ foliage_variants_serialize :: proc(
 		strings.write_float(&builder, f64(set.wind.amplitude), 'g', 6, 32)
 		strings.write_string(&builder, " wind_phase=")
 		strings.write_float(&builder, f64(set.wind.phase), 'g', 6, 32)
+		strings.write_string(&builder, " wind_stiffness=")
+		strings.write_float(&builder, f64(set.wind.stiffness), 'g', 6, 32)
 	}
 	strings.write_byte(&builder, '\n')
 	for &variant in set.variants {
@@ -307,6 +309,11 @@ foliage_variants_parse :: proc(
 					parsed, parsed_ok := strconv.parse_f32(value)
 					if !parsed_ok do return set, false
 					set.wind.phase = parsed
+					saw_wind = true
+				case "wind_stiffness":
+					parsed, parsed_ok := strconv.parse_f32(value)
+					if !parsed_ok do return set, false
+					set.wind.stiffness = parsed
 					saw_wind = true
 				}
 			}

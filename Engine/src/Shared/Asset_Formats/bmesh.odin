@@ -182,11 +182,16 @@ Gpu_Vertex_Wind_V1 :: struct {
 }
 
 // Gpu_Vertex_Wind is the optional per-vertex foliage wind payload. `pivot` is
-// the model-space branch attachment point the vertex rotates around; `packed`
-// holds four unorm8 values: branch weight, trunk sway weight, droop weight and
-// phase. `extra` carries the clump interior shadow (unorm8 in bits 0..7, 255 =
-// lit) and the leaf-card flag (bit 8). Meshes without the VERTEX_WIND section
-// carry no wind payload.
+// the model-space limb base the vertex rotates around; `packed` holds four
+// unorm8 values: branch weight, trunk sway weight, droop weight and phase.
+// `extra` carries the clump interior shadow (unorm8 in bits 0..7, 255 = lit),
+// the leaf-card flag (bit 8), the independent flutter phase (unorm8 in bits
+// 9..16), the geodesic distance from the limb root in 2 mm units (14-bit unorm
+// in bits 17..30) and a marker in bit 31 for payloads carrying the trailing
+// local coefficient words. The three trailing pad words carry the per-branch
+// hierarchy sway coefficients (pad[0]: primary C,S int16 /1024; pad[1]:
+// leaf distal reach in metres f32 bits; pad[2]: secondary C,S int16 /1024).
+// Meshes without the VERTEX_WIND section carry no wind payload.
 Gpu_Vertex_Wind :: struct {
 	pivot:  Vec3,
 	packed: u32,
@@ -197,12 +202,46 @@ Gpu_Vertex_Wind :: struct {
 }
 
 GPU_VERTEX_WIND_CARD_BIT :: u32(1 << 8)
+GPU_VERTEX_WIND_FLUTTER_SHIFT :: u32(9)
+GPU_VERTEX_WIND_DIST_SHIFT :: u32(17)
+GPU_VERTEX_WIND_DIST_MAX_UNITS :: u32(0x3FFF)
+GPU_VERTEX_WIND_DIST_SCALE :: f32(500.0)
+GPU_VERTEX_WIND_NEW_BIT :: u32(1 << 31)
+GPU_VERTEX_WIND_LOCAL_SCALE :: f32(1024.0)
+
+@(private)
+gpu_vertex_wind_quant_i16 :: #force_inline proc(v: f32) -> u32 {
+	q := i32(clamp(v * GPU_VERTEX_WIND_LOCAL_SCALE, -32767.0, 32767.0))
+	return u32(q & 0xFFFF)
+}
+
+// gpu_vertex_wind_distance_bits packs a limb geodesic distance (metres) into
+// the shared extra-bit layout: 2 mm steps, up to 32.766 m.
+gpu_vertex_wind_distance_bits :: #force_inline proc(distance: f32) -> u32 {
+	units := u32(clamp(distance * GPU_VERTEX_WIND_DIST_SCALE, 0, f32(GPU_VERTEX_WIND_DIST_MAX_UNITS)) + 0.5)
+	return units << GPU_VERTEX_WIND_DIST_SHIFT
+}
+
+gpu_vertex_wind_extra_flags :: #force_inline proc(
+	leaf_card: bool,
+	flutter_phase: f32,
+) -> u32 {
+	q := u32(clamp(flutter_phase, 0, 1) * 255.0 + 0.5)
+	return (leaf_card ? GPU_VERTEX_WIND_CARD_BIT : 0) | (q << GPU_VERTEX_WIND_FLUTTER_SHIFT)
+}
 
 gpu_vertex_wind_pack :: #force_inline proc(
 	pivot: [3]f32,
 	branch, trunk, droop, phase: f32,
 	interior_shadow: f32 = 1.0,
 	leaf_card := false,
+	flutter_phase: f32 = 0.0,
+	wind_distance: f32 = 0.0,
+	local_c: f32 = 0.0,
+	local_s: f32 = 0.0,
+	leaf_local: f32 = 0.0,
+	local_c2: f32 = 0.0,
+	local_s2: f32 = 0.0,
 ) -> Gpu_Vertex_Wind {
 	quant :: proc(v: f32) -> u32 {
 		return u32(clamp(v, 0, 1) * 255.0 + 0.5)
@@ -210,7 +249,14 @@ gpu_vertex_wind_pack :: #force_inline proc(
 	return Gpu_Vertex_Wind {
 		pivot = Vec3{pivot[0], pivot[1], pivot[2]},
 		packed = quant(branch) | (quant(trunk) << 8) | (quant(droop) << 16) | (quant(phase) << 24),
-		extra = quant(interior_shadow) | (leaf_card ? GPU_VERTEX_WIND_CARD_BIT : 0),
+		extra = quant(interior_shadow) | (leaf_card ? GPU_VERTEX_WIND_CARD_BIT : 0) |
+			(quant(flutter_phase) << GPU_VERTEX_WIND_FLUTTER_SHIFT) |
+			gpu_vertex_wind_distance_bits(wind_distance) | GPU_VERTEX_WIND_NEW_BIT,
+		pad = {
+			gpu_vertex_wind_quant_i16(local_c) | (gpu_vertex_wind_quant_i16(local_s) << 16),
+			transmute(u32)leaf_local,
+			gpu_vertex_wind_quant_i16(local_c2) | (gpu_vertex_wind_quant_i16(local_s2) << 16),
+		},
 	}
 }
 
@@ -237,6 +283,15 @@ gpu_vertex_wind_interior :: #force_inline proc(w: Gpu_Vertex_Wind) -> f32 {
 
 gpu_vertex_wind_is_card :: #force_inline proc(w: Gpu_Vertex_Wind) -> bool {
 	return (w.extra & GPU_VERTEX_WIND_CARD_BIT) != 0
+}
+
+gpu_vertex_wind_flutter_phase :: #force_inline proc(w: Gpu_Vertex_Wind) -> f32 {
+	return f32((w.extra >> GPU_VERTEX_WIND_FLUTTER_SHIFT) & 0xFF) / 255.0
+}
+
+gpu_vertex_wind_distance :: #force_inline proc(w: Gpu_Vertex_Wind) -> f32 {
+	units := (w.extra >> GPU_VERTEX_WIND_DIST_SHIFT) & GPU_VERTEX_WIND_DIST_MAX_UNITS
+	return f32(units) / GPU_VERTEX_WIND_DIST_SCALE
 }
 
 // Gpu_Mesh_Dequant carries the per-mesh scale / bias that turns the

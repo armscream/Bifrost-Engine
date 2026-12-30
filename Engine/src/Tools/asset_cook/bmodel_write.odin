@@ -133,6 +133,7 @@ cook_write_bmodel_groups :: proc(
 					scale       = instance.scale,
 					wind_pivot  = instance.wind_pivot,
 					wind_packed = instance.wind_packed,
+					wind_extra  = instance.wind_extra,
 				})
 			}
 		}
@@ -259,6 +260,7 @@ cook_write_bmodel_groups :: proc(
 			phase     = wind.phase,
 			flags     = wind.flags,
 			droop     = wind.droop,
+			stiffness = wind.stiffness,
 		}
 		append(&sections, formats.Container_Section_Data{
 			id = formats.BMODEL_SECTION_WIND,

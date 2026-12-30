@@ -149,7 +149,9 @@ cook_write_bmesh :: proc(
 			}
 			append(&gpu_wind, formats.gpu_vertex_wind_pack(
 				rec.wind_pivot, rec.wind_branch, rec.wind_trunk, rec.wind_droop, rec.wind_phase,
-				rec.foliage_shade, rec.foliage_card != 0,
+				rec.foliage_shade, rec.foliage_card != 0, rec.wind_flutter_phase,
+				rec.wind_distance, rec.wind_local_c, rec.wind_local_s, rec.wind_leaf_local,
+				rec.wind_local_c2, rec.wind_local_s2,
 			))
 			px := encode_unorm_u16(normalized(rec.position[0], s.bounds.pos_min[0], s.bounds.pos_max[0]), gpu_quant.position_bits)
 			py := encode_unorm_u16(normalized(rec.position[1], s.bounds.pos_min[1], s.bounds.pos_max[1]), gpu_quant.position_bits)

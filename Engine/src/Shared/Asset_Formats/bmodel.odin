@@ -150,7 +150,9 @@ BMODEL_Provenance :: struct #packed {
 // runtime chunk wind system. `direction` is the authored fallback breeze
 // vector (runtime wind comes from the chunk wind field), `amplitude` the
 // authored sway scale, `phase` a stable per-species offset and `droop` the
-// gravity-sag response. Flags select whether material/GPU and/or skeletal wind
+// gravity-sag response. `stiffness` (appended, reads as 0 for older files)
+// raises the bend ramp at the trunk/branch base and locks limbs onto one
+// coherent sway phase. Flags select whether material/GPU and/or skeletal wind
 // should consume this input.
 BMODEL_Wind_Input :: struct #packed {
 	direction: [3]f32,
@@ -161,6 +163,7 @@ BMODEL_Wind_Input :: struct #packed {
 	phase:     f32,
 	flags:     u32,
 	droop:     f32,
+	stiffness: f32,
 }
 
 // BMODEL_Node is one named transform of a static model. `parent` indexes the
@@ -191,8 +194,9 @@ BMODEL_Mesh :: struct #packed {
 
 // BMODEL_Mesh_Instance is one drawable placement of a model-local base mesh
 // (BMODEL_Mesh) with a TRS transform and an optional per-instance foliage wind
-// payload. `wind_pivot` is in model space and `wind_packed` uses the same
-// unorm8 branch/trunk/droop/phase packing as Gpu_Vertex_Wind.
+// payload. `wind_pivot` is in model space, `wind_packed` uses the same unorm8
+// branch/trunk/droop/phase packing as Gpu_Vertex_Wind and `wind_extra` carries
+// the same geodesic distance bits in 17..31. Older files omit wind_extra.
 BMODEL_Mesh_Instance :: struct #packed {
 	mesh_index:  u32,
 	flags:       u32,
@@ -201,8 +205,20 @@ BMODEL_Mesh_Instance :: struct #packed {
 	scale:       [3]f32,
 	wind_pivot:  [3]f32,
 	wind_packed: u32,
+	wind_extra:  u32,
 }
-#assert(size_of(BMODEL_Mesh_Instance) == 64)
+#assert(size_of(BMODEL_Mesh_Instance) == 68)
+
+BMODEL_Mesh_Instance_V1 :: struct #packed {
+	mesh_index:  u32,
+	flags:       u32,
+	position:    [3]f32,
+	rotation:    [4]f32,
+	scale:       [3]f32,
+	wind_pivot:  [3]f32,
+	wind_packed: u32,
+}
+#assert(size_of(BMODEL_Mesh_Instance_V1) == 64)
 
 BMODEL_Mesh_Instance_Range :: struct #packed {
 	offset: u32,
@@ -313,22 +329,46 @@ bmodel_view_parse :: proc(
 		}
 	}
 
+	// WIND sections written before stiffness existed are one f32 shorter; the
+	// appended field reads as zero so those models keep their baked behavior.
 	if wind_bytes := container_section(&container, BMODEL_SECTION_WIND);
-	   len(wind_bytes) >= size_of(BMODEL_Wind_Input) {
-		if read_struct_at(wind_bytes, &view.wind) {
-			view.has_wind = true
-		}
+	   len(wind_bytes) >= size_of(BMODEL_Wind_Input) - size_of(f32) {
+		view.wind = {}
+		runtime.mem_copy(
+			&view.wind, raw_data(wind_bytes),
+			min(len(wind_bytes), size_of(BMODEL_Wind_Input)),
+		)
+		view.has_wind = true
 	}
 
 	if instance_bytes := container_section(&container, BMODEL_SECTION_MESH_INSTANCES);
 	   len(instance_bytes) > 0 {
-		if len(instance_bytes) % size_of(BMODEL_Mesh_Instance) != 0 {
+		if len(instance_bytes) % size_of(BMODEL_Mesh_Instance) == 0 {
+			instance_count := len(instance_bytes) / size_of(BMODEL_Mesh_Instance)
+			view.mesh_instances = make([]BMODEL_Mesh_Instance, instance_count, allocator)
+			runtime.mem_copy(raw_data(view.mesh_instances), raw_data(instance_bytes), len(instance_bytes))
+		} else if len(instance_bytes) % size_of(BMODEL_Mesh_Instance_V1) == 0 {
+			// Pre-wind_extra records: upgrade in place so readers stay one shape.
+			instance_count := len(instance_bytes) / size_of(BMODEL_Mesh_Instance_V1)
+			legacy := make([]BMODEL_Mesh_Instance_V1, instance_count, allocator)
+			defer delete(legacy, allocator)
+			runtime.mem_copy(raw_data(legacy), raw_data(instance_bytes), len(instance_bytes))
+			view.mesh_instances = make([]BMODEL_Mesh_Instance, instance_count, allocator)
+			for &src, i in legacy {
+				view.mesh_instances[i] = BMODEL_Mesh_Instance {
+					mesh_index  = src.mesh_index,
+					flags       = src.flags,
+					position    = src.position,
+					rotation    = src.rotation,
+					scale       = src.scale,
+					wind_pivot  = src.wind_pivot,
+					wind_packed = src.wind_packed,
+				}
+			}
+		} else {
 			bmodel_view_destroy(&view)
 			return {}, false
 		}
-		instance_count := len(instance_bytes) / size_of(BMODEL_Mesh_Instance)
-		view.mesh_instances = make([]BMODEL_Mesh_Instance, instance_count, allocator)
-		runtime.mem_copy(raw_data(view.mesh_instances), raw_data(instance_bytes), len(instance_bytes))
 	}
 	if range_bytes := container_section(&container, BMODEL_SECTION_MESH_INSTANCE_RANGES);
 	   len(range_bytes) > 0 {

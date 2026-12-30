@@ -6,14 +6,12 @@
 package main
 
 import "core:fmt"
-import "core:mem"
 import "core:os"
 import "core:path/filepath"
 import "core:strings"
 
 import ProjectIO "../../Core/Project_IO"
 import Foliage "../../Extensions/BF_Foliage"
-import formats "../../Shared/Asset_Formats"
 
 main :: proc() {
 	if len(os.args) < 2 {
@@ -133,64 +131,6 @@ cmd_make :: proc(dir: string) {
 	}
 }
 
-// foliage_bake_write_materials emits the species palette as a .bmat
-// container and points every foliage material slot at it. Without this the
-// cooked mesh slots carry only names that no material container can resolve.
-foliage_bake_write_materials :: proc(
-	asset_root, stem: string,
-	species: ^Foliage.Foliage_Species,
-	allocator: mem.Allocator,
-) -> bool {
-	rel := fmt.tprintf("foliage/materials/%s.bmat", stem)
-	path, join_err := filepath.join({asset_root, rel}, allocator)
-	if join_err != nil do return false
-	defer delete(path, allocator)
-
-	materials := [4]Foliage.Foliage_Material{.Roots, .Bark, .Branches, .Leaves}
-	colors := [4][3]f32 {
-		species.bark.root_color,
-		species.bark.color,
-		species.bark.color,
-		species.foliage.color,
-	}
-	// A slot hooked to a different .bmat is a user-chosen material: keep its ref
-	// and do not overwrite it with the tint fallback. Slots that are empty or
-	// already point at this generated container get regenerated.
-	generated: [4]bool
-	all_hooked := true
-	for material, i in materials {
-		source := species.materials[int(material)].source
-		generated[i] = len(source) == 0 || source == rel
-		if generated[i] do all_hooked = false
-	}
-	if all_hooked do return true
-
-	inputs: [4]formats.Bmat_Material_Input
-	for material, i in materials {
-		inputs[i] = formats.BMAT_MATERIAL_INPUT_DEFAULT
-		inputs[i].name = Foliage.foliage_material_name(material)
-		inputs[i].base_color_factor = {colors[i][0], colors[i][1], colors[i][2], 1}
-		inputs[i].metallic_factor = 0
-		inputs[i].roughness_factor = 0.85
-		// Leaf cards and thin branches need both faces visible.
-		inputs[i].double_sided = material == .Leaves || material == .Branches
-		// Thin-surface transmission so back-lit leaves glow instead of going black.
-		if material == .Leaves && species.foliage.subsurface_scattering {
-			inputs[i].subsurface_colour = colors[i]
-		}
-	}
-	if !formats.bmat_write_materials_file(path, inputs[:], false, allocator) do return false
-
-	for material in materials {
-		i := int(material)
-		if !generated[i] do continue
-		ref := &species.materials[i]
-		if len(ref.source) > 0 do delete(ref.source, allocator)
-		ref.kind = .Material
-		ref.source = strings.clone(rel, allocator)
-	}
-	return true
-}
 
 cmd_bake :: proc(asset_root, species_path: string, combined: bool) {
 	allocator := context.allocator
@@ -201,7 +141,7 @@ cmd_bake :: proc(asset_root, species_path: string, combined: bool) {
 	}
 	defer Foliage.foliage_species_free(&species, allocator)
 	stem := filepath.stem(filepath.base(species_path))
-	if !foliage_bake_write_materials(asset_root, stem, &species, allocator) {
+	if !Foliage.foliage_bake_write_materials(asset_root, stem, &species, allocator) {
 		fmt.eprintfln("bake %s: material container write failed", species.name)
 		return
 	}

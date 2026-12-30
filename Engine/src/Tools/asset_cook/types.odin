@@ -61,6 +61,7 @@ Cook_Model_Mesh_Instance :: struct {
 	scale:       [3]f32,
 	wind_pivot:  [3]f32,
 	wind_packed: u32,
+	wind_extra:  u32,
 }
 
 // Cook_Model_Wind is optional model-level wind metadata written into the
@@ -75,6 +76,7 @@ Cook_Model_Wind :: struct {
 	phase:     f32,
 	flags:     u32,
 	droop:     f32,
+	stiffness: f32,
 }
 
 // Cook_Model_Provenance is optional generator metadata written into a
