@@ -38,18 +38,18 @@ import meshopt "../../dependencies/meshoptimizer"
 import formats "../../Shared/Asset_Formats"
 import Core "../../Core"
 
-// Vertex_Record is the interleaved vertex record.
-//
-// The layout is fixed so it can be handed to meshopt as a raw byte
-// buffer with a known stride:
+// Vertex_Record is the interleaved vertex record handed to meshopt as a raw
+// byte buffer with a known stride:
 //
 //   offset  0: position  f32 x3   (12 bytes)
 //   offset 12: normal    f32 x3   (12 bytes)
 //   offset 24: uv        f32 x2   ( 8 bytes)
 //   offset 32: tangent   f32 x4   (16 bytes) - xyz + handedness (w)
 //
-// Total stride: 48 bytes.
-Vertex_Record :: struct #packed {
+// The struct is intentionally not #packed: meshopt requires the vertex stride
+// to be a multiple of 4 (a 129-byte packed stride made simplify return garbage
+// with a zero error, so every mesh baked bogus over-simplified LODs).
+Vertex_Record :: struct {
 	position: [3]f32,
 	normal:   [3]f32,
 	uv:       [2]f32,
@@ -78,6 +78,7 @@ Vertex_Record :: struct #packed {
 }
 
 VERTEX_RECORD_STRIDE :: int(size_of(Vertex_Record))
+#assert(VERTEX_RECORD_STRIDE % 4 == 0)
 
 // Mesh_Opt_Options controls the optimization stages. Every flag comes
 // from the project's [asset_pipeline] section.

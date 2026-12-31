@@ -6,7 +6,7 @@ import UI "../UI"
 import Core ".."
 
 EDITOR_EXTENSION_POINT_SERVICE_NAME :: "BF_Editor.ExtensionPoint"
-EDITOR_EXTENSION_POINT_VERSION      :: u32(39)
+EDITOR_EXTENSION_POINT_VERSION      :: u32(41)
 
 // Tab host keys with special meaning in Editor_Tab_Ref. Any other host key
 // names a tool tab host published through register_tool_tab_host.
@@ -266,6 +266,18 @@ Editor_Asset_Drag_Handler :: proc "c" (
 // activation; returning false lets the host ignore it.
 Editor_Asset_Open_Handler :: proc "c" (
 	user: rawptr,
+	source: Editor_String,
+) -> bool
+
+// Editor_Asset_Reimport_Handler handles reimporting a cooked asset whose source
+// belongs to the extension rather than the editor's glTF import cook (for
+// example a procedural foliage species). `asset_path` is the absolute cooked
+// asset being reimported; `source` is its resolved import source, or empty when
+// none is recorded. Returning true hands the asset off to the extension;
+// returning false lets the editor's default reimport run.
+Editor_Asset_Reimport_Handler :: proc "c" (
+	user: rawptr,
+	asset_path: Editor_String,
 	source: Editor_String,
 ) -> bool
 
@@ -706,5 +718,23 @@ Editor_Extension_Point :: struct {
 		material_source: Editor_String,
 		material_name: Editor_String,
 		create: bool,
+	) -> bool,
+
+	// reimport_asset re-cooks a cooked asset from its recorded import source
+	// without opening the Reimport dialog (v40). `asset_source` is relative to
+	// the asset root or absolute, and may name a .bmodel, .bmesh or .bmat.
+	reimport_asset: proc "c" (
+		instance: rawptr,
+		asset_source: Editor_String,
+	) -> bool,
+
+	// set_asset_reimport_handler registers one handler that claims cooked assets
+	// whose import source an extension owns (v41). Handlers run in registration
+	// order until one returns true; passing a nil handler removes the user's
+	// entry.
+	set_asset_reimport_handler: proc "c" (
+		instance: rawptr,
+		user: rawptr,
+		handler: Editor_Asset_Reimport_Handler,
 	) -> bool,
 }

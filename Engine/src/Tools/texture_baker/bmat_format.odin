@@ -31,6 +31,7 @@ BMAT_SECTION_NONE            :: formats.BMAT_SECTION_NONE
 BMAT_SECTION_STRINGS         :: formats.BMAT_SECTION_STRINGS
 BMAT_SECTION_HEADER          :: formats.BMAT_SECTION_HEADER
 BMAT_SECTION_MATERIALS       :: formats.BMAT_SECTION_MATERIALS
+BMAT_SECTION_MATERIAL_SOURCES :: formats.BMAT_SECTION_MATERIAL_SOURCES
 
 BMAT_File_Header             :: formats.BMAT_File_Header
 BMAT_Section_Header          :: formats.BMAT_Section_Header

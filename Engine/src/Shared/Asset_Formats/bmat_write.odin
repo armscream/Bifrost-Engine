@@ -13,6 +13,7 @@ import "core:path/filepath"
 Bmat_Material_Input :: struct {
 	name:               string,
 	texture_sources:    [BMAT_SLOT_COUNT]string,
+	import_source:      string,
 	base_color_factor:  [4]f32,
 	emissive_factor:    [3]f32,
 	emissive_strength:  f32,
@@ -45,6 +46,14 @@ bmat_material_input_from_record :: proc(
 	input.name = bmat_material_name(view, material)
 	for slot in 0 ..< BMAT_SLOT_COUNT {
 		input.texture_sources[slot] = bmat_texture_source(view, material, slot)
+	}
+	if len(view.material_sources) > 0 {
+		for &candidate, i in view.materials {
+			if &candidate == material {
+				input.import_source = bmat_material_import_source(view, i)
+				break
+			}
+		}
 	}
 	input.base_color_factor  = material.base_color_factor
 	input.emissive_factor    = material.emissive_factor
@@ -129,7 +138,10 @@ bmat_encode_materials :: proc(
 	defer delete(name_offsets, allocator)
 	tex_offsets := make([][BMAT_SLOT_COUNT]u32, len(materials), allocator)
 	defer delete(tex_offsets, allocator)
+	source_offsets := make([]u32, len(materials), allocator)
+	defer delete(source_offsets, allocator)
 
+	has_sources := false
 	for mat, i in materials {
 		name_offsets[i] = asset_string_table_add(&table, mat.name)
 		for slot in 0 ..< BMAT_SLOT_COUNT {
@@ -137,6 +149,10 @@ bmat_encode_materials :: proc(
 			if len(source) > 0 {
 				tex_offsets[i][slot] = asset_string_table_add(&table, source)
 			}
+		}
+		if len(mat.import_source) > 0 {
+			source_offsets[i] = asset_string_table_add(&table, mat.import_source)
+			has_sources = true
 		}
 	}
 
@@ -151,12 +167,16 @@ bmat_encode_materials :: proc(
 		async_load     = file_async_load ? 1 : 0,
 		reserved       = 0,
 	}
-	sections := [3]Container_Section_Data {
-		{id = BMAT_SECTION_STRINGS, data = table.bytes[:]},
-		{id = BMAT_SECTION_HEADER, data = mem.ptr_to_bytes(&header)},
-		{id = BMAT_SECTION_MATERIALS, data = mem.slice_to_bytes(records)},
+	sections: [4]Container_Section_Data
+	count := 3
+	sections[0] = {id = BMAT_SECTION_STRINGS, data = table.bytes[:]}
+	sections[1] = {id = BMAT_SECTION_HEADER, data = mem.ptr_to_bytes(&header)}
+	sections[2] = {id = BMAT_SECTION_MATERIALS, data = mem.slice_to_bytes(records)}
+	if has_sources {
+		sections[3] = {id = BMAT_SECTION_MATERIAL_SOURCES, data = mem.slice_to_bytes(source_offsets)}
+		count = 4
 	}
-	return container_encode(BMAT_MAGIC, BMAT_VERSION, BMAT_FLAG_LITTLE_ENDIAN, sections[:], allocator)
+	return container_encode(BMAT_MAGIC, BMAT_VERSION, BMAT_FLAG_LITTLE_ENDIAN, sections[:count], allocator)
 }
 
 // bmat_write_materials_file writes the material container atomically. The
@@ -232,7 +252,9 @@ bmat_file_upsert_material :: proc(
 	replaced := false
 	for &existing in inputs {
 		if existing.name == material.name {
-			existing = material
+			replacement := material
+			if len(replacement.import_source) == 0 do replacement.import_source = existing.import_source
+			existing = replacement
 			replaced = true
 			break
 		}

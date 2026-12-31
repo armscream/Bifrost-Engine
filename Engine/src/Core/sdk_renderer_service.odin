@@ -293,6 +293,13 @@ Renderer_Service_ABI :: struct {
 	// Current frame's resolved weather snapshot for audio, gameplay and scripts.
 	// Appended so older ABI offsets stay valid.
 	weather_state:                proc(out: ^Weather_Runtime_State),
+	// Textured editor preview meshes. overlay_preview_textures_set replaces the
+	// shared preview texture list (sampled by Overlay_Preview_Vertex), and
+	// overlay_layer_preview_mesh_set writes one preview layer with the full
+	// textured vertex layout. Appended so older ABI offsets stay valid.
+	overlay_preview_textures_set:    proc(textures: [^]Overlay_Preview_Texture, count: u32) -> bool,
+	overlay_layer_preview_mesh_set:  proc(layer: u32, vertices: [^]Overlay_Preview_Vertex, count: u32) -> bool,
+	overlay_layer_preview_mesh_clear: proc(layer: u32),
 }
 
 @(private)

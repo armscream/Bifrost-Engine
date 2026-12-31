@@ -24,6 +24,7 @@ import "core:os"
 BMAT_Material_Input :: struct {
 	name:               string,
 	texture_sources:    [BMAT_SLOT_COUNT]string, // relative .btex paths; "" = none
+	import_source:      string,                  // scene path this material was baked from
 	base_color_factor:  [4]f32,                  // default {1,1,1,1}
 	emissive_factor:    [3]f32,                  // default {0,0,0}
 	emissive_strength:  f32,
@@ -99,7 +100,10 @@ bmat_write_to_file :: proc(
 	defer delete(name_offsets)
 	tex_offsets  := make([dynamic][BMAT_SLOT_COUNT]u32, len(materials), context.allocator)
 	defer delete(tex_offsets)
+	source_offsets := make([dynamic]u32, len(materials), context.allocator)
+	defer delete(source_offsets)
 
+	has_sources := false
 	for mat, i in materials {
 		name_offsets[i] = string_table_add(&w.strings, mat.name)
 		for s in 0..<BMAT_SLOT_COUNT {
@@ -109,6 +113,10 @@ bmat_write_to_file :: proc(
 			} else {
 				tex_offsets[i][s] = string_table_add(&w.strings, src)
 			}
+		}
+		if len(mat.import_source) > 0 {
+			source_offsets[i] = string_table_add(&w.strings, mat.import_source)
+			has_sources = true
 		}
 	}
 
@@ -122,7 +130,7 @@ bmat_write_to_file :: proc(
 		reserved      = 0,
 	}
 
-	section_count: u16 = 3 // STRINGS, HEADER, MATERIALS
+	section_count: u16 = has_sources ? 4 : 3 // STRINGS, HEADER, MATERIALS, [MATERIAL_SOURCES]
 
 	file_hdr.section_count = section_count
 	if w_err := bmat_write_struct(out, &file_hdr); w_err != nil {
@@ -173,6 +181,17 @@ bmat_write_to_file :: proc(
 	}
 	w.section_table[slot].length = u32(len(materials)) * u32(size_of(BMAT_Material))
 	slot += 1
+
+	// 4. MATERIAL_SOURCES - one string offset per material naming the scene it
+	//    was baked from, so the editor can reimport without a picker.
+	if has_sources {
+		w.section_table[slot].id = BMAT_SECTION_MATERIAL_SOURCES
+		if w_err := bmat_write_bytes(out, mem.slice_to_bytes(source_offsets[:])); w_err != nil {
+			result.error = .IO_Error; result.message = fmt.tprintf("write MATERIAL_SOURCES: %v", w_err); return result
+		}
+		w.section_table[slot].length = u32(len(materials)) * u32(size_of(u32))
+		slot += 1
+	}
 
 	// -- patch section headers --
 	os.seek(out, i64(table_start), .Start)

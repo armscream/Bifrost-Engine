@@ -213,4 +213,17 @@ project_demo_animation_tick :: proc() {
 	}
 
 	project_demo_animation_prune(st)
+	if DEBUG_AUTO_WALK_DUMP {
+		DEBUG_AUTO_WALK_DUMP = false
+		for i in 0 ..< int(count) {
+			entity := st.entities[i]
+			t: Core.Map_DB_Transform
+			if !project_demo_animation_present_transform(entity, &t) do continue
+			s := st.states[entity]
+			fmt.printfln("[DemoAnim] e=%v pos=%.1f,%.1f,%.1f clip=%v applied=%v rate=%.2f rw=%.2f", entity, t.position.x, t.position.y, t.position.z, s.clip, s.applied, s.rate, s.run_weight)
+		}
+	}
 }
+
+@(private = "file")
+DEBUG_AUTO_WALK_DUMP: bool

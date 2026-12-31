@@ -107,7 +107,9 @@ project_config: Core.Project_Settings
 // FATAL ERROR
 // ============================================================================
 fatal :: proc(message: string) -> ! {
-	log.error(message)
+	// Component builds run on worker threads that inherit no console logger, so
+	// log.error() could drop the message and leave a silent exit code 1.
+	fmt.eprintfln("%s", message)
 	os.exit(1)
 }
 

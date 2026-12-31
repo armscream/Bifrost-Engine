@@ -1,175 +1,263 @@
-# BIFROST ENGINE
+<p align="center">
+  <img src="Engine/src/assets/Bifrost_Engine_Logo.png" alt="Bifrost Engine logo" width="420">
+</p>
 
-![Bifrost Engine Logo](Engine\src\assets\Bifrost_Engine_Logo.png)
+# Bifrost Engine
 
-## An ECS based 3D Game Engine Written In Odin
+[![CI](https://github.com/armscream/Ymir-Engine/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/armscream/Ymir-Engine/actions/workflows/ci.yml)
+[![License](https://img.shields.io/badge/license-CEL%20%7C%20OCGL-orange)](LICENSE)
+[![Language](https://img.shields.io/badge/language-Odin-blue)](https://odin-lang.org/)
+[![Renderer](https://img.shields.io/badge/renderer-Vulkan%201.3%20%2B%20MoltenVK-red)](https://www.vulkan.org/)
+[![Status](https://img.shields.io/badge/status-work%20in%20progress-yellow)](README.md#roadmap)
 
-## How to build
+A modular, data-oriented 3D game engine written in Odin, built around an ECS world, a GPU-driven Forward+ renderer, and a component-based module system.
 
-cd into Project and run: odin build ./rbs -out:rune.exe
-this builds the rune.exe which you will need to build the engine and all modules.
+Bifrost keeps the authoritative world in `BF_ECS`, streams persistent maps through `BF_MapDB`, schedules CPU work with `BF_DAG`, and gives the GPU a derived scene database for visibility, LOD, clustering, indirect draw generation, and clustered Forward+ shading. Core features are modules and extensions, so a project can ship with only the capabilities it needs.
 
-### Run rune.exe with
+> Bifrost is still a work in progress. APIs, module ABI versions, and renderer features may change between releases.
 
-- ./rune run EDITOR - runs engine with "-vet -debug -define:RUN_EDITOR=true" and will also build the editor module
-- ./rune run DEBUG - runs engine with "-vet -debug" - will not build the editor module
-- ./rune run RELEASE - runs engine with "-vet -o:speed" - will not build the editor module
-- ./rune run HEADLESS - headless build on the current host ("-define:BF_HEADLESS=true"); the GPU/UI/Editor DLLs are not built and systems flagged `.GPU` are omitted from the DAG
-- ./rune build HEADLESS_LINUX - future headless server target (linux_amd64 + BF_HEADLESS=true); build it on a Linux host or CI runner
-- ./rune build <EDITOR|DEBUG|RELEASE|HEADLESS|HEADLESS_LINUX> will build but not run
-- ./rune test - runs the Odin test suites (BF_DAG scheduler + Core) and exits non-zero on failure; suitable as a CI step
-- ./rune manifest produces .toml manifest files for all components (modules/extensions/plugins)
-- ./rune manifest --check exits 1 on a stale manifest
-- ./rune build ASSET_CONVERTER to build the asset converter tool
-- This will build all dependencies listed in project.toml for the configuration you are running, as well as the executable into the bin directory. It also copies the assets, config, and scripts folders into the bin directory. It is recommended to only have .odin files directly under /Project.
-- The HEADLESS profiles do not build `BF_GPU`, `BF_UI` or `BF_Editor` (nor editor-only extensions) and rewrite the copied `config/project.toml` to disable them, so the server never loads a GPU/UI DLL and Core's scheduler additionally drops any system carrying the `.GPU` flag before the DAG is compiled.
+## Highlights
 
-### Testing and CI
+- **GPU-driven clustered Forward+ renderer** — two-level tile/cluster light culling, bindless materials, PBR shading, CSM+PCSS shadows, spatial AO, atmosphere, froxel volumetrics, particles, skinning, terrain, virtual textures, and post-processing.
+- **Large-scene foundation** — chunk → model → mesh culling, previous-frame Hi-Z occlusion, measured Morton dynamic clustering, screen-space-error LOD, GPU draw compaction, and `vkCmdDrawIndexedIndirectCount`.
+- **Stable spatial rendering** — no TAA/TSR, temporal upscaling, or pixel-history accumulation in the default path. RT is an optional hardware capability tier with complete raster fallbacks; RTAO is the first RT consumer.
+- **Derived GPU scene** — `BF_ECS` owns the world; `BF_GPU` derives `Render_Scene` → `GPU_Scene`; persistent map data never stores GPU handles.
+- **Modular runtime** — modules, extensions, plugins, and SDKs; headless profiles omit GPU/UI/editor modules and GPU-flagged DAG systems.
+- **Editor and content tools** — CalcUI-based editor, PCG and foliage authoring, asset cooking, map baking, terrain/weather tooling, and renderer diagnostics/capture/readback.
 
-`./rune test` runs every package with `@(test)` procedures through
-`odin test <pkg> -define:ODIN_TEST_THREADS=1` and fails on the first broken
-suite. The package list lives in `Project/rbs/test_runner.odin` (scheduler,
-Core, asset formats, editor level, BF_ENet, BF_ECS, BF_MapDB,
-BF_Box3D_Physics, BF_GPU, BF_REP and BF_UI). Individual suites can be run directly:
+## Architecture
+
+The central rule is:
+
+> **The CPU tells the GPU what exists and what changed. The GPU decides what is visible and what work must be executed.**
+
+```text
+BF_MapDB                 BF_DAG
+persistent maps          CPU scheduling
+and streaming                 │
+      │                       ▼
+      └──────────────► BF_ECS  ◄────────────── BF_REP / Physics / Navigation
+                         │
+                    Extraction
+                         │
+                    Render_Scene
+                         │
+                      BF_GPU
+              GPU_Scene + visibility +
+              lighting + pass recording
+                         │
+                 Vulkan 1.3 / MoltenVK
+```
+
+### Runtime ownership
+
+| Layer | Owns | Does not own |
+| --- | --- | --- |
+| `BF_ECS` | Entities, components, authoritative world chunks, queries | Renderer state, GPU resources |
+| `BF_MapDB` | `.bmap` persistence, GLTF/GLB import, chunk streaming | Runtime ECS storage, GPU handles |
+| `BF_DAG` | CPU graph compilation, workers, dependencies, external GPU completion node | Vulkan barriers or GPU passes |
+| `BF_GPU` | `Render_Scene`, `GPU_Scene`, resources, visibility, LOD, indirect commands, Vulkan backend | Authoritative world state, persistent map data |
+| Extensions | Optional renderer/editor capabilities through host extension points | A second renderer or world model |
+
+### Modules and extensions
+
+**Core modules** under `Engine/src/Modules`:
+
+| Module | Role |
+| --- | --- |
+| `BF_GPU` | Vulkan/MoltenVK renderer, GPU scene, visibility, materials, textures |
+| `BF_DAG` | Lock-free DAG scheduler with worker affinity/NUMA support |
+| `BF_ECS` | Entity-component system built on `ODE_ECS` |
+| `BF_MapDB` | Map persistence, import, and streaming |
+| `BF_Box3D_Physics` | 3D physics |
+| `BF_REP` | Entity/component and event replication |
+| `BF_ENet` | Networking transport |
+| `BF_UI` | CalcUI adapter, retained UI widget facade, input/accessibility |
+| `BF_Editor` | Editor host and tooling services |
+| `BF_Graph` | Graph authoring/runtime support |
+| `BF_Input` | Windowing/input services |
+| `BF_Agent` | Navigation/AI scaffolding |
+| `BF_SDL3_GPU` | SDL3 GPU support module |
+| `BF_Miniaudio` | Audio module (present, disabled in default project config) |
+
+**Extensions** under `Engine/src/Extensions` include `BF_Foliage`, `BF_GPU_Mesh`, `BF_GPU_Optics`, `BF_Editor_Level`, `BF_Editor_Anim`, `BF_Editor_Physics`, `BF_Editor_Ballistics`, and `BF_GUI_Editor`.
+
+### Renderer at a glance
+
+`BF_GPU` is a GPU-driven clustered Forward+ renderer targeting Vulkan 1.3, with MoltenVK as the macOS path.
+
+```text
+BF_MapDB.StreamChunks → BF_ECS → SceneExtract → Render_Upload → Render_Submit
+                                                              │
+                                              Frame_Recorder / timeline GPU work
+                                                              │
+                                    Visibility · Shadows · Forward+ · Geometry
+                                    Atmosphere · Volumetrics · Post · UI
+```
+
+Current renderer capabilities include:
+
+- 16×16 Forward+ tiles × 16 view slices with shipped two-level tile/cluster light culling, overflow fallback, and deterministic per-cluster budgets.
+- Chunk → model → mesh GPU culling, previous-frame Hi-Z occlusion, Morton dynamic clustering, screen-error LOD, GPU compaction, and indirect-count draws.
+- GGX/Smith/Schlick PBR, bindless materials, clustered point/spot lights, directional light, IBL, sky SH irradiance, alpha-test/A2C, and transparency.
+- 4-cascade CSM with texel snapping and blend band, PCSS (8/12/16 taps; low-tier 4/2), static shadow cache, and separate cloud shadows.
+- Spatial AO: GTAO default, CORTAO and SSAO selectable; no temporal history in any AO path.
+- Hillaire atmosphere LUTs, froxel fog/volumetrics (128×72×64 RGBA16F), local fog volumes, weather media, god rays, and analytic low-tier fog.
+- GPU particles, GPU skinning/animation, CDLOD terrain, virtual textures/sparse, environment IBL bake/cache, MSAA/alpha-to-coverage, and FXAA/SMAA/CMAA2.
+- Timeline-only CPU/GPU synchronization, `Frame_Recorder` ordered passes with sync2 barriers/labels/timers, diagnostics, capture, and readback/parity tooling.
+
+See [`Engine/src/Modules/BF_GPU/README.md`](Engine/src/Modules/BF_GPU/README.md) for the renderer architecture, subsystem map, and planned work.
+
+## Project layout
+
+| Path | Contents |
+| --- | --- |
+| `Engine/src/Core` | Runtime/bootstrap, platform layer, module/extension/plugin ABI, services, SDKs, scheduler integration, editor and reflection support |
+| `Engine/src/Modules` | Core runtime modules (`BF_GPU`, `BF_ECS`, `BF_DAG`, `BF_MapDB`, `BF_UI`, `BF_Editor`, `BF_REP`, `BF_ENet`, physics, input, graph, audio, agent) |
+| `Engine/src/Extensions` | Optional features such as foliage generation, meshlets, optics, and editor tools |
+| `Engine/src/Shared` | Shared formats and seams: `Asset_Formats`, `Editor_Graph`, `Optics_ABI`, `Shader_Compiler`, `Shader_Graph` |
+| `Engine/src/Tools` | Build runner (`rbs`), asset conversion/cooking, foliage/map/texture baking, scene generators, physics samples |
+| `Project` | Runtime project, config, shaders, assets, and build profiles |
+| `Docs` | Subsystem documentation such as physics guides and benchmark notes |
+
+`Engine/src/Modules/README.md` contains older module notes; the directories above and `Project/config/project.toml` are the current source of truth.
+
+## Getting started
+
+Bifrost needs the [Odin compiler](https://odin-lang.org/) and a Vulkan-capable development environment. On Windows, MSVC Build Tools are required to build the vendored meshoptimizer C++ source. Shader compilation uses `glslangValidator` from the Vulkan SDK.
+
+The active desktop editor/runtime target is Windows-first. A headless Linux build profile exists for server/CI use; desktop Linux and macOS packaging are planned.
+
+### Clone and build
+
+Initialize submodules after cloning:
 
 ```sh
-odin test Engine/src/Modules/BF_REP -define:ODIN_TEST_THREADS=1
+git submodule update --init --recursive
+```
+
+Build the Rune build-system executable from `Project`:
+
+```sh
+cd Project
+odin build ./rbs -out:rune.exe
+```
+
+Build and run a profile:
+
+| Command | Result |
+| --- | --- |
+| `./rune run EDITOR` | Builds the editor module and runs with `-vet -debug -define:RUN_EDITOR=true` |
+| `./rune run DEBUG` | Debug runtime without the editor module |
+| `./rune run RELEASE` | Optimized runtime (`-vet -o:speed`) |
+| `./rune run HEADLESS` | Headless build (`BF_HEADLESS=true`); omits GPU/UI/editor and GPU-flagged DAG systems |
+| `./rune build HEADLESS_LINUX` | Headless Linux target; build on a Linux host or CI runner |
+| `./rune build <PROFILE>` | Build without running |
+| `./rune test` | Run the Odin test suites and exit non-zero on failure |
+| `./rune manifest` | Regenerate component manifests |
+| `./rune manifest --check` | Fail if a manifest is stale |
+| `./rune build ASSET_CONVERTER` | Build `Project/bin/Tools/asset_converter` |
+
+Profiles build dependencies listed in `Project/config/project.toml` and copy assets, config, and scripts into `Project/bin`. The headless profiles disable `BF_GPU`, `BF_UI`, and `BF_Editor` in the copied config, and Core drops systems carrying the `.GPU` flag before DAG compilation.
+
+### Tests and CI
+
+`./rune test` runs every package with `@(test)` procedures using:
+
+```sh
+odin test <pkg> -define:ODIN_TEST_THREADS=1
+```
+
+The package list lives in `Project/rbs/test_runner.odin` and covers scheduler, Core, asset formats, editor level, `BF_ENet`, `BF_ECS`, `BF_MapDB`, `BF_Box3D_Physics`, `BF_GPU`, `BF_REP`, and `BF_UI`. Individual suites can be run directly:
+
+```sh
 odin test Engine/src/Modules/BF_GPU -define:ODIN_TEST_THREADS=1
-odin check Engine/src/Modules/BF_REP -no-entry-point
+odin check Engine/src/Modules/BF_GPU -no-entry-point
 ```
 
-GitHub Actions (`.github/workflows/ci.yml`) checks the modules and runs the
-same suites on Ubuntu and Windows, plus a headless project check and the
-headless replay determinism check. Physics subsystem docs, budgets, authoring
-guides and the Stage 10 benchmark matrix live in `Docs/Physics.md`.
+GitHub Actions runs checks and tests on Ubuntu and Windows, plus headless project checks and replay-determinism validation. Physics budgets and authoring guides live in `Docs/Physics.md`.
 
-## Asset conversion (offline tool)
+## Asset pipeline
 
-The asset converter (Engine/src/Tools/asset_converter/) is a separate headless command-line tool that runs at import time, NOT at runtime. It converts glTF / GLB source assets into the engine's binary `.bmesh` format, applying the quantization / mesh-optimization / LOD settings from `Project/config/project.toml -> [renderer_settings]`.
+The offline `asset_converter` runs at import/cook time, not at runtime. It converts glTF/GLB source assets into Bifrost’s binary `.bmesh` format using settings from `[asset_pipeline]` in `Project/config/project.toml`.
 
-### Vendored dependencies
-
-`Engine/src/dependencies/` carries the submodules the tool and the engine share:
-
-| Path | Source | Purpose |
-| --- | --- | --- |
-| `meshoptimizer/` | https://github.com/zeux/meshoptimizer | Vertex cache / fetch / LOD / stripify |
-
-The UI comes from CalcUI, which is vendored inside `Engine/src/Modules/BF_UI/CalcUI` (branch `v0.2.0`) for the editor. It is pure Odin, so there is no UI static library to build.
-
-`vendor:cgltf` is pulled from Odin's vendor collection (already used by `BF_MapDB`) for glTF 2.0 parsing.
-
-### Build the asset converter
-
-The asset converter is wired into `rune.exe` as its own build profile:
-
-```
-./rune build ASSET_CONVERTER    # produces Project/bin/Tools/asset_converter.exe
-```
-
-Run it with a source and output path:
-
-```
+```sh
+./rune build ASSET_CONVERTER
 asset_converter <source.gltf|.glb> <output.bmesh> [--project <project.toml>]
 ```
 
-`rune` will compile the vendored meshoptimizer C++ source into `meshoptimizer.lib` via `cl.exe` (MSVC Build Tools required on Windows), then build the Odin binary.
+Key cook features:
 
-Attribute-aware LOD simplification only runs when the lib was actually rebuilt from the vendored source: a successful rebuild removes the `meshopt_stale` marker next to `asset_converter.exe`, and the converter keeps position-only LODs while that marker is present. After a rebuild you can prove the attribute path on a deterministic grid with:
+- meshoptimizer vertex-cache, vertex-fetch, overdraw, and LOD processing
+- quantized positions/UVs/tangents, octahedral normals, packed skin weights, and compact animation channels
+- optional meshlet cooking behind `meshlet_build`; traditional geometry remains the default runtime path
+- BC texture compression, independent secondary-map size caps, and virtual-texture candidates
+- deterministic self-test for the meshoptimizer path: `asset_converter --self-test-meshopt`
 
-```
-asset_converter --self-test-meshopt
-```
+Meshoptimizer is vendored under `Engine/src/dependencies/`. `vendor:cgltf` is used by `BF_MapDB` and the converter for glTF 2.0 parsing. The editor also provides texture import/cook and baking tools.
 
-### Quantization settings
+## Roadmap
 
-The tool reads the `[asset_pipeline]` table from `Project/config/project.toml` for defaults (legacy `[renderer_settings]` cook keys are migrated). The runtime renderer reads the same settings, so the tool and the runtime agree on every byte of the produced `.bmesh`. The settings honored by the tool include:
+**Now**
 
-- `vertex_quant_position` / `vertex_quant_uv` / `vertex_quant_tangent` (U8 / U16 / F32)
-- `index_buffer_format` (U16 / U32)
-- `oct_encoded_normals` (when U8/U16 positions, normals are octahedral-encoded)
-- `mesh_vertex_cache_reordering` / `mesh_triangle_stripification`
-- `lod_count` / `lod_simplification`
-- `anim_quant_rotation` / `anim_quant_translation` / `anim_quant_scale`
-- `bone_weight_format`
+- Harden Forward+: empty-cluster skipping, depth-bounded clusters, compact cull proxies, PCSS dual-map skip, GPU work queues/indirect dispatch, and overdraw measurement.
+- Move shared GPU layouts/push constants to a single source of truth via Slang or schema codegen with layout tests.
+- Finish hardware RTAO and the shared RT foundation: capability query, BLAS/TLAS manager, ray-query helpers, world-stable sampling, and MoltenVK verification.
+- API/determinism hardening: capability reporting, stable timing names, size-tagged SDK structs, and deterministic frame snapshot direction.
 
-Skins are cooked compactly: four joint indices packed as u8 and four weights as unorm8 (8 bytes/vertex). Older wide-skin files are still read.
+**Next**
 
-### Meshlet cooking
+- Local reflection probes/cubemap arrays, then Hi-Z SSR with probe fallback.
+- Runtime leaf translucency/transmission, optional contact shadows, AgX tonemap option, meshlet payloads, and improved foliage LOD/impostor selection.
+- Fog-volume culling/binning, additional volume shapes, and evaluation of dedicated froxel light culling.
 
-`meshlet_build = true` makes the converter emit GPU mesh-shader clusters. The cook clamps `meshlet_max_vertices` / `meshlet_max_triangles` to the runtime shader limits (`Meshlet.mesh`: 64 vertices, 64 primitives) and writes the cluster descriptors, meshlet vertex/triangle indices, per-cluster AABB + normal cone, and a draw table per LOD. The loader uploads them once and selects the meshlet pipeline per mesh; `.bmesh` files without the payload keep rendering through the traditional pipeline. Meshlet meshes skip the traditional index upload (the LOD table keeps the cooked counts for culling), so the cluster payload is the only index data they occupy. `meshlet_cone_weight` controls how strongly the clusterizer favours cone culling.
+**Then**
 
-### Low-VRAM texture defaults
+- Spatial-first diffuse GI: chunk-streamed probes plus local traced bounce, independent of Forward+ camera clusters.
+- Persistent sparse smoke/gas density separate from the froxel grid, with deterministic replicated parameters.
+- Foliage far-field hooks, PCG far-field tile contract, content validation, and large-scene re-baseline.
 
-- `texture_compression = "BC"` picks BC5 for normal maps, BC1 for opaque colour / ORM / emissive, and BC7 for textures that carry alpha. BC1 is half the VRAM of BC7; use the editor texture import dialog to force BC7 for hero / close-up art.
-- `virtual_textures = true` keeps textures over `max_texture_size` at full resolution and flags them as virtual-texture candidates instead of clamping them.
-- `texture_max_size_normal` / `_metallic_roughness` / `_occlusion` / `_emissive` cap secondary maps independently of `max_texture_size` (0 inherits the global cap).
+**Later / research**
 
-All of these come from `project.toml`; the editor's import cook and standalone scripted runs use the same settings.
+- RT sun shadows, RT reflections, ray-traced volumetric shadows, and advanced clouds on the RT tier.
+- Far-field per-tile vegetation aggregates/voxel foliage, benchmarked against cards/impostors first.
+- SHaRC/GI-1.0/PRT, path tracing, and neural caches deferred until measured need.
+- Temporal techniques only as explicitly gated experiments after motion vectors and stability tests; never default and never required for a correct frame.
 
-## Plans
+## Documentation
 
-Currently this only supports windows, I will later add support for linux and mac with .so and .dylib files and platform-specific compilation targets.
-Core Modules will provide all the features you would expect from a game engine, the benefit is that you will be able to swap out modules for other ones that provide the same services. Most Core modules will also be designed to be extensible, and hopefully this will allow for easy customization, and for the ability to run your project as lean as possible, or with a curated set of features.
-
-## How the component system works
-
-Engine will run with or without any components, however some components will be required for certain features. Core features like rendering, physics, audio, input, etc are singletons. You cannot load two renderer components at once.
-List all components req'd in your project.toml, if you do not have one, run the engine once to generate one.
-Anytime you update the engine, it is recommended to delete your project.toml file and run the engine again to generate an updated project.toml file. - Further info on components are in Engine/src/Modules/README.md.
-
-- **Components:**
-- Module = Core Engine capability/provider.
-- Extension = Extends a Module, modules are responsible for providing extention points.
-- Plugin = Project/Editor feature provider.
-- SDK = the stable public interface they use to communicate with Ymir, as well as for the programmer.
-
-### Engine intent
-
-- PBR Renderer (main focus on the Bifrost_Renderer module, which will have Vulkan and MoltenVk backends)
-- Directed Acrylic Graph (DAG) tasks and systems scheduler (ported)
-- ECS - Entity Component System, will be a hybrid archetype system. (in development)
-- Physics Engine - Probably Box3D
-- Audio Engine - Probably mini-audio or just SDL3
-- GUI Engine - CalcUI (retained-mode, vendored in BF_UI)
-- Replication - ECS component replication and some event and RPC replication for custom events.
-I had this working in the old engine, add a replication component to an entity and it will replicate all dirty components set to replicate based off of individual protocols. Really handy system - reduces cognitive load significantly.
-- Editor - CalcUI-based, not a priority.
-- Networking - ENet is the best here, probably need a Steamworks component too.
-- Chunk system - this ties into replication, physics, rendering, and any entity queries. Think 2d chunks or 3d for voxel worlds. This partitions the world, allows for asset streaming, and a lot of optimizations.
-- AI/agent system - Not LLM, game AI. This would be a mix of GOAP and task-centred AI.
-
-### V1 intent
-
-- Every part of the engine intent here is at a shippable state. Editor can be bare-bones.
-- Propper engine SDK, good module system, and a simple API that can actually make games.
-
-## Creditation
-
-Full credit for rune build system goes to the original author: 'dalapierre / David' - [https://github.com/dalapierre/rune.git](https://github.com/dalapierre/rune.git)
-
-## AI Disclosure
-
-AI has been used at times to generate some code, mostly in areas that the author had no interest in, such as much of the build system and the TOML serializer.
-Other AI usage is mostly for documentation, and for planning, and asking questions about possible features, or how to implement some code. Everything else is written by the author.
-
-## License
-
-See the LICENSE file for the LSA (License Selection Agreement). Bifrost provides two options for licensing:
-
-1. Commercial Engine License ("CEL")
-2. Open Community Game License ("OCGL")
-
-- **TLDR**: Commercial games can be freely made with Bifrost, but both licenses strictly restrict the monitization methods of the product in ways that are not anti-consumer. Ie: Box-cost, DLC and subscriptions are permitted, but **in-game monetization methods are strictly prohibited.**
-- The OCGL is a license for open source projects. It allows you to use Bifrost in your open source projects, but you cannot monetize them outside of community donation sources. This is designed for protecting long-term open-source projects.
+| Document | Description |
+| --- | --- |
+| [`Docs/Physics.md`](Docs/Physics.md) | Physics subsystem docs, budgets, and benchmarks |
 
 ## Contributing
 
-Contributions are welcome! If you'd like to contribute to the Bifrost Engine, please read this first:
+Contributions are welcome:
 
-1. For small targeted fixes, feel free to open a pull request.
-2. For larger changes, please open an issue first to discuss the change.
-3. If you would like to add a feature, feel free to create a Component (module/extension/plugin) first, share it, and let others know. It's a great way to get feedback and ideas and to test whether or not this should be implemented in the core engine or as a core component.
+1. For small targeted fixes, open a pull request.
+2. For larger changes, open an issue first to discuss the design.
+3. For new features, consider building a component (module, extension, or plugin) first so it can be evaluated independently.
 
-- Features need to be unit tested, regressions to current implementations will not be accepted unless the added feature justifies the change.
-- Pull requests should be human reviewed prior to submission. Completely AI generated PRs will be denied. - This isnt to say that I am against AI usage, but that every line of code should be reviewed by a human.
+- Features need unit tests; regressions to existing implementations are not accepted unless the new feature justifies the change.
+- Pull requests should be human reviewed before submission. Completely AI-generated PRs will be denied. AI use is allowed, but every line of code should be understood and reviewed by a human.
+
+## Credits
+
+- The Rune/RBS build system originates from [dalapierre/rune](https://github.com/dalapierre/rune); Bifrost’s `rbs` build runner is an iteration on that work.
+- CalcUI is vendored under `Engine/src/Modules/BF_UI/CalcUI` and provides the retained-mode UI toolkit.
+- Third-party dependencies include meshoptimizer, odin-vma, toml_parser, ODE_ECS, Box3D, ENet, SDL3, and Miniaudio where enabled. Each retains its own license.
+
+## AI disclosure
+
+AI has been used for parts of the build system and TOML serializer, documentation and planning, and some code in areas the author did not want to write by hand. The rest is written by the author. All contributions remain subject to human review.
+
+## License
+
+See [`LICENSE`](LICENSE) for the Bifrost Engine License Selection Agreement (LSA). Bifrost provides two licensing options:
+
+1. **Commercial Engine License (CEL)**
+2. **Open Community Game License (OCGL)**
+
+**TL;DR:** Commercial games can be made with Bifrost, but both licenses restrict in-game monetization methods that are considered anti-consumer. Box-cost, DLC, and subscriptions are permitted, but in-game monetization is strictly prohibited. The OCGL is for open-source projects and allows community donations only.
+
+Full texts are in [`LICENSES/LICENSE-CEL`](LICENSES/LICENSE-CEL) and [`LICENSES/LICENSE-OCGL`](LICENSES/LICENSE-OCGL). Third-party components retain their own licenses.

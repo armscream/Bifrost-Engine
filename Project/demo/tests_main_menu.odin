@@ -78,8 +78,9 @@ demo_graphics_panel_exposes_menus_and_checkboxes :: proc(t: ^testing.T) {
 	testing.expect(t, project_graphics_menu_select(&settings, .Terrain_Quality, 3))
 	testing.expect_value(t, settings.terrain_quality, Core.Terrain_Quality.High)
 	testing.expect_value(t, project_graphics_menu_selected(&settings, .Terrain_Quality), 3)
-	testing.expect_value(t, project_graphics_menu_count(.Anti_Aliasing), 7)
+	testing.expect_value(t, project_graphics_menu_count(.Anti_Aliasing), 9)
 	testing.expect_value(t, project_graphics_menu_name(.Anti_Aliasing, 6), "CMAA2")
+	testing.expect_value(t, project_graphics_menu_name(.Anti_Aliasing, 8), "MSAA 4x + SMAA")
 	testing.expect(t, !project_graphics_menu_select(&settings, .Anti_Aliasing, 99))
 	testing.expect(t, !project_graphics_menu_select(&settings, .Resolution_Scale, 1))
 }

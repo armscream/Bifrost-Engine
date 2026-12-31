@@ -6,6 +6,7 @@
 //   1 STRINGS   shared string table
 //   2 HEADER    BMAT_Header_Info
 //   3 MATERIALS BMAT_Material[material_count]
+//   4 MATERIAL_SOURCES u32[material_count] (optional; per-material import source)
 //
 // Texture slots store source strings, never texture ids; the loader interns
 // them into the Core asset database.
@@ -46,6 +47,10 @@ BMAT_SECTION_NONE      :: u32(0)
 BMAT_SECTION_STRINGS   :: u32(1)
 BMAT_SECTION_HEADER    :: u32(2)
 BMAT_SECTION_MATERIALS :: u32(3)
+// MATERIAL_SOURCES is additive: one STRINGS offset per material recording the
+// scene (glTF/GLB) it was baked from, so the editor can reimport materials
+// without a file picker. Older containers omit it and read as empty.
+BMAT_SECTION_MATERIAL_SOURCES :: u32(4)
 
 BMAT_File_Header :: File_Header
 BMAT_Section_Header :: Section_Header
@@ -140,7 +145,10 @@ Bmat_View :: struct {
 	header:    BMAT_Header_Info,
 	strings:   []u8,
 	materials: []BMAT_Material,
-	allocator: runtime.Allocator,
+	// material_sources holds one STRINGS offset per material when the file
+	// carries MATERIAL_SOURCES; nil on older containers.
+	material_sources: []u32,
+	allocator:        runtime.Allocator,
 }
 
 bmat_view_parse :: proc(
@@ -268,12 +276,18 @@ bmat_view_parse :: proc(
 			}
 		}
 	}
+	if source_bytes := container_section(&container, BMAT_SECTION_MATERIAL_SOURCES);
+	   count > 0 && len(source_bytes) >= count * size_of(u32) {
+		view.material_sources = make([]u32, count, allocator)
+		runtime.mem_copy(raw_data(view.material_sources), raw_data(source_bytes), count * size_of(u32))
+	}
 	return view, true
 }
 
 bmat_view_destroy :: proc(view: ^Bmat_View) {
 	if view == nil do return
 	if view.materials != nil do delete(view.materials, view.allocator)
+	if view.material_sources != nil do delete(view.material_sources, view.allocator)
 	container_destroy(&view.container, view.allocator)
 	view^ = {}
 }
@@ -285,4 +299,11 @@ bmat_material_name :: #force_inline proc(view: ^Bmat_View, material: ^BMAT_Mater
 bmat_texture_source :: #force_inline proc(view: ^Bmat_View, material: ^BMAT_Material, slot: int) -> string {
 	if slot < 0 || slot >= BMAT_SLOT_COUNT do return ""
 	return string_at(view.strings, material.texture_sources[slot])
+}
+
+// bmat_material_import_source returns the scene path recorded for one material,
+// or "" when the container predates MATERIAL_SOURCES.
+bmat_material_import_source :: proc(view: ^Bmat_View, material_index: int) -> string {
+	if view == nil || material_index < 0 || material_index >= len(view.material_sources) do return ""
+	return string_at(view.strings, view.material_sources[material_index])
 }

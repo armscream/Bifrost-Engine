@@ -1019,7 +1019,7 @@ project_graphics_row_widget :: proc(field: Demo_Graphics_Field) -> Demo_Graphics
 
 DEMO_GRAPHICS_FRAME_LIMITS := [6]u32{0, 30, 60, 120, 144, 240}
 DEMO_GRAPHICS_FRAME_LIMIT_NAMES := [6]string{"Uncapped", "30 FPS", "60 FPS", "120 FPS", "144 FPS", "240 FPS"}
-DEMO_GRAPHICS_AA_NAMES := [7]string{"Off", "FXAA", "MSAA 2x", "MSAA 4x", "SMAA", "SMAA Depth", "CMAA2"}
+DEMO_GRAPHICS_AA_NAMES := [9]string{"Off", "FXAA", "MSAA 2x", "MSAA 4x", "SMAA", "SMAA Depth", "CMAA2", "MSAA 2x + SMAA", "MSAA 4x + SMAA"}
 DEMO_GRAPHICS_SHADOW_NAMES := [4]string{"Off", "Low", "Medium", "High"}
 DEMO_GRAPHICS_PARTICLE_QUALITY_NAMES := [3]string{"Low", "Medium", "High"}
 DEMO_GRAPHICS_TERRAIN_QUALITY_PRESETS := [5]Core.Terrain_Quality{.Inherit, .Low, .Medium, .High, .Custom}
@@ -1152,6 +1152,8 @@ project_graphics_aa_name :: proc(aa: Core.Anti_Aliasing_Mode) -> string {
 	case .Smaa: return "SMAA"
 	case .SmaaDepth: return "SMAA Depth"
 	case .Cmaa2: return "CMAA2"
+	case .Msaa2xSmaa: return "MSAA 2x + SMAA"
+	case .Msaa4xSmaa: return "MSAA 4x + SMAA"
 	}
 	return "?"
 }
@@ -1268,7 +1270,7 @@ project_graphics_adjust :: proc(
 	if settings == nil || project_graphics_row_readonly(field) do return false
 	switch field {
 	case .Resolution_Scale:
-		project_graphics_step_f32(&settings.resolution_scale, direction, 0.05, 0.25, 1.0)
+		project_graphics_step_f32(&settings.resolution_scale, direction, 0.05, 0.25, 2.0)
 	case .Vsync_Mode: project_graphics_cycle_u8(cast(^u8)&settings.vsync_mode, direction, 0, 2)
 	case .Frame_Limit:
 		limits := [6]u32{0, 30, 60, 120, 144, 240}
@@ -1276,7 +1278,7 @@ project_graphics_adjust :: proc(
 		for limit, i in limits do if limit == settings.frame_limit do idx = i
 		idx = (idx + direction + len(limits)) % len(limits)
 		settings.frame_limit = limits[idx]
-	case .Anti_Aliasing: project_graphics_cycle_u8(cast(^u8)&settings.aa, direction, 0, u8(Core.Anti_Aliasing_Mode.Cmaa2))
+	case .Anti_Aliasing: project_graphics_cycle_u8(cast(^u8)&settings.aa, direction, 0, u8(Core.Anti_Aliasing_Mode.Msaa4xSmaa))
 	case .Cmaa2_Extra_Sharpness: settings.cmaa2_extra_sharpness = !settings.cmaa2_extra_sharpness
 	case .Cmaa2_Geometry_Edges: settings.cmaa2_geometry_edges = !settings.cmaa2_geometry_edges
 	case .Cmaa2_Geometry_Threshold: project_graphics_step_f32(&settings.cmaa2_geometry_threshold, direction, 0.05, 0.0, 2.0)

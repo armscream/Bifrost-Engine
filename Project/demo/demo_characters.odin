@@ -5,12 +5,21 @@
 // character's Character_Move_Intent and consumed by Character_Movement.
 package demo
 
+import "core:fmt"
 import "core:math"
+import "core:os"
 import Core "../../Engine/src/Core"
 import mth "../../Engine/src/Core/BF_Math"
 
 DEMO_MAP_NAME :: "CCdemo"
 DEMO_STRESS_MAP_NAME :: "StressField"
+
+@(private = "file")
+DEMO_AUTO_WALK_CHECKED: bool
+@(private = "file")
+DEMO_AUTO_WALK: bool
+@(private = "file")
+DEBUG_AUTO_WALK_FRAMES: int
 
 project_demo_stress_map_active :: proc() -> bool {
 	return Core.engine_map_is_active(DEMO_STRESS_MAP_NAME)
@@ -148,6 +157,7 @@ project_demo_try_acquire :: proc() -> bool {
 	_ = Core.engine_controller_set_input_context(controller, PROJECT_DEMO_INPUT.context_handle)
 	st.possessed = entity
 	project_demo_input_activate()
+	fmt.printfln("[Demo] possessed entity=%v", entity)
 	return true
 }
 
@@ -158,9 +168,27 @@ project_demo_write_movement :: proc(entity: Core.Entity_Handle) {
 	left_action := Core.engine_input_action_bool(DEMO_INPUT_PLAYER, "Move.Left")
 	right_action := Core.engine_input_action_bool(DEMO_INPUT_PLAYER, "Move.Right")
 
+	if !DEMO_AUTO_WALK_CHECKED {
+		DEMO_AUTO_WALK_CHECKED = true
+		val := os.get_env("BF_DEBUG_AUTOWALK", context.allocator)
+		defer delete(val, context.allocator)
+		DEMO_AUTO_WALK = len(val) > 0 && val != "0"
+		if DEMO_AUTO_WALK do fmt.printfln("[Demo] auto-walk active")
+	}
+
 	// BF_Input key levels are already +1 for the bindings below.
 	fwd_input := f32(0)
 	if forward_action do fwd_input += 1
+	if DEMO_AUTO_WALK do fwd_input = 1
+	if DEMO_AUTO_WALK {
+		DEBUG_AUTO_WALK_FRAMES += 1
+		if DEBUG_AUTO_WALK_FRAMES % 120 == 0 {
+			t: Core.Map_DB_Transform
+			if Core.engine_ecs_get_transform(entity, &t) {
+				fmt.printfln("[Demo] auto-walk pos=%.2f,%.2f,%.2f", t.position.x, t.position.y, t.position.z)
+			}
+		}
+	}
 	if back_action do fwd_input -= 1
 	strafe_input := f32(0)
 	if right_action do strafe_input += 1

@@ -991,8 +991,81 @@ Initial and expanded terrain operations:
 - terrain grid and scatter sampling;
 - height/slope/normal filters;
 - splat layer read + multi-layer/base-wildcard filter/route (§5);
-- density/slope/splat weight masks (later);
+- density/slope/splat weight masks (later), including generated world masks
+  (canopy cover, moisture, dryness, understory, forest-site density, drainage/
+  bank/flow) when the world-generation source lands (reference below);
 - terrain region bounds and clip-to-bounds behavior.
+
+### World-generation reference: terrain and placement (SmartImposter, MIT — adopt selectively)
+
+SmartImposter (`src/erosion.rs`, `src/world.rs`, `src/biome.rs`, `src/globe/*.rs`)
+is a standalone deterministic terrain/forest generator. Take its algorithms as
+the reference for a future terrain-generation source and the masks/river data
+PCG consumes; keep `BF_Editor_Level`/`BF_MapDB` as terrain owners and PCG graphs
+as the authoring/placement path. Do not move the simulation into PCG graphs or
+make biome presets an authoritative world store.
+
+**Terrain generation (offline/editor source, not a runtime PCG node):**
+- Coarse grid uplift + implicit stream-power erosion (Braun & Willett 2013;
+  Cordonnier et al. 2016): priority-flood from the sea edge (Barnes et al. 2014)
+  gives receivers + downstream-first order and drainage area `A`; each iteration
+  solves `h[c] = ((h[c] + dt*U) + f*h[parent]) / (1 + f)` with
+  `f = dt*Kc*K*A^m/dist` (`dt=12`, `kk=0.035`, `m=0.45`), plus hillslope
+  diffusion `kd=0.02`, then rescales to max height. Cache keyed by
+  version/resolution/extent.
+- Rivers: cells with `A >= river_area` (12e6 m² default) trace receiver chains
+  between junctions into Chaikin-smoothed polylines; width
+  `1.2*(A/1e6)^0.45` clamped 3..45 m; level from the priority-flood spill;
+  never rises downstream; tributary widths kept to the mouth. Real DEM mode
+  (`from_heights`, GLO-30/ETOPO) runs the same drainage/river extraction without
+  erosion.
+- Fine terrain: graded grid (3 m cells within ±2048 m, geometric growth to
+  200–300 m out to ±60 km), eroded heightfield sampled bicubically + small-scale
+  ridged/fbm detail, carved river floodplains/banks, water surface + bed depth +
+  bank/flow attributes and Earth-curvature drop `d²/2R`.
+- For Bifrost: expose as a deterministic terrain source/tool producing the
+  heightfield plus derived masks (drainage, wetness, slope, altitude, bank,
+  flow, river polylines) with the cache key above; feed the terrain, splat
+  layers, PCG terrain inputs and spline inputs. No runtime simulation and no
+  second world store.
+
+**Biome and placement rules (reference behaviours for world-gen/PCG):**
+- Biome preset: 6 ecological roles (shade-tolerant climax, wet-ground, edge
+  pioneer, clonal groves, understory tree, other) filled with species; forest
+  cover, riparian width/start, tree spacing and scale; shrubs/forest plants with
+  weight + habitat (Open/Edge/Under); grasses with class (Moist/Dry/Wet/Tall) +
+  weight; layer covers; rocks/deadwood; 12 ground slots mapped to surface
+  scans; dry tint/bias, wet scale, altitude shift, default sun/haze/exposure.
+  Eight presets + snow. Species found by catalog name and skipped when absent.
+- Canopy by seed-dispersal succession: founder pairs, ~10 generations (~150
+  years); per-species habit (dispersal distance, seeds, shade tolerance,
+  spacing, lifespan, maturity); site suitability from biome fields; crowd/
+  shade filters; windthrow gaps; age-weighted variant choice (older = larger).
+  Pure function of terrain + biome + radius + code hash, cached.
+- Scatter layers: jittered grids (shrubs 3.4 m, plants 2.1 m, grass 2.3 m,
+  boulders 5 m, deadwood 7 m); per-cell hash for jitter/roll; separate spatial
+  hash for outer thinning so radius changes do not reshuffle the centre;
+  vegetation weights from canopy cover/wetness/dryness/edge (understory
+  `cover^1.3 * moisture`, open/edge formulas), grass Moist/Dry/Wet/Tall shares;
+  boulders in fbm fields + steep slopes; deadwood under canopy; slope alignment,
+  sink offset, deterministic order independent of worker count.
+- Masks: near ground mask over ±2048 m at 2 m texels (R canopy cover, G
+  moisture, B dryness, A understory); far mask over ±60 km (cover, moisture,
+  dryness, forest-site density); optional grass-length map (under crowns, in
+  hollows/rough patches) for lawn/grass LODs.
+- Tile-level placement (globe): jittered candidates (5.5 m spacing), keep
+  probability = landcover tree fraction (or sub-biome scatter × open), clumped
+  groves; species from biome tables weighted by contour-aligned fields
+  (70–260 m), altitude, wetness, cool-facing slopes; desert oasis rule along
+  water; per-tree deterministic hash; fields evaluated on a coarse grid and
+  interpolated; per-tile caps and deterministic tile seeds.
+- Adopt the invariant that all placement is a pure deterministic function of
+  (world/terrain version, biome/mix, seed, cell ID) and exposes masks/river
+  splines to PCG; PCG graphs then stay declarative and authorable.
+
+**Do not take:** Quixel/Fab scan assets, RT/path-tracing assumptions,
+hard-coded biome presets as a replacement for PCG graphs, or the simulation as
+a runtime system inside BF_ECS/BF_MapDB.
 
 ### Splines
 
@@ -1585,6 +1658,10 @@ Every node should report why it dropped or rejected input.
 - One `Editor_Job` runs per bounds instance/generator and gates `BF_Editor_Level.PCGStep`
   through its external node; workers do not touch level/MapDB/UI state; superseded jobs
   cannot overwrite newer results.
+- If the world-generation terrain source is added (§8 reference), identical
+  (algorithm version, resolution, extent, seed, params) inputs produce identical
+  heightfields, drainage/river polylines and masks; derived masks are exposed as
+  PCG terrain inputs and no PCG graph node depends on live terrain state.
 - Full UE5-style UX coverage: bounds shapes/gizmo/Inspector, multi-bounds actions, preview/
   debug toggles, graph asset drag/drop with ghost, user parameter overrides, graph editing
   and diagnostics, per-pipeline/layer stats, generation triggers/invalidation, and bounded
@@ -1647,3 +1724,8 @@ Post-v1 status:
    variation flags/hash/verification and ghost stats).
 4. Optional/deferred: renderer ghost-preview capability for alpha-blended textured
    ghosts beyond line/mesh overlay proxies (not required for v1).
+5. Optional/deferred: world-generation terrain source (uplift + stream-power
+   erosion, priority-flood drainage, river polylines, biome/scatter masks) as a
+   deterministic terrain tool feeding heightfields/splats/PCG masks/splines
+   (reference in §8; SmartImposter, MIT). No runtime simulation and no second
+   world store.

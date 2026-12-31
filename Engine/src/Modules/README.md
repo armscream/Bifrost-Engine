@@ -1,35 +1,60 @@
-## BF Engine Module Overview
-This repository is part of the BF Engine ecosystem, a collection of modular libraries designed for game development. Each module provides a specific core functionality.
+# Modules
 
-## Core Modules
--**BF_ECS:** Entity-Component-System (ECS) framework. Provides the foundational architecture for organizing game objects and logic in a high-performance, data-oriented manner. https://github.com/armscream/BF_ECS
+Bifrost Engine is built from modules and extensions that expose Core service contracts and are linked into the selected build profile. Each component directory contains its own `README.md`, `.toml` descriptor, source, and tests.
 
--**BF_SDL3_GPU:** Graphics rendering module built on top of SDL3. Handles low-level GPU operations, window creation, and the rendering pipeline. https://github.com/armscream/BF_SDL3_GPU
+## Core modules
 
--**BF_Miniaudio:** Audio management module utilizing the Miniaudio library. Responsible for audio backend. https://github.com/armscream/BF_Miniaudio
+| Module | Role |
+| --- | --- |
+| [`BF_GPU`](BF_GPU/README.md) | Vulkan 1.3 / MoltenVK renderer, GPU scene, visibility, materials, textures |
+| [`BF_DAG`](BF_DAG/README.md) | Lock-free DAG scheduler, worker pool, external GPU completion node |
+| [`BF_ECS`](BF_ECS/README.md) | Entity-component system built on ODE_ECS |
+| [`BF_MapDB`](BF_MapDB/README.md) | glTF/GLB import, `.bmap` persistence, chunk streaming |
+| [`BF_Box3D_Physics`](BF_Box3D_Physics/README.md) | Box3D physics worlds, bodies, queries, controllers, replay |
+| [`BF_REP`](BF_REP/README.md) | Server-authoritative replication, prediction, RPCs, terrain/ballistics sync |
+| [`BF_ENet`](BF_ENet/README.md) | Networking transport facade over GNS, loopback, and UDP backends |
+| [`BF_UI`](BF_UI/README.md) | CalcUI adapter, retained UI facade, input and accessibility |
+| [`BF_Editor`](BF_Editor/README.md) | Editor host, panels, workspaces, and extension points |
+| [`BF_Graph`](BF_Graph/README.md) | Node-graph documents, runtime, animation catalogs and compiler |
+| [`BF_Input`](BF_Input/README.md) | Action/mapping input service over registered backends |
+| [`BF_Agent`](BF_Agent/README.md) | Terrain-aware grid navigation service |
+| [`BF_SDL3_GPU`](BF_SDL3_GPU/README.md) | SDL3 GPU module stub (not enabled by default) |
+| [`BF_Miniaudio`](BF_Miniaudio/README.md) | Miniaudio module stub (disabled in default config) |
 
--**BF_Box3D_Physics:** 3D physics simulation module porting the Box3D library to Bifrost Engine. https://github.com/armscream/BF_Box3D_Physics
+## Extensions
 
--**BF_Renderer:** Vulkan and MoltenVK renderer module. https://github.com/armscream/BF_Renderer
+Optional capabilities live in `Engine/src/Extensions`: `BF_Foliage`, `BF_GPU_Mesh`, `BF_GPU_Optics`, `BF_Editor_Level`, `BF_Editor_Anim`, `BF_Editor_Physics`, `BF_Editor_Ballistics`, and `BF_GUI_Editor`. Each has its own `README.md` describing supported features and current limits.
 
--**BF_Editor:** A planned visual editor tool for the BF Engine. Used for level design, asset management, and configuring game entities and components created with the ECS. https://github.com/armscream/BF_Editor
+## Building and enabling
 
--**BF_DAG:** Directed Acyclic Graph (DAG) execution system. Could be used for defining and executing complex, interdependent tasks, such as rendering passes, build pipelines, or complex gameplay events. https://github.com/armscream/BF_DAG
+Modules come from `Engine/src/Modules` and `Engine/src/Extensions`; project-local copies under a project's `modules/` directory take precedence when present. The build system discovers components from their `.toml` descriptors.
 
+From the project directory (`Project/`):
 
-**How the Module API Works**
-The BF Engine follows a modular API design. Each module exposes a well-defined Odin interface for its specific domain (e.g., ecs::World, graphics::Renderer, audio::Sound). Modules are typically initialized during engine startup and can interact with each other (e.g., the BF_Renderer might consume mesh data from the BF_ECS for drawing). This decoupled architecture allows developers to use individual components or swap them out for alternatives easily. For detailed API usage, please consult the documentation within each respective module's repository or see a future tutorial on how to create your own modules (Soon *TM).
+```sh
+odin build ./rbs -out:rune.exe   # build the Rune/RBS build runner
+./rune manifest                  # regenerate component manifests after adding/updating components
+./rune run EDITOR                # editor + runtime modules
+./rune run DEBUG                 # debug runtime
+./rune run RELEASE               # optimized runtime
+./rune run HEADLESS              # headless; omits BF_GPU, BF_UI, BF_Editor and GPU-flagged systems
+```
 
-## Module Installation
-- All modules installed should be placed in the "src/Modules" directory, or in your Project's "modules" directory.
-- The build system will automatically detect and compile them starting at your project's "modules" directory, if any duplicates are found, the project one found will be used.
-- cd into your project directory and run `odin build ./rbs -out:rune.exe` - This builds the build system exe.
-- from your project directory, run `./rune manifest` - this generates a manifest file for each module/ext/plugin (engine & project)
-- from your project directory, run `./rune run DEBUG` - this builds your project in DEBUG mode, other modes include RELEASE, and EDITOR. The first run will generate a project.toml in your project directory's config folder, which the engine and build system needs.
-- Edit your project.toml to configure your project's bootup parameters, this includes which modules, extensions and plugins to load.
-- from your project directory, run `./rune run DEBUG` again and this will compile the correct libraries and run your project.
+Enable, disable, or pin components in `Project/config/project.toml`:
 
-Build configurations will end up in the 'bin/' directory. bin/Debug, bin/Release, and bin/Editor.
+```toml
+[[modules]]
+name = "BF_MapDB"
+enabled = true
+required = true
+version = { major = 0, minor = 0, patch = 1 }
 
-Later versions will have build platform targets as well as seperating build and run. Currently, we only have a run command, which 
-will destroy the .exe once the program exits.
+[[extensions]]
+name = "BF_GPU_Optics"
+enabled = true
+version = { major = 0, minor = 0, patch = 1 }
+```
+
+`required = true` fails the build if the module is unavailable instead of skipping it. `enabled = false` leaves the component out of the build. Dependencies declared in each component's `.toml` are resolved by the build system; run `./rune manifest --check` to detect stale manifests. Build outputs are written to `Project/bin/<PROFILE>/`.
+
+See the root [`README.md`](../../../README.md) for toolchain requirements, profiles, and tests.

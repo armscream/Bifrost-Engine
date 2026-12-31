@@ -156,8 +156,12 @@ cmd_bake :: proc(asset_root, species_path: string, combined: bool) {
 		// whole tree/plant as a single entity.
 		species.parts.separate_trunk_branches = false
 	}
+	species_source := Foliage.foliage_species_source_from_path(species_path, allocator)
+	defer delete(species_source, allocator)
 	ctx: Foliage.Foliage_Bake_Context
-	if !Foliage.foliage_bake_context_init(&ctx, &species, asset_root, allocator) {
+	if !Foliage.foliage_bake_context_init(
+		&ctx, &species, asset_root, allocator, species_source,
+	) {
 		fmt.eprintfln("bake %s: bake context init failed", species.name)
 		return
 	}
@@ -196,6 +200,7 @@ cmd_bake :: proc(asset_root, species_path: string, combined: bool) {
 			ctx.trunk_mesh_source, ctx.branch_mesh_source,
 			allocator, nil, asset_root,
 			ctx.trunk_model_source, ctx.branch_model_source,
+			ctx.species_source,
 		)
 	} else {
 		result = Foliage.foliage_cook_bake(
@@ -203,6 +208,7 @@ cmd_bake :: proc(asset_root, species_path: string, combined: bool) {
 			ctx.mesh_path, ctx.model_path,
 			ctx.stem, ctx.mesh_source,
 			allocator, nil, ctx.model_source,
+			ctx.species_source,
 		)
 	}
 	defer Foliage.foliage_bake_result_free(&result, allocator)

@@ -103,7 +103,9 @@ Renderer_Stats :: struct {
 	materials:         u32,
 	textures:          u32,
 	instances:         u32,
+	// Instances that survived culling this frame.
 	visible_instances: u32,
+	// Geometry draw calls submitted this frame (indirect commands, not instances).
 	draw_calls:        u32,
 	cameras:           u32,
 	pending_assets:    u32,
@@ -176,7 +178,11 @@ Tonemap_Mode :: enum u8 {
 // single-sample pipeline with Fxaa and switching between them never rebuilds
 // geometry state. SmaaDepth is the same SMAA 1x algorithm with scene-depth
 // discontinuities folded into edge detection, so silhouettes between
-// similar-coloured surfaces are anti-aliased too. TAA is not implemented.
+// similar-coloured surfaces are anti-aliased too. Msaa2xSmaa/Msaa4xSmaa run
+// SMAA over the resolved MSAA output: MSAA keeps geometric coverage per sample
+// and SMAA cleans residual single-sample edges. Supersampling is controlled by
+// the render scale setting (> 1 composites with box filtering). TAA is not
+// implemented.
 Anti_Aliasing_Mode :: enum u8 {
 	Off,
 	Fxaa,
@@ -185,6 +191,8 @@ Anti_Aliasing_Mode :: enum u8 {
 	Smaa,
 	SmaaDepth,
 	Cmaa2,
+	Msaa2xSmaa,
+	Msaa4xSmaa,
 }
 
 // Ambient_Occlusion_Mode selects the post-chain AO source. SSAO is the legacy

@@ -886,6 +886,7 @@ emit_bmat :: proc(
 	out_dir: string,
 	ap: ^Core.Asset_Pipeline_Settings,
 	merge := false,
+	import_source := "",
 ) -> bool {
 	materials := make([dynamic]BMAT_Material_Input, 0, 64, context.allocator)
 	defer delete(materials)
@@ -916,14 +917,15 @@ emit_bmat :: proc(
 	}
 
 	if have_existing {
-		for &m in existing_view.materials {
-			append(&materials, bmat_input_from_record(&existing_view, &m))
+		for &m, i in existing_view.materials {
+			append(&materials, bmat_input_from_record(&existing_view, &m, i))
 		}
 	}
 
 	for g in groups {
 		mi := BMAT_Material_Input_DEFAULT
 		mi.name = g.name
+		mi.import_source = import_source
 		for slot in 0..<len(SLOT_FILE_SUFFIX) {
 			mi.texture_sources[slot] = g.texture_paths[slot]
 		}
@@ -961,6 +963,7 @@ emit_bmat :: proc(
 						"texture_baker: material %q has an editable graph; keeping the existing entry",
 						mi.name,
 					)
+					if len(existing.import_source) == 0 do existing.import_source = mi.import_source
 					replaced = true
 					break
 				}
@@ -973,6 +976,7 @@ emit_bmat :: proc(
 						"texture_baker: material %q has no textures in this cook; keeping the existing texture binding",
 						mi.name,
 					)
+					if len(existing.import_source) == 0 do existing.import_source = mi.import_source
 					replaced = true
 					break
 				}
@@ -1019,9 +1023,10 @@ bmat_input_has_textures :: proc(mi: ^BMAT_Material_Input) -> bool {
 
 // bmat_input_from_record converts an on-disk material back into a writer
 // input so a merge re-emits it unchanged.
-bmat_input_from_record :: proc(view: ^formats.Bmat_View, m: ^formats.BMAT_Material) -> BMAT_Material_Input {
+bmat_input_from_record :: proc(view: ^formats.Bmat_View, m: ^formats.BMAT_Material, index: int) -> BMAT_Material_Input {
 	mi := BMAT_Material_Input_DEFAULT
 	mi.name = formats.bmat_material_name(view, m)
+	mi.import_source = formats.bmat_material_import_source(view, index)
 	for slot in 0..<BMAT_SLOT_COUNT {
 		mi.texture_sources[slot] = formats.bmat_texture_source(view, m, slot)
 	}
@@ -1038,6 +1043,31 @@ bmat_input_from_record :: proc(view: ^formats.Bmat_View, m: ^formats.BMAT_Materi
 	mi.alpha_to_coverage  = m.alpha_to_coverage != 0
 	mi.async_load         = m.async_load != 0
 	return mi
+}
+
+// import_source_for_manifest returns the scene path stored in cooked asset
+// sources. It prefers a path relative to the project root (the parent of
+// config/) so a moved project still resolves its reimport source; otherwise it
+// keeps the absolute path. The caller owns the result.
+import_source_for_manifest :: proc(source, project_path: string) -> string {
+	if len(source) == 0 do return ""
+	abs_source, src_err := filepath.abs(source, context.allocator)
+	if src_err != nil do return strings.clone(source, context.allocator)
+
+	if len(project_path) > 0 {
+		if abs_project, proj_err := filepath.abs(project_path, context.allocator); proj_err == nil {
+			defer delete(abs_project, context.allocator)
+			project_root := filepath.dir(filepath.dir(abs_project))
+			if rel, rel_err := filepath.rel(project_root, abs_source, context.allocator); rel_err == nil {
+				if !filepath.is_abs(rel) && rel != "." && !strings.has_prefix(rel, "..") {
+					delete(abs_source, context.allocator)
+					return rel
+				}
+				delete(rel, context.allocator)
+			}
+		}
+	}
+	return abs_source
 }
 
 // ============================================================================
@@ -1079,8 +1109,11 @@ main :: proc() {
 	// scene had no readable glTF block and suffix grouping is all we have.
 	gltf_slots: map[string]int
 	scene_found := false
-	if scene_path, found := find_scene_file(cli.gltf_dir); found {
+	scene_path := ""
+	defer if len(scene_path) > 0 do delete(scene_path, context.allocator)
+	if found_path, found := find_scene_file(cli.gltf_dir); found {
 		scene_found = true
+		scene_path = found_path
 		if from_gltf, from_slots, gltf_ok := groups_from_gltf(scene_path); gltf_ok {
 			groups = from_gltf
 			gltf_slots = from_slots
@@ -1145,7 +1178,10 @@ main :: proc() {
 		fmt.printfln("[materials] pruned %d missing slot(s), deduped %d texture file(s)", pruned, deduped)
 	}
 
-	if !emit_bmat(groups, cli.output_dir, ap, cli.merge) {
+	scene_import_source := import_source_for_manifest(scene_path, cli.project_toml)
+	defer if len(scene_import_source) > 0 do delete(scene_import_source, context.allocator)
+
+	if !emit_bmat(groups, cli.output_dir, ap, cli.merge, scene_import_source) {
 		os.exit(1)
 	}
 

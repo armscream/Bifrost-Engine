@@ -31,7 +31,7 @@ run_meshopt_selftest :: proc() -> bool {
 	for z in 0 ..< n {
 		for x in 0 ..< n {
 			append(&verts, cook.Vertex_Record {
-				position = {f32(x), 0, f32(z)},
+				position = {f32(x), f32((x + z) % 3) * 0.1, f32(z)},
 				normal   = {0, 1, 0},
 				uv       = {f32(x) / f32(n - 1), f32(z) / f32(n - 1)},
 				tangent  = {1, 0, 0, 1},
@@ -100,6 +100,12 @@ run_meshopt_selftest :: proc() -> bool {
 		ok = false
 	case out_count % 3 != 0:
 		fmt.eprintf("meshopt self-test: index count %d is not a multiple of 3\n", out_count)
+		ok = false
+	}
+	if ok && out_count < len(indices) && err <= 0 {
+		// A curved grid that dropped triangles must report a positive geometric
+		// error; zero means meshopt read positions with a bad stride.
+		fmt.eprintf("meshopt self-test: simplified %d -> %d indices with zero error\n", len(indices), out_count)
 		ok = false
 	}
 	if ok {
