@@ -8,6 +8,7 @@
 
 package demo
 
+import "core:fmt"
 import "core:math"
 import Core "../../Engine/src/Core"
 
@@ -213,8 +214,9 @@ project_demo_animation_tick :: proc() {
 	}
 
 	project_demo_animation_prune(st)
-	if DEBUG_AUTO_WALK_DUMP {
-		DEBUG_AUTO_WALK_DUMP = false
+	DEBUG_DUMP_FRAMES += 1
+	if DEBUG_DUMP_FRAMES % 120 == 0 {
+		fmt.printfln("[DemoAnim] count=%d", count)
 		for i in 0 ..< int(count) {
 			entity := st.entities[i]
 			t: Core.Map_DB_Transform
@@ -226,4 +228,4 @@ project_demo_animation_tick :: proc() {
 }
 
 @(private = "file")
-DEBUG_AUTO_WALK_DUMP: bool
+DEBUG_DUMP_FRAMES: int
