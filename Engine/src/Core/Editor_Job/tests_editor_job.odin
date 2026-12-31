@@ -15,6 +15,7 @@ Job_Test_State :: struct {
 	hook_user: rawptr,
 	created:     int,
 	waits:       int,
+	async_waits: int,
 	signals:     int,
 	resets:      int,
 	destroyed:   int,
@@ -60,6 +61,16 @@ job_test_wait :: proc(
 	return true
 }
 
+job_test_wait_async :: proc(
+	service: ^Core.Scheduler_Service,
+	handle: Core.External_Node_Handle,
+	system_name: cstring,
+) -> bool {
+	st := cast(^Job_Test_State)service.instance
+	st.async_waits += 1
+	return true
+}
+
 job_test_register_hook :: proc(
 	service: ^Core.Scheduler_Service,
 	hook: Core.Scheduler_Pre_Frame_Hook,
@@ -93,6 +104,7 @@ job_test_service :: proc(state: ^Job_Test_State) -> Core.Scheduler_Service {
 		external_signal               = job_test_signal,
 		external_reset                = job_test_reset,
 		external_wait_for_system_name = job_test_wait,
+		external_wait_async_for_system_name = job_test_wait_async,
 		register_pre_frame_hook       = job_test_register_hook,
 		unregister_pre_frame_hook     = job_test_unregister_hook,
 	}
@@ -144,9 +156,10 @@ test_editor_job_gates_consumer_and_resets :: proc(t: ^testing.T) {
 	testing.expect(t, editor_job_start(&job, job_test_blocking_proc, &payload), "job starts")
 	testing.expect(t, editor_job_running(&job), "job reports running")
 
-	// While the job runs, the hook attaches the completion gate to the consumer.
+	// While the job runs, the hook attaches the non-blocking gate to the consumer.
 	state.hook(nil, state.hook_user)
-	testing.expect(t, state.waits > 0, "wait attached while running")
+	testing.expect(t, state.async_waits > 0, "async gate attached while running")
+	testing.expect_value(t, state.waits, 0)
 	testing.expect(t, state.signals == 0, "not signaled while running")
 
 	sync.atomic_store(&payload.release, true)

@@ -141,6 +141,16 @@ Scheduler_Service :: struct {
 		user: rawptr,
 		worker_id: int,
 	),
+
+	// external_wait_async_for_system_name attaches a non-blocking gate: the
+	// system node still completes for the DAG so the frame is not held, but its
+	// callback is skipped while the external node is unsignaled. Consumers poll
+	// their job state when the gate opens.
+	external_wait_async_for_system_name: proc(
+		service: ^Scheduler_Service,
+		handle: External_Node_Handle,
+		system_name: cstring,
+	) -> bool,
 }
 
 scheduler_service_get :: proc() -> ^Scheduler_Service {

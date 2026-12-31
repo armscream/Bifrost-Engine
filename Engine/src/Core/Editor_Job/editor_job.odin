@@ -53,7 +53,7 @@ editor_job_init :: proc(
 	   service.external_destroy == nil ||
 	   service.external_signal == nil ||
 	   service.external_reset == nil ||
-	   service.external_wait_for_system_name == nil ||
+	   service.external_wait_async_for_system_name == nil ||
 	   service.register_pre_frame_hook == nil {
 		return false
 	}
@@ -196,7 +196,9 @@ editor_job_pre_frame :: proc(runtime_ptr: rawptr, user_data: rawptr) {
 		job.service.external_signal(job.service, job.handle)
 	}
 	if sync.atomic_load(&job.running) != false {
-		if !job.service.external_wait_for_system_name(job.service, job.handle, job.system_name) {
+		// Use the non-blocking gate: the consumer DAG task is skipped while the
+		// job runs but the frame is never held waiting for the worker.
+		if !job.service.external_wait_async_for_system_name(job.service, job.handle, job.system_name) {
 			if !job.wait_failed {
 				job.wait_failed = true
 				log.warnf(
