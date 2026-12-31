@@ -190,13 +190,16 @@ Anti_Aliasing_Mode :: enum u8 {
 // Ambient_Occlusion_Mode selects the post-chain AO source. SSAO is the legacy
 // half-res hemisphere kernel; GTAO is the horizon-based pass with an
 // edge-aware denoise; Cortao is the high-quality circular-occluder AO path
-// (full-res, spatial filter, no temporal reprojection). Off leaves the AO
-// target untouched.
+// (full-res, spatial filter, no temporal reprojection); RTAO traces cosine
+// hemisphere rays against a hardware acceleration structure and falls back to
+// GTAO when the device has no ray query support. Off leaves the AO target
+// untouched.
 Ambient_Occlusion_Mode :: enum u8 {
 	Off,
 	SSAO,
 	GTAO,
 	Cortao,
+	RTAO,
 }
 
 // Renderer_Post_Settings is the post-processing chain configuration. The

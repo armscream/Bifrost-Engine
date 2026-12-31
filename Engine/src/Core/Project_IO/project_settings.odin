@@ -543,6 +543,7 @@ ambient_occlusion_mode_name :: proc(mode: Core.Ambient_Occlusion_Mode) -> string
 	case .SSAO:   return "SSAO"
 	case .GTAO:   return "GTAO"
 	case .Cortao: return "Cortao"
+	case .RTAO:   return "RTAO"
 	}
 	return "Off"
 }
