@@ -18,6 +18,7 @@ Renderer_Settings :: struct {
 	shadow_blend_band: f32,
 
 	static_shadow_cache: bool,
+	sun_contact_shadows: bool,
 
 	depth_prepass: bool,
 
@@ -182,6 +183,7 @@ DEFAULT_RENDERER_SETTINGS := Renderer_Settings {
 	asset_upload_budget_ms    = 4.0,
 	async_compute_cull = true,
 	static_shadow_cache = true,
+	sun_contact_shadows = false,
 	depth_prepass = false,
 	specular_antialiasing = true,
 	vsync = .Mailbox,

@@ -431,6 +431,7 @@ renderer_settings_inline_into :: proc(doc: ^ts.Document, r: Core.Renderer_Settin
 	ts.it_add_float(&t, "asset_upload_budget_ms", f64(r.asset_upload_budget_ms))
 	ts.it_add_bool(&t, "async_compute_cull", r.async_compute_cull)
 	ts.it_add_bool(&t, "static_shadow_cache", r.static_shadow_cache)
+	ts.it_add_bool(&t, "sun_contact_shadows", r.sun_contact_shadows)
 	ts.it_add_bool(&t, "depth_prepass", r.depth_prepass)
 	ts.it_add_bool(&t, "specular_antialiasing", r.specular_antialiasing)
 	ts.it_add_string(&t, "vsync", vsync_mode_name(r.vsync))
@@ -532,6 +533,8 @@ anti_aliasing_mode_name :: proc(mode: Core.Anti_Aliasing_Mode) -> string {
 	case .Smaa:   return "Smaa"
 	case .SmaaDepth: return "SmaaDepth"
 	case .Cmaa2:  return "Cmaa2"
+	case .Msaa2xSmaa: return "Msaa2xSmaa"
+	case .Msaa4xSmaa: return "Msaa4xSmaa"
 	}
 	return "Off"
 }

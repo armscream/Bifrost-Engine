@@ -121,7 +121,8 @@ Graphics_Settings :: struct {
 
 	// --- PRESENTATION ---
 	// Internal render resolution as a fraction of the swapchain extent
-	// (0.25 .. 1.0). The composite upscales to the full swapchain size.
+	// (0.25 .. 2.0). Below 1 the composite upscales to the swapchain; above 1
+	// it supersamples and resolves down with box filtering.
 	resolution_scale:     f32,
 	vsync_mode:           Vsync_Mode,
 	// Frame-rate cap in frames per second; 0 = uncapped. Applied after present
@@ -153,6 +154,9 @@ Graphics_Settings :: struct {
 	// preset helpers for a menu-friendly Off/Low/Medium/High choice.
 	shadow_pcf_taps:      u32,
 	static_shadow_cache:  bool,
+	// Screen-space sun contact shadows: depth-marched fine shadow detail that
+	// complements CSM/PCSS. Forces the geometry depth prepass; no cost when off.
+	sun_contact_shadows:  bool,
 	// Far view depth covered by the cascade chain.
 	shadow_max_distance:  f32,
 	// Apparent sun angular diameter in degrees; PCSS derives its penumbra
@@ -356,6 +360,27 @@ graphics_settings_set_terrain_quality :: proc(
 Overlay_Line_Vertex :: struct {
 	position: [3]f32,
 	color:    [4]f32,
+}
+
+// Overlay_Preview_Vertex is a triangle vertex for an editor preview mesh that
+// can sample a preview texture. texture_index is 1-based into the published
+// preview texture list; 0 means the vertex is untextured. alpha_test discards
+// fragments whose sampled texture alpha is below 0.5 (leaf cards).
+Overlay_Preview_Vertex :: struct {
+	position:      [3]f32,
+	texture_index: u32,
+	color:         [4]f32,
+	uv:            [2]f32,
+	alpha_test:    u32,
+	pad:           u32,
+}
+
+// Overlay_Preview_Texture is one RGBA8 preview texture, tightly packed rows from
+// top to bottom. The renderer resamples it to its fixed preview texture size.
+Overlay_Preview_Texture :: struct {
+	width:  u32,
+	height: u32,
+	pixels: [^]u8,
 }
 
 // TERRAIN_MAX_INSTANCES is the number of independent terrain renderer instances
