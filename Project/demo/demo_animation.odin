@@ -8,7 +8,6 @@
 
 package demo
 
-import "core:fmt"
 import "core:math"
 import Core "../../Engine/src/Core"
 
@@ -214,18 +213,4 @@ project_demo_animation_tick :: proc() {
 	}
 
 	project_demo_animation_prune(st)
-	DEBUG_DUMP_FRAMES += 1
-	if DEBUG_DUMP_FRAMES % 120 == 0 {
-		fmt.printfln("[DemoAnim] count=%d", count)
-		for i in 0 ..< int(count) {
-			entity := st.entities[i]
-			t: Core.Map_DB_Transform
-			if !project_demo_animation_present_transform(entity, &t) do continue
-			s := st.states[entity]
-			fmt.printfln("[DemoAnim] e=%v pos=%.1f,%.1f,%.1f clip=%v applied=%v rate=%.2f rw=%.2f", entity, t.position.x, t.position.y, t.position.z, s.clip, s.applied, s.rate, s.run_weight)
-		}
-	}
 }
-
-@(private = "file")
-DEBUG_DUMP_FRAMES: int

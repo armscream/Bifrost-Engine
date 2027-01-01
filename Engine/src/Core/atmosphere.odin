@@ -414,12 +414,12 @@ weather_wind_at :: proc(
 
 	energy := clamp(speed / 10.0, 0.08, 2.6)
 	coherence := weather_smoothstep(0.5, 1.4, 0.5 * energy)
-	gust_time := time * math.pow(max(energy / 0.6, 1.0), 0.6)
-
+	// Constant gust clock (Wind.glsl::bf_wind_gust): scaling the elapsed time by a
+	// wind-energy rate snapped the phase whenever the weather wind changed.
 	gust_seed := transmute(i32)position[0] ~ transmute(i32)position[2]
-	slow := weather_wind_noise1(gust_time * 0.30, gust_seed)
-	fast := weather_wind_noise1(gust_time * 1.40, gust_seed + 1009)
-	slot_coord := gust_time * 0.40 + slow * 0.35
+	slow := weather_wind_noise1(time * 0.30, gust_seed)
+	fast := weather_wind_noise1(time * 1.40, gust_seed + 1009)
+	slot_coord := time * 0.40 + slow * 0.35
 	slot_index := math.floor(slot_coord)
 	slot_phase := slot_coord - slot_index
 	slot_rand := weather_wind_hash1(i32(slot_index) + gust_seed + 211)

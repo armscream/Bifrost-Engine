@@ -2,6 +2,7 @@ Project/bin
 Project/rbs/.rcp-cache
 Project/rune.exe
 Project/artifacts
+Project/assets
 build
 repro_out
 .kilo
@@ -23,8 +24,11 @@ __pycache__/
 *.envcache
 *.log
 *.png
+*.tga
+*.ini
 *.bin
 *.spv
+*.psd
 *nul
 *.lateflagbak
 *.cache
