@@ -250,7 +250,8 @@ test_emit_variation_hex_lattice :: proc(t: ^testing.T) {
 }
 
 // The depth-only sibling must keep the Terrain.vert interface and the
-// opacity-mask discard, but declare no colour output.
+// opacity-mask discard, but declare no colour output and no inputs it does not
+// read (TerrainShadow.vert does not write v_normal/v_macro_normal).
 @(test)
 test_emit_terrain_depth_fragment_matches_alpha_test :: proc(t: ^testing.T) {
 	b: Builder
@@ -279,11 +280,34 @@ test_emit_terrain_depth_fragment_matches_alpha_test :: proc(t: ^testing.T) {
 	defer delete(glsl, context.allocator)
 
 	testing.expect(t, strings.contains(glsl, "layout(location = 0) in vec2 v_uv"))
-	testing.expect(t, strings.contains(glsl, "layout(location = 2) in vec3 v_normal"))
+	testing.expect(t, !strings.contains(glsl, "v_normal"))
+	testing.expect(t, !strings.contains(glsl, "v_macro_normal"))
 	testing.expect(t, !strings.contains(glsl, "out vec4 out_colour"))
 	testing.expect(t, strings.contains(glsl, "discard;"))
 	testing.expect(t, strings.contains(glsl, "0.3"))
 	testing.expect(t, strings.contains(glsl, "bf_texture(uint("))
+}
+
+// A depth fragment whose opacity mask reads the surface normal declares that
+// input; the shadow pipeline then keeps the full Terrain.vert stage.
+@(test)
+test_emit_terrain_depth_fragment_declares_normal_when_mask_reads_it :: proc(t: ^testing.T) {
+	b: Builder
+	builder_init(&b)
+	defer builder_destroy(&b)
+
+	m := Material {
+		bucket       = {domain = .Terrain, material_class = .Opaque, cull = .None},
+		features     = {.Alpha_Test},
+		alpha_cutoff = 0.3,
+		surface      = {opacity_mask = swizzle(&b, input(&b, .Normal), "y")},
+	}
+	glsl := emit_terrain_depth_fragment(&m, context.allocator)
+	defer delete(glsl, context.allocator)
+
+	testing.expect(t, strings.contains(glsl, "layout(location = 2) in vec3 v_normal"))
+	testing.expect(t, !strings.contains(glsl, "v_macro_normal"))
+	testing.expect(t, strings.contains(glsl, "discard;"))
 }
 
 // POM treats the POM/SPOM input as a height field: it must emit a height

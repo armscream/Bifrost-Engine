@@ -876,13 +876,16 @@ Terrain_Emit_Info :: struct {
 // emit_terrain_prologue writes everything a terrain fragment shares: extensions,
 // the Terrain.vert interface, the push-constant block, bindless fetches, the
 // graph helper set and the POM march. `color_output` adds the surface output;
-// the depth variant omits it.
+// the depth variant omits it. `normal_inputs` declares v_normal/v_macro_normal:
+// only stages linked against Terrain.vert may read them (TerrainShadow.vert
+// skips those outputs), so the depth fragment adds them on demand.
 @(private = "file")
 emit_terrain_prologue :: proc(
 	out: ^strings.Builder,
 	m: ^Material,
 	color_output: bool,
 	lighting: bool,
+	normal_inputs: bool,
 ) -> Terrain_Emit_Info {
 	expr := strings.builder_make(context.temp_allocator)
 	samplers := m != nil ? m.samplers : nil
@@ -1087,8 +1090,10 @@ emit_terrain_prologue :: proc(
 	fmt.sbprintln(out, "}")
 	fmt.sbprintln(out, "layout(location = 0) in vec2 v_uv;")
 	fmt.sbprintln(out, "layout(location = 1) in vec3 v_world;")
-	fmt.sbprintln(out, "layout(location = 2) in vec3 v_normal;")
-	fmt.sbprintln(out, "layout(location = 4) in vec3 v_macro_normal;")
+	if normal_inputs {
+		fmt.sbprintln(out, "layout(location = 2) in vec3 v_normal;")
+		fmt.sbprintln(out, "layout(location = 4) in vec3 v_macro_normal;")
+	}
 	if color_output {
 		fmt.sbprintln(out, "layout(location = 0) out vec4 out_colour;")
 	}
@@ -1153,7 +1158,7 @@ emit_terrain_fragment :: proc(m: ^Material, allocator := context.allocator) -> s
 	samplers := m != nil ? m.samplers : nil
 	ec := emit_ctx_make()
 
-	info := emit_terrain_prologue(&out, m, true, true)
+	info := emit_terrain_prologue(&out, m, true, true, true)
 	needs_bindless := info.needs_bindless
 	has_pom := info.has_pom
 
@@ -1375,7 +1380,7 @@ emit_terrain_thermal_fragment :: proc(m: ^Material, allocator := context.allocat
 	samplers := m != nil ? m.samplers : nil
 	ec := emit_ctx_make()
 
-	info := emit_terrain_prologue(&out, m, true, false)
+	info := emit_terrain_prologue(&out, m, true, false, true)
 	needs_bindless := info.needs_bindless
 	has_pom := info.has_pom
 
@@ -1427,26 +1432,29 @@ emit_terrain_thermal_fragment :: proc(m: ^Material, allocator := context.allocat
 // emit_terrain_depth_fragment emits the depth-only sibling of the surface
 // fragment. It shares the Terrain.vert interface and the opacity-mask test, but
 // writes no colour and runs none of the lighting or normal code, so the Hi-Z
-// prepass discards exactly the texels the shading pass discards.
+// prepass discards exactly the texels the shading pass discards. It declares
+// only the inputs it reads so it also links against TerrainShadow.vert, which
+// skips the normal/macro-normal outputs.
 emit_terrain_depth_fragment :: proc(m: ^Material, allocator := context.allocator) -> string {
 	out := strings.builder_make(allocator)
+	body := strings.builder_make(context.temp_allocator)
 	expr := strings.builder_make(context.temp_allocator)
 	samplers := m != nil ? m.samplers : nil
 	ec := emit_ctx_make()
 
-	info := emit_terrain_prologue(&out, m, false, false)
+	info := emit_terrain_prologue(&out, m, false, false, false)
 	needs_bindless := info.needs_bindless
 	has_pom := info.has_pom
 
-	fmt.sbprintln(&out, "void main() {")
-	fmt.sbprintln(&out, "    vec4 bf_bounds = pc.terrain.bounds;")
-	fmt.sbprintln(&out, "    if (v_world.x < bf_bounds.x || v_world.z < bf_bounds.y || v_world.x > bf_bounds.z || v_world.z > bf_bounds.w) discard;")
+	fmt.sbprintln(&body, "void main() {")
+	fmt.sbprintln(&body, "    vec4 bf_bounds = pc.terrain.bounds;")
+	fmt.sbprintln(&body, "    if (v_world.x < bf_bounds.x || v_world.z < bf_bounds.y || v_world.x > bf_bounds.z || v_world.z > bf_bounds.w) discard;")
 	if has_pom {
-		fmt.sbprintln(&out, "    vec2 bf_uv = bf_pom(v_uv, vec3(pc.params.eye_xy, pc.params.eye_z), v_world);")
-		fmt.sbprintln(&out, "    bf_uv_dx = dFdx(v_uv);")
-		fmt.sbprintln(&out, "    bf_uv_dy = dFdy(v_uv);")
+		fmt.sbprintln(&body, "    vec2 bf_uv = bf_pom(v_uv, vec3(pc.params.eye_xy, pc.params.eye_z), v_world);")
+		fmt.sbprintln(&body, "    bf_uv_dx = dFdx(v_uv);")
+		fmt.sbprintln(&body, "    bf_uv_dy = dFdy(v_uv);")
 	} else {
-		fmt.sbprintln(&out, "    vec2 bf_uv = v_uv;")
+		fmt.sbprintln(&body, "    vec2 bf_uv = v_uv;")
 	}
 
 	opacity_mask := "1.0"
@@ -1459,13 +1467,20 @@ emit_terrain_depth_fragment :: proc(m: ^Material, allocator := context.allocator
 	stmts := strings.to_string(ec.statements)
 	if len(stmts) > 0 {
 		if has_pom do stmts = pom_rewrite(stmts)
-		strings.write_string(&out, stmts)
+		strings.write_string(&body, stmts)
 	}
 	if m != nil && .Alpha_Test in m.features {
 		cutoff := m.alpha_cutoff > 0 ? m.alpha_cutoff : 0.5
-		fmt.sbprintf(&out, "    if (%s < %.6g) discard;\n", opacity_mask, f64(cutoff))
+		fmt.sbprintf(&body, "    if (%s < %.6g) discard;\n", opacity_mask, f64(cutoff))
 	}
-	fmt.sbprintln(&out, "}")
+	fmt.sbprintln(&body, "}")
+	// An opacity mask driven by surface normals still needs the fine normal input;
+	// TerrainShadow.vert stays only for fragments that do not read it.
+	body_text := strings.to_string(body)
+	if strings.contains(body_text, "v_normal") {
+		fmt.sbprintln(&out, "layout(location = 2) in vec3 v_normal;")
+	}
+	strings.write_string(&out, body_text)
 	return strings.to_string(out)
 }
 
